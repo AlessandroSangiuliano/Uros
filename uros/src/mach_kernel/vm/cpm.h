@@ -35,6 +35,7 @@
 
 #include <mach_kdb.h>
 #include <mach_counters.h>
+#include <vm/vm_page.h>
 
 /*
  *	Return a linked list of physically contiguous
@@ -53,6 +54,17 @@ extern kern_return_t
 extern kern_return_t
 	cpm_allocate_below(vm_size_t size, vm_page_t *list, boolean_t wire,
 			   vm_offset_t max_pa);
+
+/*
+ *	The lowest run of npages pages that are all free, lie side by side and
+ *	end at or below max_pa: the place in `pages' of its first, or `count'
+ *	when there is none (#821).  `pages' are `count' of them in the order of
+ *	their addresses, and `map' has a bit for each, set while it is free.
+ */
+extern unsigned int
+	vm_page_free_run(const unsigned long *map, vm_page_t pages,
+			 unsigned int count, unsigned int npages,
+			 vm_offset_t max_pa);
 
 /*
  *	CPM-specific event counters.

@@ -322,8 +322,8 @@ def enclosing_function(lines, idx):
     🔑 File granularity is not enough to answer the question this is for.
     "Is there another #482 hiding" means "is an expensive block on a path that
     runs often", and vm_resident.c holds both vm_page_grab -- every page
-    allocation in the kernel -- and vm_sort_free_list, which runs when somebody
-    asks for physically contiguous memory.  The file cannot tell them apart and
+    allocation in the kernel -- and vm_page_find_contiguous, which runs when
+    somebody asks for such memory.  The file cannot tell them apart and
     the function name can.
 
     ⚠️ Heuristic: it looks for an identifier at column zero followed by `(\',

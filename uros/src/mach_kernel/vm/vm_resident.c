@@ -271,6 +271,8 @@
 #include <zone_debug.h>
 #include <vm/cpm.h>
 #include <mach/machine/vm_param.h>	/* pa_is_lowmem */
+#include <kern/boot_modules.h>		/* the boot image's pages */
+#include <vm/free_map.h>
 
 /*
  *	Associated with page of user-allocatable memory is a
@@ -285,7 +287,6 @@
 
 vm_offset_t virtual_space_start;
 vm_offset_t virtual_space_end;
-int	vm_page_pages;
 
 /*
  *	The vm_page_lookup() routine, which provides for fast
@@ -375,7 +376,7 @@ struct vm_page	vm_page_template;
  *	Resident pages that represent real memory
  *	are allocated from a free list.
  */
-vm_page_t	vm_page_queue_free;		/* lowmem free list */
+queue_head_t	vm_page_queue_free;		/* lowmem free list */
 vm_page_t	vm_page_queue_free_highmem;	/* highmem free list */
 vm_page_t       vm_page_queue_fictitious;
 decl_mutex_data(,vm_page_queue_free_lock)
@@ -385,6 +386,19 @@ int		vm_page_free_count_lowmem;	/* lowmem free only */
 int		vm_page_fictitious_count;
 
 unsigned int	vm_page_free_count_minimum;	/* debugging */
+
+/*
+ *	The structures of the memory's pages (#821): one array of them, in the
+ *	order of the pages' addresses, and each stands for the same page for
+ *	good.  And a bit for each, in the same order, set while the page is on
+ *	vm_page_queue_free: pages that lie side by side are found there, a word
+ *	at a time, and the free list need not be in any order.
+ *
+ *	The bits change with the free list, under vm_page_queue_free_lock.
+ */
+static vm_page_t	vm_page_array;
+static unsigned int	vm_page_array_count;
+static unsigned long	*vm_page_free_map;
 
 /*
  *	Occasionally, the virtual memory system uses
@@ -559,7 +573,7 @@ vm_page_bootstrap(
 	mutex_init(&vm_page_queue_lock, ETAP_VM_PAGEQ);
 	simple_lock_init(&vm_page_preppin_lock, ETAP_VM_PREPPIN);
 
-	vm_page_queue_free = VM_PAGE_NULL;
+	queue_init(&vm_page_queue_free);
 	vm_page_queue_free_highmem = VM_PAGE_NULL;
 	vm_page_queue_fictitious = VM_PAGE_NULL;
 	queue_init(&vm_page_queue_active);
@@ -738,14 +752,46 @@ pmap_steal_memory(
 	return addr;
 }
 
+/*
+ *	Put the pages of vm_page_array, which have an address and nothing else
+ *	yet, in the order of their addresses (#821).
+ *
+ *	All but a few are: the machine gives its own, from `first' on, from the
+ *	lowest up or from the highest down, and what it had taken and given back
+ *	is not in its place.
+ */
+static void
+vm_page_array_sort(
+	unsigned int	first)
+{
+	vm_page_t	pages = vm_page_array;
+	unsigned int	i, j, last = vm_page_array_count - 1;
+	vm_offset_t	addr;
+
+	if (pages[first].phys_addr > pages[last].phys_addr)
+		for (i = first, j = last; i < j; i++, j--) {
+			addr = pages[i].phys_addr;
+			pages[i].phys_addr = pages[j].phys_addr;
+			pages[j].phys_addr = addr;
+		}
+
+	for (i = 1; i <= last; i++) {
+		addr = pages[i].phys_addr;
+		for (j = i; j > 0 && pages[j - 1].phys_addr > addr; j--)
+			pages[j].phys_addr = pages[j - 1].phys_addr;
+		pages[j].phys_addr = addr;
+	}
+}
+
 void
 pmap_startup(
 	vm_offset_t *startp,
 	vm_offset_t *endp)
 {
-	unsigned int i, npages, pages_initialized;
-	vm_page_t pages;
-	vm_offset_t paddr;
+	unsigned int i, npages, image_pages;
+	vm_offset_t paddr, image, image_end;
+	vm_size_t image_size;
+	vm_page_t m;
 
 	/*
 	 *	We calculate how many page frames we will have
@@ -754,34 +800,51 @@ pmap_startup(
 
 	npages = ((PAGE_SIZE * pmap_free_pages() +
 		   (round_page(virtual_space_start) - virtual_space_start)) /
-		  (PAGE_SIZE + sizeof *pages));
-
-	pages = (vm_page_t) pmap_steal_memory(npages * sizeof *pages);
+		  (PAGE_SIZE + sizeof *vm_page_array));
 
 	/*
-	 *	Initialize the page frames.
+	 *	The boot image's pages are of the memory too, and the machine
+	 *	does not count them as free: exec_map() gives them to the first
+	 *	task, and from then on they come and go as the others do (#821).
+	 */
+	if (!machine_boot_module(0, &image, &image_size))
+		image = image_size = 0;
+	image_end = round_page(image + image_size);
+	image = trunc_page(image);
+	image_pages = atop(image_end - image);
+	npages += image_pages;
+
+	vm_page_array = (vm_page_t)
+		pmap_steal_memory(npages * sizeof *vm_page_array);
+	vm_page_free_map = (unsigned long *)
+		pmap_steal_memory(FREE_MAP_WORDS(npages) *
+				  sizeof *vm_page_free_map);
+	for (i = 0; i < FREE_MAP_WORDS(npages); i++)
+		vm_page_free_map[i] = 0;
+
+	for (i = 0; i < image_pages; i++)
+		vm_page_array[i].phys_addr = image + i * PAGE_SIZE;
+	while (i < npages && pmap_next_page(&paddr))
+		vm_page_array[i++].phys_addr = paddr;
+	if (i == image_pages)
+		panic("pmap_startup: the machine has no free page");
+	vm_page_array_count = i;
+	vm_page_array_sort(image_pages);
+
+	/*
+	 *	Initialize the page frames, and release them in reverse order
+	 *	so that physical pages initially get allocated in ascending
+	 *	addresses.
 	 */
 
-	for (i = 0, pages_initialized = 0; i < npages; i++) {
-		if (!pmap_next_page(&paddr))
-			break;
-
-		vm_page_init(&pages[i], paddr);
+	for (i = vm_page_array_count; i > 0; i--) {
+		m = &vm_page_array[i - 1];
+		paddr = m->phys_addr;
+		vm_page_init(m, paddr);
 		if (!pa_is_lowmem(paddr))
-			pages[i].highmem = TRUE;
-		vm_page_pages++;
-		pages_initialized++;
-	}
-
-	/*
-	 * Release pages in reverse order so that physical pages
-	 * initially get allocated in ascending addresses. This keeps
-	 * the devices (which must address physical memory) happy if
-	 * they require several consecutive pages.
-	 */
-
-	for (i = pages_initialized; i > 0; i--) {
-		vm_page_release(&pages[i - 1]);
+			m->highmem = TRUE;
+		if (paddr < image || paddr >= image_end)
+			vm_page_release(m);
 	}
 
 	/*
@@ -820,6 +883,47 @@ vm_page_module_init(void)
 	zone_change(vm_page_zone, Z_EXHAUST, TRUE);
 
 	mutex_init(&vm_page_alloc_lock, ETAP_VM_PAGE_ALLOC);
+}
+
+/*
+ *	How many of `count' pages, in the order of their addresses, lie below
+ *	one.
+ */
+static unsigned int
+vm_page_count_below(
+	vm_page_t	pages,
+	unsigned int	count,
+	vm_offset_t	phys_addr)
+{
+	unsigned int	low = 0, high = count, mid;
+
+	while (low < high) {
+		mid = low + (high - low) / 2;
+		if (pages[mid].phys_addr < phys_addr)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	return low;
+}
+
+/*
+ *	vm_page_at:
+ *
+ *	The structure of the page at a physical address, whoever has it now;
+ *	VM_PAGE_NULL where the memory has none there.
+ */
+vm_page_t
+vm_page_at(
+	vm_offset_t	phys_addr)
+{
+	unsigned int	i;
+
+	phys_addr = trunc_page(phys_addr);
+	i = vm_page_count_below(vm_page_array, vm_page_array_count, phys_addr);
+	return i < vm_page_array_count &&
+	       vm_page_array[i].phys_addr == phys_addr
+	       ? &vm_page_array[i] : VM_PAGE_NULL;
 }
 
 /*
@@ -1387,6 +1491,36 @@ vm_pool_low(void)
 
 unsigned long	vm_page_grab_count = 0;	/* measure demand */
 
+/*
+ *	A page on the free list, and off it: the list, the page's bit and the
+ *	count together.  Under vm_page_queue_free_lock.
+ */
+static __inline__ void
+vm_page_free_list_enter(
+	vm_page_t	mem)
+{
+	unsigned int	i = mem - vm_page_array;
+
+	/* its bit would be anywhere */
+	if (mem < vm_page_array || mem >= vm_page_array + vm_page_array_count)
+		panic("vm_page_release: page 0x%lx is freed by a structure "
+		      "that is not its own, %p (#821)",
+		      (unsigned long) mem->phys_addr, mem);
+
+	queue_enter_first(&vm_page_queue_free, mem, vm_page_t, pageq);
+	free_map_set(vm_page_free_map, i);
+	vm_page_free_count_lowmem++;
+}
+
+static __inline__ void
+vm_page_free_list_remove(
+	vm_page_t	mem)
+{
+	queue_remove(&vm_page_queue_free, mem, vm_page_t, pageq);
+	free_map_clear(vm_page_free_map, mem - vm_page_array);
+	vm_page_free_count_lowmem--;
+}
+
 vm_page_t
 vm_page_grab(void)
 {
@@ -1423,7 +1557,7 @@ vm_page_grab(void)
 		return VM_PAGE_NULL;
 	}
 
-	while (vm_page_queue_free == VM_PAGE_NULL) {
+	while (queue_empty(&vm_page_queue_free)) {
 		mutex_unlock(&vm_page_queue_free_lock);
 		VM_PAGE_WAIT();
 		mutex_lock(&vm_page_queue_free_lock);
@@ -1431,9 +1565,8 @@ vm_page_grab(void)
 
 	if (--vm_page_free_count < vm_page_free_count_minimum)
 		vm_page_free_count_minimum = vm_page_free_count;
-	mem = vm_page_queue_free;
-	vm_page_queue_free = (vm_page_t) mem->pageq.next;
-	vm_page_free_count_lowmem--;
+	mem = (vm_page_t) queue_first(&vm_page_queue_free);
+	vm_page_free_list_remove(mem);
 	mem->free = FALSE;
 	if (mem->highmem)
 		panic("vm_page_grab: highmem page 0x%lx on lowmem list!",
@@ -1519,7 +1652,7 @@ vm_page_grab_any(void)
 		return VM_PAGE_NULL;
 	}
 
-	while (vm_page_queue_free == VM_PAGE_NULL &&
+	while (queue_empty(&vm_page_queue_free) &&
 	       vm_page_queue_free_highmem == VM_PAGE_NULL) {
 		mutex_unlock(&vm_page_queue_free_lock);
 		VM_PAGE_WAIT();
@@ -1534,9 +1667,8 @@ vm_page_grab_any(void)
 		mem = vm_page_queue_free_highmem;
 		vm_page_queue_free_highmem = (vm_page_t) mem->pageq.next;
 	} else {
-		mem = vm_page_queue_free;
-		vm_page_queue_free = (vm_page_t) mem->pageq.next;
-		vm_page_free_count_lowmem--;
+		mem = (vm_page_t) queue_first(&vm_page_queue_free);
+		vm_page_free_list_remove(mem);
 	}
 	mem->free = FALSE;
 	mutex_unlock(&vm_page_queue_free_lock);
@@ -1702,11 +1834,8 @@ vm_page_release(
 	if (mem->highmem) {
 		mem->pageq.next = (queue_entry_t) vm_page_queue_free_highmem;
 		vm_page_queue_free_highmem = mem;
-	} else {
-		mem->pageq.next = (queue_entry_t) vm_page_queue_free;
-		vm_page_queue_free = mem;
-		vm_page_free_count_lowmem++;
-	}
+	} else
+		vm_page_free_list_enter(mem);
 	vm_page_free_count++;
 
 	/*
@@ -2274,16 +2403,13 @@ vm_page_unpin(
 }
 
 /*
- *	Currently, this is a primitive allocator that grabs
- *	free pages from the system, sorts them by physical
- *	address, then searches for a region large enough to
- *	satisfy the user's request.
+ *	Currently, this is a primitive allocator that searches
+ *	the free pages for a region large enough to satisfy the
+ *	user's request.
  *
  *	Additional levels of effort:
  *		+ steal clean active/inactive pages
  *		+ force pageouts of dirty pages
- *		+ maintain a map of available physical
- *		memory
  */
 
 #define	SET_NEXT_PAGE(m,n)	((m)->pageq.next = (struct queue_entry *) (n))
@@ -2294,101 +2420,53 @@ int	vm_page_verify_contiguous(
 		unsigned int	npages);
 #endif	/* MACH_ASSERT */
 
-cpm_counter(unsigned int	vpfls_pages_handled = 0;)
-cpm_counter(unsigned int	vpfls_head_insertions = 0;)
-cpm_counter(unsigned int	vpfls_tail_insertions = 0;)
-cpm_counter(unsigned int	vpfls_general_insertions = 0;)
 cpm_counter(unsigned int	vpfc_failed = 0;)
 cpm_counter(unsigned int	vpfc_satisfied = 0;)
 
 /*
- *	Sort free list by ascending physical address,
- *	using a not-particularly-bright sort algorithm.
- *	Caller holds vm_page_queue_free_lock.
+ *	The lowest run of free pages, side by side, that ends at or below
+ *	max_pa: see vm/cpm.h.
+ *
+ *	A word of the map answers for FREE_MAP_BITS pages, however the free
+ *	ones lie among them.  The structures are read for the limit, and where
+ *	a run is long enough for a hole in the memory: two that follow each
+ *	other are not side by side there.  Each request put the whole free list
+ *	in the order of the addresses, with every fault in the system waiting
+ *	(#821).
  */
-static void
-vm_page_free_list_sort(void)
+unsigned int
+vm_page_free_run(
+	const unsigned long	*map,
+	vm_page_t		pages,
+	unsigned int		count,
+	unsigned int		npages,
+	vm_offset_t		max_pa)
 {
-	vm_page_t	sort_list;
-	vm_page_t	sort_list_end;
-	vm_page_t	m, m1, *prev, next_m;
-	vm_offset_t	addr = 0;
-#if	MACH_ASSERT
-	unsigned int	npages;
-	int		old_free_count;
-#endif	/* MACH_ASSERT */
+	unsigned int	first, last, below = count;
+	vm_offset_t	span = (vm_offset_t) (npages - 1) * PAGE_SIZE;
 
-#if	MACH_ASSERT
-	/*
-	 *	Verify pages in the free list..
-	 */
-	npages = 0;
-	for (m = vm_page_queue_free; m != VM_PAGE_NULL; m = NEXT_PAGE(m))
-		++npages;
-	if (npages != vm_page_free_count_lowmem)
-		panic("vm_sort_free_list:  prelim:  npages %d free_count %d",
-		      npages, vm_page_free_count_lowmem);
-	old_free_count = vm_page_free_count_lowmem;
-#endif	/* MACH_ASSERT */
+	/* #417: the pages that end past max_pa are the last of them. */
+	if (max_pa < PAGE_SIZE - 1)
+		return count;
+	max_pa -= PAGE_SIZE - 1;
+	if (pages[count - 1].phys_addr > max_pa)
+		below = vm_page_count_below(pages, count, max_pa + 1);
 
-	sort_list = sort_list_end = vm_page_queue_free;
-	m = NEXT_PAGE(vm_page_queue_free);
-	SET_NEXT_PAGE(vm_page_queue_free, VM_PAGE_NULL);
-	cpm_counter(vpfls_pages_handled = 0);
-	while (m != VM_PAGE_NULL) {
-		cpm_counter(++vpfls_pages_handled);
-		next_m = NEXT_PAGE(m);
-		if (m->phys_addr < sort_list->phys_addr) {
-			cpm_counter(++vpfls_head_insertions);
-			SET_NEXT_PAGE(m, sort_list);
-			sort_list = m;
-		} else if (m->phys_addr > sort_list_end->phys_addr) {
-			cpm_counter(++vpfls_tail_insertions);
-			SET_NEXT_PAGE(sort_list_end, m);
-			SET_NEXT_PAGE(m, VM_PAGE_NULL);
-			sort_list_end = m;
-		} else {
-			cpm_counter(++vpfls_general_insertions);
-			/* general sorted list insertion */
-			prev = &sort_list;
-			for (m1=sort_list; m1!=VM_PAGE_NULL; m1=NEXT_PAGE(m1)) {
-				if (m1->phys_addr > m->phys_addr) {
-					if (*prev != m1)
-						panic("vm_sort_free_list: ugh");
-					SET_NEXT_PAGE(m, *prev);
-					*prev = m;
-					break;
-				}
-				prev = (vm_page_t *) &m1->pageq.next;
-			}
-		}
-		m = next_m;
+	for (first = 0;;) {
+		first = free_map_run(map, first, below, npages);
+		if (first == below)
+			return count;		/* none is left */
+		last = first + npages - 1;
+		if (pages[last].phys_addr - pages[first].phys_addr == span)
+			return first;
+
+		/* A hole in the memory: on from the page after the last one. */
+		for (first = last; pages[first].phys_addr ==
+				   pages[first - 1].phys_addr + PAGE_SIZE;
+		     first--)
+			continue;
 	}
-
-#if	MACH_ASSERT
-	/*
-	 *	Verify that pages are sorted into ascending order.
-	 */
-	for (m = sort_list, npages = 0; m != VM_PAGE_NULL; m = NEXT_PAGE(m)) {
-		if (m != sort_list &&
-		    m->phys_addr <= addr) {
-			printf("m %p addr 0x%lx\n", m, (unsigned long) addr);
-			panic("vm_sort_free_list");
-		}
-		addr = m->phys_addr;
-		++npages;
-	}
-	if (old_free_count != vm_page_free_count_lowmem)
-		panic("vm_sort_free_list:  old_free %d free_count %d",
-		      old_free_count, vm_page_free_count_lowmem);
-	if (npages != vm_page_free_count_lowmem)
-		panic("vm_sort_free_list:  npages %d free_count %d",
-		      npages, vm_page_free_count_lowmem);
-#endif	/* MACH_ASSERT */
-
-	vm_page_queue_free = sort_list;
 }
-
 
 #if	MACH_ASSERT
 /*
@@ -2433,11 +2511,8 @@ vm_page_verify_contiguous(
  *	below max_pa (#417).
  *
  *	Requirements:
- *		- Called while holding vm_page_queue_free_lock.
- *		- The free list sorted by ascending address, as
- *		vm_page_free_list_sort() leaves it: the walk stops
- *		at the first page past max_pa, since nothing after
- *		it is below.
+ *		- Called while holding vm_page_queue_free_lock, and the
+ *		page queues' lock for the counts.
  *		- Doesn't respect vm_page_free_reserved; caller
  *		must not ask for more pages than are legal to grab.
  *
@@ -2449,61 +2524,46 @@ vm_page_find_contiguous(
 	int		npages,
 	vm_offset_t	max_pa)
 {
-	vm_page_t	m, *contig_prev = NULL, *prev_ptr;
-	vm_offset_t	prev_addr;
-	unsigned int	contig_npages = 0;
-	vm_page_t	list;
+	vm_page_t	m, list = VM_PAGE_NULL;
+	unsigned int	first;
+	int		i;
 
 	if (npages < 1)
 		return VM_PAGE_NULL;
 
-	prev_addr = vm_page_queue_free->phys_addr - (page_size + 1);
-	prev_ptr = &vm_page_queue_free;
-	for (m = vm_page_queue_free; m != VM_PAGE_NULL; m = NEXT_PAGE(m)) {
-
-		/* #417: this page's last byte past max_pa, and every later one */
-		if (m->phys_addr > max_pa || max_pa - m->phys_addr < page_size - 1)
-			break;
-
-		if (m->phys_addr != prev_addr + page_size) {
-			/*
-			 *	Whoops!  Pages aren't contiguous.  Start over.
-			 */
-			contig_npages = 0;
-			contig_prev = prev_ptr;
-		}
-
-		if (++contig_npages == npages) {
-			/*
-			 *	Chop these pages out of the free list.
-			 *	Mark them all as gobbled.
-			 */
-			list = *contig_prev;
-			*contig_prev = NEXT_PAGE(m);
-			SET_NEXT_PAGE(m, VM_PAGE_NULL);
-			for (m = list; m != VM_PAGE_NULL; m = NEXT_PAGE(m)) {
-				assert(m->free);
-				assert(!m->wanted);
-				m->free = FALSE;
-				m->poisoned = FALSE;	/* #385 hunt: skip check */
-				m->gobbled = TRUE;
-			}
-			vm_page_free_count -= npages;
-			vm_page_free_count_lowmem -= npages;
-			if (vm_page_free_count < vm_page_free_count_minimum)
-				vm_page_free_count_minimum = vm_page_free_count;
-			vm_page_gobble_count += npages;
-			cpm_counter(++vpfc_satisfied);
-			assert(vm_page_verify_contiguous(list, contig_npages));
-			return list;
-		}
-
-		assert(contig_npages < npages);
-		prev_ptr = (vm_page_t *) &m->pageq.next;
-		prev_addr = m->phys_addr;
+	first = vm_page_free_run(vm_page_free_map, vm_page_array,
+				 vm_page_array_count, npages, max_pa);
+	if (first == vm_page_array_count) {
+		cpm_counter(++vpfc_failed);
+		return VM_PAGE_NULL;
 	}
-	cpm_counter(++vpfc_failed);
-	return VM_PAGE_NULL;
+
+	/*
+	 *	Chop these pages out of the free list, the last one
+	 *	first: the list that is returned goes up.  Mark them
+	 *	all as gobbled.
+	 */
+	for (i = npages - 1; i >= 0; i--) {
+		m = &vm_page_array[first + i];
+		if (!m->free)
+			panic("vm_page_find_contiguous: page 0x%lx is not "
+			      "free, and its bit says that it is (#821)",
+			      (unsigned long) m->phys_addr);
+		assert(!m->wanted);
+		vm_page_free_list_remove(m);
+		m->free = FALSE;
+		m->poisoned = FALSE;	/* #385 hunt: skip check */
+		m->gobbled = TRUE;
+		SET_NEXT_PAGE(m, list);
+		list = m;
+	}
+	vm_page_free_count -= npages;
+	if (vm_page_free_count < vm_page_free_count_minimum)
+		vm_page_free_count_minimum = vm_page_free_count;
+	vm_page_gobble_count += npages;
+	cpm_counter(++vpfc_satisfied);
+	assert(vm_page_verify_contiguous(list, npages));
+	return list;
 }
 
 /*
@@ -2520,8 +2580,7 @@ cpm_allocate(
 
 /*
  *	The same, every page at or below max_pa: memory for a device
- *	whose DMA reaches no higher (#417).  The lowest run there is,
- *	since the free list is sorted first and walked from the bottom.
+ *	whose DMA reaches no higher (#417).  The lowest run there is.
  */
 kern_return_t
 cpm_allocate_below(
@@ -2566,14 +2625,12 @@ cpm_allocate_below(
 		return KERN_RESOURCE_SHORTAGE;
 	}
 
-	vm_page_free_list_sort();
-
 	npages = size / page_size;
 
 	/*
-	 *	Obtain a pointer to a subset of the free
-	 *	list large enough to satisfy the request;
-	 *	the region will be physically contiguous.
+	 *	Obtain a list of free pages large enough
+	 *	to satisfy the request; the region will be
+	 *	physically contiguous.
 	 */
 	pages = vm_page_find_contiguous(npages, max_pa);
 	if (pages == VM_PAGE_NULL) {

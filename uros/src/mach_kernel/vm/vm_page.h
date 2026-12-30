@@ -319,7 +319,7 @@ typedef struct vm_page	*vm_page_t;
  */
 
 extern
-vm_page_t	vm_page_queue_free;	/* memory free queue */
+queue_head_t	vm_page_queue_free;	/* memory free queue */
 extern
 vm_page_t	vm_page_queue_fictitious;	/* fictitious free queue */
 extern
@@ -379,6 +379,9 @@ extern void		vm_page_module_init(void);
 extern vm_page_t	vm_page_lookup(
 					vm_object_t	object,
 					vm_offset_t	offset);
+
+extern vm_page_t	vm_page_at(
+					vm_offset_t	phys_addr);
 
 extern vm_page_t	vm_page_grab_fictitious(void);
 
