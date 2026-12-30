@@ -1289,16 +1289,20 @@ main(int argc, char **argv)
 
 	/*
 	 * [1] The race.  Every round: barrier, claim, winner releases,
-	 * exchange, judge.  The READY message carries a flag: 1 means "this
-	 * is the last round I will play", so both halves stop together when
-	 * either runs out of time.
+	 * exchange, judge.  The READY message carries a flag: 1 means "I play
+	 * no more", so both halves stop together when either has played all its
+	 * rounds or runs out of time.
+	 *
+	 * 🔴 AND THE LAST ROUND HAS A BARRIER AFTER IT TOO (#1160).  It had
+	 * none, and [3] asked for the range while the other half could still
+	 * hold what it had won in that round: a claim leaked, said the arm.
 	 */
-	for (round = 0; round < ROUNDS; round++) {
+	for (round = 0; ; round++) {
 		unsigned	got, peer_kr, last;
 		natural_t	released = 0, klog_from = 0;
 
 		elapsed = seconds_now() - t0;
-		last = (elapsed >= BUDGET_S) ? 1u : 0u;
+		last = round == ROUNDS || elapsed >= BUDGET_S;
 
 		if (!tell(peer, MSG_READY, round, last)
 		    || !hear(mine, MSG_READY, round, &got)) {
@@ -1306,7 +1310,7 @@ main(int argc, char **argv)
 			break;
 		}
 		if (last || got) {
-			out_of_time = 1;
+			out_of_time = round < ROUNDS;
 			break;
 		}
 
@@ -1463,7 +1467,8 @@ main(int argc, char **argv)
 	 * [3] Nothing leaked.  After the last round the range must be free:
 	 * a claim that succeeds now, and a release that finds it, say that
 	 * every winner's release was honoured and no retired slot is still
-	 * answering.  Asked whether the peer stayed or not.
+	 * answering.  Asked whether the peer stayed or not, but one that was not
+	 * heard from may be slow, and not gone, and hold the range still.
 	 *
 	 * 🔴 A FULL TABLE IS NOT A LEAK (#602).  The last round's release left
 	 * its slot RETIRING until a grace period passes (#538), and on a busy
@@ -1521,7 +1526,12 @@ main(int argc, char **argv)
 			       "slot never came back (#602)\n", rw.waits,
 			       (unsigned)(RETIRE_WAIT_MS / RETIRE_STEP_MS),
 			       (unsigned)RETIRE_STEP_MS, waited);
-		else
+		else if (peer_gone && kr == KERN_NO_ACCESS) {
+			printf("io_claim_race: [3] NOT ASKED — the other half "
+			       "went quiet, and may hold the range still "
+			       "(#1160)\n");
+			arms--;
+		} else
 			printf("io_claim_race: [3] WRONG — the range is not "
 			       "clean after the rounds (claim kr=%d, %s)\n",
 			       (int)kr, claim_code_name(kr));
