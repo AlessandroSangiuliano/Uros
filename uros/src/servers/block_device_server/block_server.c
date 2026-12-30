@@ -828,11 +828,15 @@ hal_drain_replay(void)
  * ================================================================ */
 
 static struct blk_controller *
-find_controller_by_irq(mach_port_t local_port)
+find_controller_by_irq(const mach_msg_header_t *in)
 {
 	int i;
+
+	/* A payload is an object's number, which may be any port's name too. */
+	if (in->msgh_bits & MACH_MSGH_BITS_PROTECTED_PAYLOAD)
+		return NULL;
 	for (i = 0; i < n_controllers; i++) {
-		if (controllers[i].irq_port == local_port)
+		if (controllers[i].irq_port == in->msgh_local_port)
 			return &controllers[i];
 	}
 	return NULL;
@@ -964,10 +968,18 @@ blk_demux_one(mach_msg_header_t *in, mach_msg_header_t *out)
 	if (cap_revoke_server(in, out))
 		return TRUE;
 
+	/*
+	 * An interrupt is what comes on a controller's port for them.  Its number alone says
+	 * nothing: every message with one from there up was taken for an interrupt, whatever
+	 * port it came on, and who had asked something was left to wait for good, in place of
+	 * MIG_BAD_ID (#965).
+	 */
 	if (in->msgh_id >= IRQ_NOTIFY_MSGH_BASE) {
-		struct blk_controller *ctrl =
-			find_controller_by_irq(in->msgh_local_port);
-		if (ctrl && ctrl->ops->irq_handler)
+		struct blk_controller *ctrl = find_controller_by_irq(in);
+
+		if (ctrl == NULL)
+			return FALSE;
+		if (ctrl->ops->irq_handler)
 			ctrl->ops->irq_handler(ctrl->priv);
 		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
 		((mig_reply_error_t *)out)->Head.msgh_size =
