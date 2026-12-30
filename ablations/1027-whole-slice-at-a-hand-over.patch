@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1027
+Takes out: the slice's going with the processor -- a thread that is handed the processor by a message begins a slice of its own, so two that talk to each other never come to the end of one, and a thread as good as they are waits for as long as they talk
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 1
+Expect: act_test: \[79\] two threads that talk, .* WRONG \(#1027\)
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index 916be9bdb..fb93186ba 100644
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -2194,7 +2194,11 @@ urmach_msg_overwrite_trap_call(
+ 			 * Inlined: thread_invoke(self, receiver, 0);
+ 			 */
+ 			{   thread_t old_thread;
+-			    (void) thread_switch_prepare(self, receiver);
++			    /* 1027-whole-slice-at-a-hand-over */
++			    current_processor()->slice_end =
++				thread_switch_prepare(self, receiver) +
++				machine_slice_counts(sched_slice_us);
++			    machine_slice_set();
+ 			    disable_preemption();
+ 
+ 			    /*

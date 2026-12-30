@@ -5,10 +5,10 @@ Run: --entry 12 60 -smp 4
 Expect: clock_event: cpu 1 took 0 ticks in window .*WRONG: this processor is up and has never ticked
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 528c3475..7dd9dc3f 100644
+index 467210c9d..dcb5fa1c0 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -427,6 +427,14 @@ clock_event_arm_ns(uint64_t ns)
+@@ -769,6 +769,16 @@ clock_event_arm_ns(uint64_t ns)
  int
  clock_event_arm_tick(void)
  {
@@ -18,8 +18,19 @@ index 528c3475..7dd9dc3f 100644
 +	 * that is lost.  The per-processor window lines must say so, not leave
 +	 * the processor out.
 +	 */
-+	if (cpu_number() == 1)
++	if (cpu_number() == 1) {
++		timer_is_armed(1, 0, TIMER_FOR_TICK);
 +		return 1;
++	}
  	return clock_event_arm_ns(tick_ns);
+ }
+ 
+@@ -2018,6 +2028,8 @@ timer_tick_is_due(unsigned cpu, uint64_t *by)
+ 	*by = now;
+ 	if (tick_idle[cpu].off)
+ 		return armed_for[cpu] == TIMER_FOR_TICK;
++	if (cpu == 1)		/* #593: nor is a callout's one a tick */
++		return 0;
+ 	return due_tsc[cpu] <= now;
  }
  

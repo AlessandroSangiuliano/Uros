@@ -2,17 +2,18 @@ Kind: ablation
 Issue: #1189
 Takes out: what is left of a preempted timesharing thread's quantum -- thread_select() gives it a whole one each time it is chosen, as it did since #787 put it back at the head of its queue, and its equals wait for as long as it is preempted more often than a quantum
 Run: --entry 61 300 -smp 1
-Expect: turn_test: \[1\] V, as good as H, did not run while H had [0-9]+ ticks, .* -- WRONG
+Expect: turn_test: \[1\] V, as good as H, did not run while H had [0-9]+ us, .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 6084bdb3c..dd54ab4d5 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -1983,7 +1983,7 @@
- #endif	/* NCPUS > 1 */
- 
- 		thread->unconsumed_quantum = 0;
--		myprocessor->quantum = (left > 0 && left < whole) ? left : whole;
-+		myprocessor->quantum = (left >= 0) ? whole : left;
- 	}
- 	return (thread);
+@@ -1923,7 +1923,7 @@ slice_begin(
+ 	whole = machine_slice_counts(thread->policy == POLICY_RR ?
+ 				     (unsigned) thread->sched_data :
+ 				     sched_slice_us);
+-	end = now + (left != 0 && left < whole ? left : whole);
++	end = now + (left != 0 ? whole : whole);	/* 1189-whole-quantum-when-preempted */
+ 	return end != 0 ? end : 1;
  }
+ 

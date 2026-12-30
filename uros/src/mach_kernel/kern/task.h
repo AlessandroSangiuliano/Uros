@@ -260,7 +260,8 @@ typedef struct task {
 	int		user_stop_count;	/* outstanding stops */
 	int		priority;		/* for new threads */
 	int		max_priority;		/* maximum priority */
-	int		sched_data;		/* for use by policy */
+	int		sched_data;		/* for use by policy, as a
+						   thread's */
 	int		policy;			/* scheduling policy */
 
         /* Task security token */

@@ -1,0 +1,87 @@
+Kind: widen
+Issue: #1027
+Holds open: the moment in which a thread's return handlers are to run and the clock's interrupt has left its timer to be armed, for 30 ms: the first ten times on each processor, with interrupts off, since any other interrupt arms the timer as it leaves.  The timer's own is then waiting at the local APIC, if it was armed
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 4
+Premise: trap: \[widen\] return handlers of 30 ms at the clock's interrupt, on processor [0-9]+: its timer's next came meanwhile
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index bdc7f6878..0ee310b1b 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -2070,6 +2070,14 @@ timer_owe(unsigned cpu)
+ 		timer_owed[cpu] = 1;
+ }
+ 
++int
++clock_event_owed(void)		/* 1027-widen-handlers-take-long */
++{
++	unsigned	cpu = cpu_number();
++
++	return cpu < NCPUS && timer_owed[cpu];
++}
++
+ void
+ clock_event_settle(void)
+ {
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.h b/uros/src/mach_kernel/x86_64/time/clock_event.h
+index 607e21a65..fc796de93 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.h
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.h
+@@ -185,6 +185,7 @@ uint64_t	clock_event_programs(unsigned cpu);
+  * Interrupts off.
+  */
+ void		clock_event_settle(void);
++int		clock_event_owed(void);	/* 1027-widen-handlers-take-long */
+ 
+ /*
+  * #1027: whether a processor's timer is armed for a deadline, and a slice ends
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index f6254a821..8f7071aad 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -1558,10 +1558,23 @@ thread_return_ast_report(void)
+ 	       return_ast_read_on);
+ }
+ 
++/* 1027-widen-handlers-take-long: how many are left, on each processor */
++static unsigned	w1027_done[NCPUS];
++
++static int
++w1027_long(void)		/* interrupts off */
++{
++	uint64_t	t0;
++
++	for (t0 = rdtsc(); rdtsc() - t0 < 30000 * tsc_per_us; )
++		cpu_pause();
++	return lapic_requested(LAPIC_TIMER_VECTOR);
++}
++
+ void
+ thread_return_ast(void)
+ {
+-	int		cpu;
++	int		cpu, w1027, came = 0;
+ 	thread_t	thread;
+ 
+ 	for (;;) {
+@@ -1597,9 +1610,19 @@ thread_return_ast(void)
+ 		 * the next thread is chosen.  What is done here before that,
+ 		 * and may take long or sleep, is done with the timer armed.
+ 		 */
++		w1027 = (need_ast[cpu] & AST_APC) && clock_event_owed() &&
++			w1027_done[cpu]++ < 10;
+ 		if (need_ast[cpu] & ~AST_PREEMPT)
+ 			clock_event_settle();
++		if (w1027)
++			came = w1027_long();
+ 		interrupts_enable();
++		if (w1027)
++			printf("trap: [widen] return handlers of 30 ms at the "
++			       "clock's interrupt, on processor %d: its "
++			       "timer's next %s (1027-widen-handlers-take-"
++			       "long)\n", cpu, came ? "came meanwhile" :
++			       "did not come -- WRONG, it was not armed");
+ 		ast_taken(FALSE, AST_ALL, splsched());
+ 	}
+ 	return_ast_check(cpu);

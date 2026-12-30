@@ -158,12 +158,6 @@ struct processor_set {
 	struct ipc_port *	pset_name_self;	/* port for information */
 	int			max_priority;	/* maximum priority */
 	int			policies;	/* bit vector for policies */
-	int			set_quantum;	/* current default quantum */
-#if	NCPUS > 1
-	int			quantum_adj_index; /* runtime quantum adj. */
-	decl_simple_lock_data(,quantum_adj_lock)  /* lock for above */
-	int			machine_quantum[NCPUS+1]; /* ditto */
-#endif	/* NCPUS > 1 */
 	integer_t		mach_factor;	/* mach_factor */
 	integer_t		load_average;	/* load_average */
 	long			sched_load;	/* load avg for scheduler */
@@ -185,9 +179,11 @@ struct processor {
 	struct thread
 			*next_thread,	/* next thread to run if dispatched */
 			*idle_thread;	/* this processor's idle thread. */
-	int		quantum;	/* quantum for current thread */
-	boolean_t	first_quantum;	/* first quantum in succession */
-	int		last_quantum;	/* last quantum assigned */
+	unsigned long	slice_end;	/* where the running thread's slice
+					   ends, by machine_slice_now(); 0
+					   once over, or with no end (#1027) */
+	boolean_t	slice_fresh;	/* the next switch begins one */
+	boolean_t	first_quantum;	/* the slice is not over */
 
 	processor_set_t	processor_set;	/* processor set I belong to */
 	processor_set_t processor_set_next;	/* set I will belong to */

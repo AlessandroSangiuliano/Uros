@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1027
+Takes out: the clock from host_info()'s shortest timeout -- a tick whatever the clock, as it was, where a processor's timer ends a wait at any time
+Run: --entry 14 1200 -smp 1
+Expect: act_test: \[79\] [0-9]+ of 9 naps of a millisecond took less than two, where no timeout is under 10 as the kernel says . WRONG
+
+diff --git a/uros/src/mach_kernel/kern/host.c b/uros/src/mach_kernel/kern/host.c
+index d635d5237..d4b46152b 100644
+--- a/uros/src/mach_kernel/kern/host.c
++++ b/uros/src/mach_kernel/kern/host.c
+@@ -306,8 +306,7 @@ host_info(
+ 		 * A tick only where nothing but the tick ends a wait; else the
+ 		 * unit that a timeout is asked in (#1027).
+ 		 */
+-		sched_info->min_timeout = machine_callout_at_the_tick() ?
+-					  tick / 1000 : 1;
++		sched_info->min_timeout = tick / 1000;	/* 1027-least-timeout-is-a-tick */
+ 		sched_info->min_quantum = (sched_slice_us + 999) / 1000;
+ 
+ 		*count = HOST_SCHED_INFO_COUNT;

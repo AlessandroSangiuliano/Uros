@@ -429,16 +429,18 @@ struct thread {
 	int		priority;	/* thread's priority */
 	int		max_priority;	/* maximum priority */
 	int		sched_pri;	/* scheduled (computed) priority */
-	int		sched_data;	/* for use by policy */
+	int		sched_data;	/* for use by policy: RR's quantum, in
+					   microseconds (#1027) */
 	int		policy;		/* scheduling policy */
 	int		depress_priority; /* depressed from this priority */
 	unsigned int	cpu_usage;	/* exp. decaying cpu usage [%cpu] */
 	unsigned int	sched_usage;	/* load-weighted cpu usage [sched] */
 	unsigned int	sched_stamp;	/* last time priority was updated */
 	unsigned int	sleep_stamp;	/* last time in TH_WAIT state */
-	int		unconsumed_quantum;	/* leftover quantum: RR/FIFO,
-					   and a timesharing thread
-					   that was preempted (#1189) */
+	unsigned long	unconsumed_quantum;	/* what is left of the slice of
+					   one that was preempted (#1189),
+					   by machine_slice_now(); 0, and
+					   its next is whole (#1027) */
 
 	/* VM global variables */
 	boolean_t	vm_privilege;	/* can use reserved memory? */

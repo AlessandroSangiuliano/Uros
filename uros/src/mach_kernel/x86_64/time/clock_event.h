@@ -172,6 +172,27 @@ int		clock_event_leave_hpet(void);
 unsigned long	clock_event_ticks(unsigned cpu);
 
 /*
+ * #1027: how many interrupts `cpu''s timer has given, for whatever it was
+ * armed, and how many times it was programmed: one for each, and those that a
+ * deadline sooner than the one it was armed for asked for in between.
+ */
+uint64_t	clock_event_interrupts(unsigned cpu);
+uint64_t	clock_event_programs(unsigned cpu);
+
+/*
+ * #1027: the arm that the clock's interrupt left to be made as its trap leaves,
+ * once the next thread is chosen, if it has not been made with the choice.
+ * Interrupts off.
+ */
+void		clock_event_settle(void);
+
+/*
+ * #1027: whether a processor's timer is armed for a deadline, and a slice ends
+ * at its own; with the HPET's broadcast, at the tick nearest to it.
+ */
+int		clock_event_by_deadline(void);
+
+/*
  * #1026: a processor with nothing to run has no tick.  clock_event.c says when
  * it is stopped, what still wants it, and when it comes back.
  *

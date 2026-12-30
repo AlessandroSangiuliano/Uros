@@ -1,0 +1,39 @@
+Kind: ablation
+Issue: #1027
+Takes out: the end of a slice from what a processor's timer is armed for -- it is found over by the first tick past it, as every slice was: up to a tick late, where it begins between two
+Accel: tcg,kvm
+Run: --entry 61 300 -smp 4
+Expect: slice_test: \[whole\] .* -- WRONG, not where its deadline is
+Expect: slice_test: \[short\] .* -- WRONG, not where its deadline is
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index bd81e9398..5e9c5f0a4 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -2035,7 +2035,7 @@ static void
+ timer_settle(unsigned cpu)
+ {
+ 	uint64_t	first = due_tsc[cpu], c = callout_due_tsc[cpu];
+-	uint64_t	end = cpu_to_processor(cpu)->slice_end;
++	uint64_t	end = 0;	/* 1027-slice-ends-at-a-tick */
+ 	unsigned char	what = TIMER_FOR_TICK;
+ 
+ 	timer_owed[cpu] = 0;
+@@ -2092,7 +2092,7 @@ timer_sooner(unsigned cpu)
+ 	if (cpu >= NCPUS)
+ 		return;
+ 	clock_event_callout_arm(cpu);
+-	end = cpu_to_processor(cpu)->slice_end;
++	end = 0;		/* 1027-slice-ends-at-a-tick */
+ 	if (end != 0 && end < armed_tsc[cpu])
+ 		(void) timer_arm_until(cpu, end, TIMER_FOR_SLICE);
+ }
+@@ -2113,7 +2113,7 @@ machine_slice_set(void)
+ 
+ 	if (cpu >= NCPUS)
+ 		return;
+-	end = current_processor()->slice_end;
++	end = 0;		/* 1027-slice-ends-at-a-tick */
+ 	if (!timer_owed[cpu] && (end == 0 || end >= armed_tsc[cpu]))
+ 		return;
+ 	enabled = interrupts_enabled();

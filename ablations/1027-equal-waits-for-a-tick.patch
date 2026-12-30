@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1027
+Takes out: the look at the running thread's slice as another is made ready -- one as good as it, whose slice is over, waits for the next tick to find the two
+Accel: tcg,kvm
+Run: --entry 61 300 -smp 1
+Expect: slice_test: \[over\] .* -- WRONG, at a tick
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 6084bdb3c..056ce84cd 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3366,8 +3366,8 @@ setrun_preempts(
+ {
+ 	int	pri = current_thread()->sched_pri;
+ 
+-	if (pri == th->sched_pri && !processor->first_quantum &&
+-	    processor->state == PROCESSOR_RUNNING) {
++	if (0 && pri == th->sched_pri && !processor->first_quantum &&
++	    processor->state == PROCESSOR_RUNNING) { /* 1027-equal-waits-for-a-tick */
+ 		*ast_flags = AST_QUANTUM;
+ 		return TRUE;
+ 	}

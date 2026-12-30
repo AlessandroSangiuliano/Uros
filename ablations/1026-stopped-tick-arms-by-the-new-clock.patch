@@ -7,10 +7,10 @@ Run: --entry 0 300 -smp 4
 Expect: 0x[0-9a-f]+ <(clock_event_resetup|tick_restart)\+0x[0-9a-f]+>
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index c474c31dd..924d197ee 100644
+index 632ada500..8b9a13e2f 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -542,7 +542,7 @@ timer_arm_until(unsigned cpu, uint64_t tsc, int for_callout)
+@@ -616,7 +616,7 @@ timer_arm_until(unsigned cpu, uint64_t tsc, unsigned char what)
  	const struct clock_event_ops	*to = ops;	/* once: it changes */
  	uint64_t			at;
  
@@ -18,4 +18,4 @@ index c474c31dd..924d197ee 100644
 +	at = to->arm_until(tsc);	/* 1026-stopped-tick-arms-by-the-new-clock */
  	if (at == 0)
  		return 0;
- 	armed_tsc[cpu] = at;
+ 	timer_is_armed(cpu, at, what);

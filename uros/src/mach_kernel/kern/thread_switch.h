@@ -22,6 +22,7 @@
 #include <kern/cpu_number.h>
 #include <kern/cpu_time.h>
 #include <kern/thread.h>
+#include <machine/slice.h>
 
 #if	UROS_DEVELOPMENT
 /*
@@ -50,9 +51,11 @@ thread_switch_check(thread_t thread)
 /*
  * The new thread's ASTs become this processor's, and the processor's time is
  * charged to it and no longer to the old one (#788).  At splsched, the new
- * thread claimed: nobody else can run it.
+ * thread claimed: nobody else can run it.  When that was, by the slices' clock
+ * (#1027): thread_invoke() begins one from it, and mach_msg()'s switch does
+ * not, whose receiver goes on with the sender's.
  */
-static __inline__ void
+static __inline__ unsigned long
 thread_switch_prepare(thread_t old_thread, thread_t new_thread)
 {
 	thread_switch_check(new_thread);
@@ -60,7 +63,7 @@ thread_switch_prepare(thread_t old_thread, thread_t new_thread)
 	mp_disable_preemption();
 	ast_context(new_thread, cpu_number());
 	mp_enable_preemption();
-	cpu_time_switch(old_thread, new_thread);
+	return cpu_time_switch(old_thread, new_thread);
 }
 
 #endif	/* _KERN_THREAD_SWITCH_H_ */

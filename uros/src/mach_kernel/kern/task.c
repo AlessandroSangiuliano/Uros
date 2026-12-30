@@ -2002,7 +2002,7 @@ task_info(
 			return(KERN_INVALID_POLICY);
 		}
 		rr_base->base_priority = task->priority;
-		rr_base->quantum = (task->sched_data * tick)/1000;
+		rr_base->quantum = task->sched_data / 1000;
 		task_unlock(task);
 
 		*task_info_count = POLICY_RR_BASE_COUNT;
@@ -2509,7 +2509,6 @@ task_set_policy(
 	switch (policy) {
 	case POLICY_RR:
 	{
-		int temp;
 		policy_rr_base_t rr_base = (policy_rr_base_t) base;
 		policy_rr_limit_t rr_limit = (policy_rr_limit_t) limit;
 
@@ -2524,10 +2523,7 @@ task_set_policy(
 			ret = KERN_INVALID_ARGUMENT;
 			break;
 		}
-                temp = rr_base->quantum * 1000;
-                if (temp % tick)
-                    temp += tick;
-                task->sched_data = temp/tick;
+		task->sched_data = rr_base->quantum * 1000;	/* us */
 		task->priority = rr_base->base_priority;	
 		task->max_priority = rr_limit->max_priority;	
 		break;

@@ -2878,7 +2878,7 @@ if wanted endwrong; then
 		say endwrong "the stand-in's run to entry 14's end did not pass as it is: exit $ew_rc_base, $(ew_head "$EW/base.out") ($EW/base.out), so nothing made from it could be asked" "NOT ASKED"
 	else
 		ew_make pass "$EW_PRE_START" \
-			'preempt_test: PASS — processor 0 was taken from a running thread and given to another 10 times in 100 ticks, where a quantum of 10 ticks promises about 10 (#723)' \
+			'preempt_test: PASS — processor 0 was taken from a running thread and given to another 201 times in 200 ticks, where a slice of 10000 us promises about 200 (#723)' \
 			"$EW_FPU_START" \
 			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each holding a different pattern in all sixteen vector registers, and every one of them read its own back (XSAVEOPT/XRSTOR)' \
 			"$EW_STATE_START" \
@@ -2890,7 +2890,7 @@ if wanted endwrong; then
 			'=== sig_test: 14 PASS, 1 FAIL ==='
 		ew_make signoproc "$EW_SIG_START" '  sig_test: proc_server never appeared -- WRONG'
 		ew_make preempt "$EW_PRE_START" \
-			'preempt_test: WRONG — processor 0 changed hands 100 times in 100 ticks, where a quantum of 10 ticks promises about 10 (#723)'
+			'preempt_test: WRONG — processor 0 changed hands 50 times in 200 ticks, where a slice of 10000 us promises about 200 (#723)'
 		ew_make fpu "$EW_FPU_START" \
 			'fpu_stress: WRONG — thread 2 held pattern 0x0202020202020202 and read back differences 0x00000000000000ff: vector state did not survive being taken off the processor (#408)' \
 			'fpu_stress: 1 of 3 threads came back wrong'
@@ -2922,7 +2922,7 @@ if wanted endwrong; then
 			signoproc) what="sig_test's WRONG when proc_server never came"
 				want='sig_test: proc_server never appeared -- WRONG' ;;
 			preempt) what="preempt_test started and its WRONG"
-				want='preempt_test: WRONG — processor 0 changed hands 100 times' ;;
+				want='preempt_test: WRONG — processor 0 changed hands 50 times' ;;
 			fpu)	what="fpu_stress started, its WRONG and its summary"
 				want='fpu_stress: WRONG — thread 2 held pattern' ;;
 			state)	what="state_test's second half started, its WRONGs and its summary"

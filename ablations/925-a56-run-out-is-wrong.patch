@@ -8,7 +8,7 @@ Expect: act_test: \[56\] round [0-9]+: at one processor the victim's depression 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -4027,8 +4027,7 @@ a56_victim(void *arg)
+@@ -4228,8 +4228,7 @@ a56_victim(void *arg)
  			if (!a56_depression_ran_out())
  				break;
  			a56_ran_out++;
@@ -17,4 +17,4 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
 +			break;
  		}
  	}
- 	a56_spinning = 1;
+ 	a56_there = a56_rdtsc();

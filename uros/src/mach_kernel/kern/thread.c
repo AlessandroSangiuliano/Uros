@@ -557,7 +557,6 @@ queue_head_t		reaper_queue;
 unsigned long		threads_freed_with_a_callout;
 decl_simple_lock_data(,reaper_lock)
 
-extern int		tick;
 
 extern void		pcb_module_init(void);
 
@@ -1259,7 +1258,7 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 	new_thread->priority = parent_task->priority;
 	new_thread->max_priority = parent_task->max_priority;
 	new_thread->sched_data = parent_task->sched_data;
-	new_thread->unconsumed_quantum = parent_task->sched_data;
+	new_thread->unconsumed_quantum = 0;	/* its first is whole */
 	new_thread->policy = parent_task->policy;
 
 	/*
@@ -1989,7 +1988,7 @@ Thread_info(
             rr_info->base_priority = thread->priority;
             rr_info->max_priority = thread->max_priority;
 
-	    rr_info->quantum = (thread->sched_data * tick)/1000;
+	    rr_info->quantum = thread->sched_data / 1000;
 
             rr_info->depressed = (thread->depress_priority >= 0);
             rr_info->depress_priority = thread->depress_priority;
@@ -2194,7 +2193,7 @@ thread_move(
 	if ((thread->policy & new_pset->policies) == 0) {
 		thread->policy = new_pset->policy_default;
 		thread->sched_data = pset_sched_data(new_pset, thread->policy);
-		thread->unconsumed_quantum = thread->sched_data;
+		thread->unconsumed_quantum = 0;
 		thread->priority = pset_base_priority(new_pset, thread->policy);
 		max_priority = pset_max_priority(new_pset, thread->policy);
 		recompute_pri = TRUE;
@@ -2561,7 +2560,6 @@ thread_policy_common(
 	processor_set_t	pset)
 {
 	register kern_return_t	ret = KERN_SUCCESS;
-	register int temp;
 	spl_t	s;
 
 	if ((thread == THREAD_NULL) || invalid_policy(policy))
@@ -2580,11 +2578,8 @@ thread_policy_common(
 	     *	has no effect until current quantum runs out).
 	     */
 	    if (policy == POLICY_FIFO || policy == POLICY_RR) {
-		temp = data * 1000;
-		if (temp % tick)
-		    temp += tick;
-		thread->sched_data = temp/tick;
-		thread->unconsumed_quantum = temp/tick;
+		thread->sched_data = data * 1000;	/* us (#1027) */
+		thread->unconsumed_quantum = 0;
 	    }
 	}
 	else {
@@ -2604,11 +2599,8 @@ thread_policy_common(
 		     */
 		    thread->policy = policy;
 		    if (policy == POLICY_FIFO || policy == POLICY_RR) {
-			temp = data * 1000;
-			if (temp % tick)
-			    temp += tick;
-			thread->sched_data = temp/tick;
-			thread->unconsumed_quantum = temp/tick;
+			thread->sched_data = data * 1000;
+			thread->unconsumed_quantum = 0;
 		    }
 		    compute_priority(thread, TRUE);
 		}

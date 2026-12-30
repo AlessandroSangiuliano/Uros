@@ -1,13 +1,14 @@
 Kind: widen
 Issue: #940
 Over: 940-probe-given-back.patch
-Holds open: the release of a dead port's last reference, in ipc_right_check() and in ipc_right_destroy()'s dead branch, until the port's memory is back in its zone, then 200 us more with w940_open said; then the zone hands the port out again, for 940-probe-given-back to ask whether its lock was taken meanwhile.  Before the release it waits up to 500 us for the requests still in flight to give their references back, the port unlocked meanwhile in ipc_right_destroy(), so that this release is the port's last; in ipc_right_check() it also allocates a port and gives it back, so that one lies ahead of this port on the zone's list; and the port zone runs without its per-CPU magazines (#330), so that a port given back goes on that list, where the zone's 64-bit free pointer makes it read as active on x86-64, and is the next one handed out.  task_info()'s message, 2098, which act_test [54]'s messengers send with no trap first, and thread_create()'s, 2061, which its creator sends once the trap refuses, wait in mach_msg's hot path for a window to be held, then until it opens, before they resolve their names, holding no reference: up to 100 us, and then, if the destination has died by then, up to 5 ms more, so that no request turns the dead name in before an odd round's destroy holds its window.  940-destroy-released-before-cleared was caught 3 times in 4 on victus with 100 us for every request and the creator's 2061 sent at once; 3 times in 4 on the union with 2061 held back too; and 3 times in 4 again with 5 ms for a destination already dead before the wait, the boot it missed each time under TCG at 2.1 GHz on battery: a messenger's request is as likely as not in its 100 us when the child dies, and it then saw the port alive and converted the name.  With the fix the entry is cleared before the release, and a resolve in the window finds a dead name or no name; the fixed tree must pass
+Holds open: the release of a dead port's last reference, in ipc_right_check() and in ipc_right_destroy()'s dead branch, in the space that sends task_info()'s message, 2098, until the port's memory is back in its zone, then 200 us more with w940_open said; then the zone hands the port out again, for 940-probe-given-back to ask whether its lock was taken meanwhile.  Before the release it waits up to 500 us for the requests still in flight to give their references back, the port unlocked meanwhile in ipc_right_destroy(), so that this release is the port's last; in ipc_right_check() it also allocates a port and gives it back, so that one lies ahead of this port on the zone's list; and the port zone runs without its per-CPU magazines (#330), so that a port given back goes on that list, where the zone's 64-bit free pointer makes it read as active on x86-64, and is the next one handed out.  task_info()'s message, 2098, which act_test [54]'s messengers send with no trap first, and thread_create()'s, 2061, which its creator sends once the trap refuses, wait in mach_msg's hot path for a window to be held, then until it opens, before they resolve their names, holding no reference: up to 100 us, and then, if the destination has died by then, up to 5 ms more, so that no request turns the dead name in before an odd round's destroy holds its window.  940-destroy-released-before-cleared was caught 3 times in 4 on victus with 100 us for every request and the creator's 2061 sent at once; 3 times in 4 on the union with 2061 held back too; and 3 times in 4 again with 5 ms for a destination already dead before the wait, the boot it missed each time under TCG at 2.1 GHz on battery: a messenger's request is as likely as not in its 100 us when the child dies, and it then saw the port alive and converted the name.  Then 5 of 6 on victus and 3 of 4 on OMEGA, and there it was the windows: held in every space of the boot, some 2000 of them, over one state, so that the end of another program's let go whoever waited for act_test's, and no request was there when it opened.  They are of one space now, whose lock is held all the while, and so one at a time.  With the fix the entry is cleared before the release, and a resolve in the window finds a dead name or no name; the fixed tree must pass
 Run: --entry 14 600 -smp 4
+
 diff --git a/uros/src/mach_kernel/ipc/ipc_right.c b/uros/src/mach_kernel/ipc/ipc_right.c
-index 64086bd8..3874b96d 100644
+index 64086bd8e..973ac5443 100644
 --- a/uros/src/mach_kernel/ipc/ipc_right.c
 +++ b/uros/src/mach_kernel/ipc/ipc_right.c
-@@ -408,6 +408,82 @@ ipc_right_inuse(
+@@ -408,6 +408,87 @@ ipc_right_inuse(
   *
   */
  
@@ -16,10 +17,12 @@ index 64086bd8..3874b96d 100644
 + * held open after it, until the port's memory is back in its zone; then the
 + * window is open 200 us for task_info()'s message, and the zone hands the
 + * port out again, for 940-probe-given-back to ask whether its lock was
-+ * taken meanwhile.
++ * taken meanwhile.  Of one space alone, the one whose requests wait for it:
++ * whoever holds a window has that space's lock, so there is one at a time.
 + */
-+volatile int	w940_armed;	/* a window is held */
-+volatile int	w940_open;	/* and it is open */
++volatile ipc_space_t	w940_asks;	/* whose requests come by the hot path */
++volatile ipc_space_t	w940_armed;	/* where a window is held */
++volatile int		w940_open;	/* and it is open */
 +
 +/* Before the release: whether it is the port's last.  The requests still in
 + * flight give their references back first, the port unlocked meanwhile
@@ -28,6 +31,7 @@ index 64086bd8..3874b96d 100644
 + * active by the zone's free pointer. */
 +static int
 +w940_before_release(
++	ipc_space_t	space,
 +	ipc_port_t	port,
 +	boolean_t	unlocked)
 +{
@@ -37,6 +41,8 @@ index 64086bd8..3874b96d 100644
 +	ipc_port_t			w;
 +	int				i;
 +
++	if (space != w940_asks || w940_armed != IS_NULL)
++		return 0;
 +	if (!unlocked)
 +		ip_unlock(port);
 +	for (i = 0; i < 500 && port->ip_references > 1; i++)
@@ -52,7 +58,7 @@ index 64086bd8..3874b96d 100644
 +	}
 +	w940_watch_back = 0;
 +	w940_watch = port;
-+	w940_armed = 1;
++	w940_armed = space;
 +	return 1;
 +}
 +
@@ -75,7 +81,7 @@ index 64086bd8..3874b96d 100644
 +	w940_open = 1;
 +	delay(200);
 +	w940_open = 0;
-+	w940_armed = 0;
++	w940_armed = IS_NULL;
 +	w940_watch = IP_NULL;
 +	for (n = 0; n < 8; ) {
 +		w[n] = ipc_port_alloc_special(ipc_space_kernel);
@@ -90,13 +96,14 @@ index 64086bd8..3874b96d 100644
  boolean_t
  ipc_right_check(
  	ipc_space_t	space,
-@@ -465,7 +541,12 @@ ipc_right_check(
+@@ -465,7 +546,13 @@ ipc_right_check(
  	 * ended, the port went back to its zone, and the entry still named
  	 * it as a send right.
  	 */
 -	ipc_port_release(port);
 +	{	/* 940-widen-dead-name */
-+		int	w940_last = w940_before_release(port, TRUE);
++		int	w940_last =
++			w940_before_release(space, port, TRUE);
 +
 +		ipc_port_release(port);
 +		w940_after_release(port, w940_last);
@@ -104,7 +111,7 @@ index 64086bd8..3874b96d 100644
  	return TRUE;
  }
  
-@@ -658,8 +739,14 @@ ipc_right_destroy(
+@@ -658,8 +745,15 @@ ipc_right_destroy(
  			entry->ie_object = IO_NULL;
  			ipc_entry_dealloc(space, name, entry);
  
@@ -112,7 +119,8 @@ index 64086bd8..3874b96d 100644
 -			ip_check_unlock(port);
 +			{	/* 940-widen-dead-name */
 +				int	w940_last =
-+					w940_before_release(port, FALSE);
++					w940_before_release(space, port,
++							    FALSE);
 +
 +				ip_release(port);
 +				ip_check_unlock(port);
@@ -122,10 +130,10 @@ index 64086bd8..3874b96d 100644
  
  			break;
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index 581bd595..fc417cb6 100644
+index 916be9bdb..f331686c8 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -1213,6 +1213,26 @@ urmach_msg_rights_hold(
+@@ -997,6 +997,26 @@ urmach_msg_rights_hold(
   *		it cleared the entry, and preempted in between, its processor
   *		counted as quiescent while the entry still named the port.
   */
@@ -152,14 +160,15 @@ index 581bd595..fc417cb6 100644
  static boolean_t	urmach_msg_lockfree_resolve_in_section(
  				ipc_space_t, mach_port_t, mach_port_t,
  				ipc_port_t *, ipc_port_t *);
-@@ -1608,6 +1628,36 @@ urmach_msg_overwrite_trap_call(
+@@ -1387,6 +1407,40 @@ urmach_msg_overwrite_trap_call(
  			index = MACH_PORT_INDEX(reply_name);
  			gen = MACH_PORT_GEN(reply_name);
  
 +			if (hdr->msgh_id == 2098 ||	/* 940-widen-dead-name */
 +			    hdr->msgh_id == 2061) {
 +				extern void delay(int);
-+				extern volatile int w940_open, w940_armed;
++				extern volatile int w940_open;
++				extern volatile ipc_space_t w940_armed, w940_asks;
 +				int w;
 +
 +				/* task_info()'s message, and thread_create()'s,
@@ -175,13 +184,16 @@ index 581bd595..fc417cb6 100644
 +				 * a slow machine too, and in the even rounds the
 +				 * first to give up converts while the others
 +				 * still wait */
-+				for (w = 0; w < 100 && !w940_armed; w++)
++				if (hdr->msgh_id == 2098)
++					w940_asks = space;
++				for (w = 0; w < 100 && w940_armed != space; w++)
 +					delay(1);
-+				if (!w940_armed &&
++				if (w940_armed != space &&
 +				    w940_dest_died(space, hdr->msgh_remote_port))
-+					for (w = 0; w < 5000 && !w940_armed; w++)
++					for (w = 0; w < 5000 &&
++						    w940_armed != space; w++)
 +						delay(1);
-+				for (w = 0; w < 300000 && w940_armed &&
++				for (w = 0; w < 300000 && w940_armed == space &&
 +					    !w940_open; w++)
 +					delay(1);
 +			}
@@ -190,7 +202,7 @@ index 581bd595..fc417cb6 100644
  			 * #331 step 2 part 3b: try resolving both names WITHOUT
  			 * the space lock.  On success both ports are locked and
 diff --git a/uros/src/mach_kernel/kern/zalloc.c b/uros/src/mach_kernel/kern/zalloc.c
-index c44ac078..8abf652c 100644
+index a65f1b401..ec708e421 100644
 --- a/uros/src/mach_kernel/kern/zalloc.c
 +++ b/uros/src/mach_kernel/kern/zalloc.c
 @@ -710,8 +710,9 @@ zone_enable_hot_magazines(void)

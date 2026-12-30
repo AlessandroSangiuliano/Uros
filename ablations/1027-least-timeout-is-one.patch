@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1027
+Takes out: the tick from host_info()'s shortest timeout -- a millisecond on the HPET's broadcast too, where nothing but the tick ends a wait or a slice, and the two arms that ask judge that clock by a timer it has not
+Run: --entry 22 1200 -smp 1
+Expect: act_test: \[79\] two threads that talk, .* over their one quantum of 7000 by 1000 or more . WRONG
+
+diff --git a/uros/src/mach_kernel/kern/host.c b/uros/src/mach_kernel/kern/host.c
+index d635d5237..83fe11af2 100644
+--- a/uros/src/mach_kernel/kern/host.c
++++ b/uros/src/mach_kernel/kern/host.c
+@@ -306,8 +306,7 @@ host_info(
+ 		 * A tick only where nothing but the tick ends a wait; else the
+ 		 * unit that a timeout is asked in (#1027).
+ 		 */
+-		sched_info->min_timeout = machine_callout_at_the_tick() ?
+-					  tick / 1000 : 1;
++		sched_info->min_timeout = tick >= 1000;	/* 1027-least-timeout-is-one */
+ 		sched_info->min_quantum = (sched_slice_us + 999) / 1000;
+ 
+ 		*count = HOST_SCHED_INFO_COUNT;

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1027
+Takes out: the arm as the clock's trap leaves, on every processor but the first -- the timer is armed only where another thread is chosen, or the same one again, and a processor that goes on with what it did has no clock any more.  Processor 0's is left, which looks for the others' lost interrupts, and over everybody's ticks: a boot that waits for such a processor may stop before the first look is there, and then the second says it
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 4
+Expect: clock_event: cpu [1-9][0-9]*'s timer interrupt for its [a-z]+ never came, .* -- WRONG \(#1061\)
+Expect: clock_event: cpu [1-9][0-9]* took [0-9]+ ticks in window [0-9]+, .* -- WRONG: fewer than half the ticks the window holds, the clock stopped \(#593\)
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index 935ddd43d..3fb8a9b0b 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -2201,7 +2201,8 @@ void trap_dispatch(struct trap_frame *frame)
+ 			 * them: a thread preempted in there comes back with its
+ 			 * own flags, which the switch keeps.
+ 			 */
+-			clock_event_settle();
++			if (cpu_number() == 0)	/* 1027-timer-not-armed-at-the-exit */
++				clock_event_settle();
+ 			return;
+ 		}
+ 		/* Nobody claimed it — fall through and say so. */

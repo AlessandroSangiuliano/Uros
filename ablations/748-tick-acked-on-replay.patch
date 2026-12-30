@@ -5,16 +5,16 @@ Run: --entry 0 600 -smp 4
 Expect: WRONG, a replayed handler acknowledged again
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 0e09a9bf9..2dfd7060c 100644
+index d9d8618d3..18b4e8107 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1759,8 +1759,7 @@ clock_event_tick(struct trap_frame *frame)
- 	 * second acknowledgement there dismissed whatever the processor had in
- 	 * service by then, which <trap/trap.h> says of trap_in_replay().
+@@ -1876,8 +1876,7 @@ clock_event_tick(struct trap_frame *frame)
+ 	 * #1027: and armed as the trap leaves, once the next thread is chosen,
+ 	 * where the timer is armed by a deadline.
  	 */
 -	if (!trap_in_replay())
 -		lapic_eoi();
 +	lapic_eoi();
- 	if (cpu < NCPUS && tick_finds_idle() && !tick_wanted(cpu)) {
- 		(void) next_due_tsc(rdtsc(), tick_counts());
- 		tick_stop(cpu);			/* #1026 */
+ 	if (cpu >= NCPUS || !timer_by_deadline())
+ 		(void) clock_event_arm_tick();
+ 	else {

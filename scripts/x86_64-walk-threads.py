@@ -258,15 +258,17 @@ gdb.execute("set confirm off")
 gdb.execute("target remote :" + PORT)
 print("=== active=%s task_count=%s sched_tick=%s" % (
     ev("cpu_data[0].active_thread"), ev("default_pset.task_count"), ev("sched_tick")))
-# The run queues and processor 0's quantum and pending ASTs (#889): a thread
+# The run queues and processor 0's slice and pending ASTs (#889): a thread
 # runnable at a better priority than the one running says nothing until the
-# queue it should be on is read beside it.
+# queue it should be on is read beside it.  A slice's end is a TSC count
+# (#1027), 0 for one that is over or has none, to be read beside its
+# processor's clock below.
 print("=== pset runq count=%s low=%s depress=%s; cpu0 runq count=%s low=%s; "
-      "cpu0 quantum=%s first_quantum=%s state=%s; need_ast[0]=%s" % (
+      "cpu0 slice_end=%s first_quantum=%s state=%s; need_ast[0]=%s" % (
           ev("default_pset.runq.count"), ev("default_pset.runq.low"),
           ev("default_pset.runq.depress_count"),
           ev("processor_array[0].runq.count"), ev("processor_array[0].runq.low"),
-          ev("processor_array[0].quantum"), ev("processor_array[0].first_quantum"),
+          ev("processor_array[0].slice_end"), ev("processor_array[0].first_quantum"),
           ev("processor_array[0].state"), ev("need_ast[0]")))
 # What else decides whether a tick takes the processor from the thread on it
 # (#889): ast_check() asks csw_needed() only while the processor is RUNNING or
@@ -293,13 +295,13 @@ for i in range(int(nslots) if nslots is not None else 0):
     slot = ev("machine_slot[%d].is_cpu" % i)
     if slot is None or not int(slot):
         continue
-    print("=== cpu%d state=%s next_thread=%s active=%s runq count=%s quantum=%s "
+    print("=== cpu%d state=%s next_thread=%s active=%s runq count=%s slice_end=%s "
           "need_ast=%s" % (
               i, ev("processor_array[%d].state" % i),
               ev("processor_array[%d].next_thread" % i),
               ev("cpu_data[%d].active_thread" % i),
               ev("processor_array[%d].runq.count" % i),
-              ev("processor_array[%d].quantum" % i), ev("need_ast[%d]" % i)))
+              ev("processor_array[%d].slice_end" % i), ev("need_ast[%d]" % i)))
 # #1061: and each processor's clock.  In #1061's boot the master's tick stopped
 # 14 s in and stayed stopped, and this walk could say sched_tick and nothing of
 # why.  A processor whose timer is armed no more -- a tick lost on a one-shot
@@ -336,7 +338,8 @@ for i in range(int(nslots) if nslots is not None else 0):
     vecs = [k * 64 + b for k in range(4) if pend[k] for b in range(64) if (pend[k] >> b) & 1]
     ticks = num(cev("tick_count[%d]" % i))
     armed = num(cev("armed_tsc[%d]" % i))
-    for_callout = num(cev("armed_for_callout[%d]" % i))
+    armed_for = num(cev("armed_for[%d]" % i))
+    owed = num(cev("timer_owed[%d]" % i))
     clocks.append((i, ticks, armed))
     # #1061: and the interrupts its timer lost, found and armed again, and how
     # long after its deadline, at the latest, one has come, in TSC counts.
@@ -346,7 +349,9 @@ for i in range(int(nslots) if nslots is not None else 0):
               i, ev("%s->ipl" % pc), ",".join("%#x" % v for v in vecs) or "none",
               ev("%s->deferred" % pc), ev("%s->replayed" % pc), ev("%s->in_replay" % pc),
               ev("%s->pending_ticks" % pc), ticks, armed,
-              " (for its callouts)" if for_callout else "",
+              ("" if not armed_for else " (for its callouts)" if armed_for == 1
+               else " (for the end of a slice)") +
+              (" (gone by, and to be armed as a trap leaves)" if owed else ""),
               num(cev("due_tsc[%d]" % i)), num(cev("callout_due_tsc[%d]" % i)),
               num(cev("in_clock_handler[%d]" % i)), num(cev("lost_count[%d]" % i)),
               num(cev("lost_latest[%d]" % i))))

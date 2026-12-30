@@ -332,6 +332,7 @@
 #include <kern/thread.h>
 #include <kern/thread_swap.h>
 #include <kern/thread_switch.h>		/* #1072 */
+#include <machine/slice.h>		/* #1027 */
 #include <kern/cpu_time.h>		/* #788: thread_timer_delta */
 #include <kern/time_out.h>
 #include <kern/uslock_census.h>		/* #486 */
@@ -347,7 +348,7 @@ extern int task_swap_on;
 
 extern int hz;
 
-int		min_quantum;	/* defines max context switch rate */
+unsigned	sched_slice_us = SCHED_SLICE_US;	/* #1027 */
 
 unsigned	sched_tick;
 
@@ -492,7 +493,6 @@ sched_init(void)
 {
 	callout_init(&recompute_priorities_callout);	/* #1025 */
 
-	min_quantum = hz / 10;		/* context switch 10 times/second */
 	wait_queue_init();
 	pset_sys_bootstrap();		/* initialize processer mgmt. */
 	queue_init(&action_queue);
@@ -1906,6 +1906,64 @@ s319_dump(void)
 #endif	/* S319_INSTRUMENT */
 
 /*
+ *	The end of the slice that `thread' begins at `now': the rest of the one
+ *	that it was preempted in, or a whole one.  0 for one that has no end
+ *	(#1027).
+ */
+static unsigned long
+slice_begin(
+	register thread_t	thread,
+	unsigned long		now)
+{
+	unsigned long	left = thread->unconsumed_quantum, whole, end;
+
+	thread->unconsumed_quantum = 0;
+	if (thread->policy == POLICY_FIFO || (thread->state & TH_IDLE))
+		return 0;
+	whole = machine_slice_counts(thread->policy == POLICY_RR ?
+				     (unsigned) thread->sched_data :
+				     sched_slice_us);
+	end = now + (left != 0 && left < whole ? left : whole);
+	return end != 0 ? end : 1;
+}
+
+/*
+ *	A switch's part of the slices (#1027), as it is charged at `now'.
+ *
+ *	The old thread keeps the rest of its slice, for when it runs again; with
+ *	none left it goes behind its equals, AST_QUANTUM, whatever took it off.
+ *	The new one begins its own where it was selected; one that is handed the
+ *	processor by name goes on with the old one's, which has nothing left
+ *	then: two that hand it to each other would never come to the end of one,
+ *	and an equal of theirs never run.
+ */
+static int
+slice_switch(
+	register processor_t	myprocessor,
+	register thread_t	old_thread,
+	register thread_t	new_thread,
+	unsigned long		now,
+	int			reason)
+{
+	unsigned long	end = myprocessor->slice_end;
+
+	old_thread->unconsumed_quantum = 0;
+	if (!myprocessor->slice_fresh)
+		return reason;
+
+	if (old_thread->policy != POLICY_FIFO) {
+		if (end != 0 && (long) (end - now) > 0)
+			old_thread->unconsumed_quantum = end - now;
+		else
+			reason |= AST_QUANTUM;
+	}
+	myprocessor->slice_fresh = FALSE;
+	myprocessor->slice_end = slice_begin(new_thread, now);
+	machine_slice_set();
+	return reason;
+}
+
+/*
  *	Select a thread for this processor (the current processor) to run.
  *	May select the current thread.
  *	Assumes splsched.
@@ -1928,7 +1986,6 @@ thread_select(
 	myprocessor->first_quantum = TRUE;
 	pset = myprocessor->processor_set;
 	thread = current_thread();
-	thread->unconsumed_quantum = myprocessor->quantum;
 
 #if     NCPUS > 1
 	simple_lock(&runq->lock);
@@ -2004,29 +2061,25 @@ thread_select(
 		/* get an idle thread to run */
 		thread = choose_pset_thread(myprocessor, pset);
 	}
-	if (thread->policy == POLICY_RR ||
-	    thread->policy == POLICY_FIFO)
-		myprocessor->quantum = thread->unconsumed_quantum;
-	else {
-		/*
-		 * #1189: a timesharing thread too goes on with what was left
-		 * of its quantum, if it was preempted, and has a whole one if
-		 * it slept or its last one ran out: thread_dispatch() leaves
-		 * nothing then.  Each time it was chosen it had a whole one,
-		 * and it goes back to the head of its queue when preempted, so
-		 * one preempted more often than a quantum kept its equals off
-		 * the processor for as long as that lasted.
-		 */
-		int	left = thread->unconsumed_quantum;
-#if	NCPUS > 1
-		int	whole = thread->bound_processor ?
-				min_quantum : pset->set_quantum;
-#else	/* NCPUS > 1 */
-		int	whole = pset->set_quantum;
-#endif	/* NCPUS > 1 */
 
-		thread->unconsumed_quantum = 0;
-		myprocessor->quantum = (left > 0 && left < whole) ? left : whole;
+	/*
+	 * #1189: a thread goes on with what was left of its slice, if it was
+	 * preempted, and has a whole one if it slept or its last one ran out:
+	 * thread_dispatch() leaves nothing then.  Each time it was chosen it
+	 * had a whole one, and it goes back to the head of its queue when
+	 * preempted, so one preempted more often than a quantum kept its
+	 * equals off the processor for as long as that lasted.
+	 *
+	 * #1027: from the switch on (slice_switch()).  The thread that was
+	 * running already has no switch, and the slice it had goes on, or
+	 * another begins here if that one was over.
+	 */
+	myprocessor->slice_fresh = thread != current_thread();
+	if (!myprocessor->slice_fresh) {
+		if (myprocessor->slice_end == 0)
+			myprocessor->slice_end =
+				slice_begin(thread, machine_slice_now());
+		machine_slice_set();
 	}
 	return (thread);
 }
@@ -2104,9 +2157,12 @@ thread_invoke(
 	ETAP_SET_REASON(old_thread, BLOCKED_ON_CLEAR);
 
 	/*
-	 *	Set up ast context of new thread and charge it from here on.
+	 *	Set up ast context of new thread and charge it from here on;
+	 *	and the slices of the two (#1027).
 	 */
-	thread_switch_prepare(old_thread, new_thread);
+	reason = slice_switch(current_processor(), old_thread, new_thread,
+			      thread_switch_prepare(old_thread, new_thread),
+			      reason);
 
 	/*
 	 *	switch_context is machine-dependent.  It does the
@@ -2644,9 +2700,7 @@ thread_dispatch(
 		if (thread->reason & AST_QUANTUM) {
 			/* #1189: before the queue, where another processor
 			 * may take it at once */
-			thread->unconsumed_quantum =
-				thread->policy == POLICY_TIMESHARE ?
-				0 : thread->sched_data;
+			thread->unconsumed_quantum = 0;
 			thread_setrun(thread, FALSE, TAIL_Q);
 		}
 		else {
@@ -3299,6 +3353,28 @@ pset_second_look(
 #endif	/* NCPUS > 1 */
 
 /*
+ *	Whether `th', made ready on this processor, takes it from the thread
+ *	that runs here: better, or as good as one whose slice is over -- which
+ *	waited for the next tick to find it (#1027).  That one goes behind its
+ *	equals then, and one that a better thread preempts before them.
+ */
+static __inline__ boolean_t
+setrun_preempts(
+	processor_t	processor,
+	thread_t	th,
+	ast_t		*ast_flags)
+{
+	int	pri = current_thread()->sched_pri;
+
+	if (pri == th->sched_pri && !processor->first_quantum &&
+	    processor->state == PROCESSOR_RUNNING) {
+		*ast_flags = AST_QUANTUM;
+		return TRUE;
+	}
+	return pri > th->sched_pri;
+}
+
+/*
  *	thread_setrun:
  *
  *	Make thread runnable; dispatch directly onto an idle processor
@@ -3491,7 +3567,7 @@ thread_setrun(
 		 * old unconditional deref read NULL+0x58 (sched_pri): the cr2=0x58
 		 * early-AP page fault caught on OMEGA E-cores (cpu 25).  Skip it. */
 		current_thread() != THREAD_NULL &&
-		(current_thread()->sched_pri > th->sched_pri)) {
+		setrun_preempts(processor, th, &ast_flags)) {
 
 		    /*
 		     * XXX if we have a non-empty local runq or are
@@ -3604,8 +3680,8 @@ thread_setrun(
 		/* #370: same early-AP guard as the unbound path -- no current
 		 * thread means nothing to preempt (bound-thread case). */
 		if (current_thread() != THREAD_NULL &&
-		    (current_thread()->bound_processor == PROCESSOR_NULL ||
-		     current_thread()->sched_pri > th->sched_pri)) {
+		    (setrun_preempts(processor, th, &ast_flags) ||
+		     current_thread()->bound_processor == PROCESSOR_NULL)) {
 		    if (processor->state == PROCESSOR_DISPATCHING) {
 			/* #787: as in the unbound branch, only if better */
 			cur_th = urmach_processor_dispatched_thread(processor);
@@ -3645,7 +3721,9 @@ thread_setrun(
 		    (active = cpu_data[processor->slot_num].active_thread)
 							!= THREAD_NULL &&
 		    ((was_empty && active->bound_processor != processor) ||
-		     active->sched_pri > th->sched_pri)) {
+		     active->sched_pri > th->sched_pri ||
+		     (active->sched_pri == th->sched_pri &&
+		      !processor->first_quantum))) {	/* #1027 */
 #if 0
 		    /*
 		     * Using ast_on() for another processor is illegal.
@@ -3688,7 +3766,7 @@ thread_setrun(
 		    processor->next_thread = th;
 		    th = cur_th;
 		}
-	    } else if (current_thread()->sched_pri > th->sched_pri) {
+	    } else if (setrun_preempts(processor, th, &ast_flags)) {
 		/*
 		 *	Turn off first_quantum to allow context switch.
 		 */
@@ -4260,28 +4338,9 @@ idle_thread_continue(void)
 			*threadp = (volatile thread_t) THREAD_NULL;
 			myprocessor->state = PROCESSOR_RUNNING;
 			/*
-			 *	set up quantum for new thread.
+			 *	The new thread's slice, from the switch.
 			 */
-			if (new_thread->policy == POLICY_TIMESHARE) {
-				/*
-				 *  Just use set quantum.  No point in
-				 *  checking for shorter local runq quantum;
-				 *  csw_needed will handle correctly.
-				 */
-#if	MACH_HOST
-				myprocessor->quantum = new_thread->
-					processor_set->set_quantum;
-#else	/* MACH_HOST */
-				myprocessor->quantum =
-					default_pset.set_quantum;
-#endif	/* MACH_HOST */
-			}
-			else {
-				/*
-				 *	POLICY_RR || POLICY_FIFO
-				 */
-				myprocessor->quantum = new_thread->unconsumed_quantum;
-			}
+			myprocessor->slice_fresh = TRUE;
 			myprocessor->first_quantum = TRUE;
 #if	FAST_IDLE
 			if (idle_thread_type == FAKE_IDLE_THREAD) {
@@ -4654,8 +4713,8 @@ dump_processor_set(
     printf("ref_count: 0x%x, all_psets: %p %p, active: %x\n",
 	ps->ref_count, ps->all_psets.next,ps->all_psets.prev,ps->active);
     printf("pset_self: %p, pset_name_self: %p\n",ps->pset_self, ps->pset_name_self);
-    printf("max_priority: 0x%x, policies: 0x%x, set_quantum: 0x%x\n",
-	ps->max_priority, ps->policies, ps->set_quantum);
+    printf("max_priority: 0x%x, policies: 0x%x\n",
+	ps->max_priority, ps->policies);
 }
 
 #define processor_state(s) (((s)>PROCESSOR_VIDLE)?"*unknown*":states[s])
@@ -4672,8 +4731,8 @@ dump_processor(
 	p->processor_queue.next,p->processor_queue.prev);
     printf("state: %8s, next_thread: %p, idle_thread: %p\n",
 	processor_state(p->state), p->next_thread, p->idle_thread);
-    printf("quantum: %u, first_quantum: %x, last_quantum: %u\n",
-	p->quantum, p->first_quantum, p->last_quantum);
+    printf("slice_end: 0x%lx, slice_fresh: %x, first_quantum: %x\n",
+	p->slice_end, p->slice_fresh, p->first_quantum);
     printf("processor_set: %p, processor_set_next: %p\n",
 	p->processor_set, p->processor_set_next);
     printf("processors: %p %p\n", p->processors.next,p->processors.prev);

@@ -13,16 +13,20 @@
  * Processor P, not the master, runs two spinners bound to it, so that one
  * runs and the other waits in P's queue.  X, bound to P and better than both,
  * waits on an event, and this thread, on the master, wakes it once X has
- * blocked.  X notes P's tick count when it runs: unchanged since the wakeup,
- * the AST brought it; one more, it waited for P's tick.
+ * blocked.  X notes how many interrupts P's timer has given when it runs:
+ * unchanged since the wakeup, the AST brought it; more, it waited for P's
+ * timer.  All of them, and not P's ticks: a slice has ended at a deadline of
+ * its own since #1027, and that interrupt looks at the queue as the tick does.
+ * Counted by the ticks, X without the AST had met one in 20 rounds of 20
+ * before, and then in 10 to 13, and in 3 and 5 under TCG, which passed.
  *
- * And X notes how many ASTs P has taken, because a tick on the way does not
- * say no AST went: on a host that runs P's processor late, the AST arrives
- * after the tick.  Campaign 42287329719 said WRONG on a nested KVM where X met
- * the tick in 13 rounds of 20, from a branch that sends the AST in every one.
- * So a round where X met the tick with no AST taken on P is the defect, and
- * one where the AST came all the same is the host's; only the first can make
- * this test say WRONG.
+ * And X notes how many ASTs P has taken, because an interrupt of the timer's
+ * on the way does not say no AST went: on a host that runs P's processor late,
+ * the AST arrives after it.  Campaign 42287329719 said WRONG on a nested KVM
+ * where X met the tick in 13 rounds of 20, from a branch that sends the AST in
+ * every one.  So a round where X met one with no AST taken on P is the defect,
+ * and one where the AST came all the same is the host's; only the first can
+ * make this test say WRONG.
  */
 
 #include <kern/lock.h>			/* mutex_pause */
@@ -36,7 +40,7 @@
 
 #include <cpu/ipi.h>			/* ipi_ast_counts */
 #include <cpu/regs.h>			/* cpu_pause */
-#include <time/clock_event.h>		/* clock_event_ticks */
+#include <time/clock_event.h>		/* clock_event_interrupts */
 #include <time/bound_ipi_test.h>
 
 #define	BOUND_IPI_ROUNDS	20
@@ -49,7 +53,7 @@ static int			bound_ipi_event;
 static thread_t			bound_ipi_x;
 static volatile int		bound_ipi_ready[3];	/* S, Q, X on P */
 static volatile int		bound_ipi_ran;
-static volatile unsigned long	bound_ipi_x_tick;
+static volatile uint64_t	bound_ipi_x_timer;	/* P's, when X ran */
 static volatile uint64_t	bound_ipi_x_asts;	/* P's, when X ran */
 static volatile int		bound_ipi_stop;
 static volatile int		bound_ipi_gone[3];
@@ -104,7 +108,7 @@ bound_ipi_x_main(void)
 			break;
 		}
 		thread_block();
-		bound_ipi_x_tick = clock_event_ticks(bound_ipi_cpu);
+		bound_ipi_x_timer = clock_event_interrupts(bound_ipi_cpu);
 		ipi_ast_counts(bound_ipi_cpu, &asts, &replays);
 		bound_ipi_x_asts = asts;
 		bound_ipi_ran = 1;
@@ -145,8 +149,7 @@ bound_ipi_test(void)
 {
 	thread_t	self = current_thread();
 	unsigned int	round, fast = 0, late = 0, none = 0;
-	unsigned long	c0;
-	uint64_t	a0, replays;
+	uint64_t	a0, c0, replays;
 	const char	*stopped = NULL;
 	int		i, ncpu = 0;
 
@@ -204,19 +207,19 @@ bound_ipi_test(void)
 		}
 		bound_ipi_ran = 0;
 		ipi_ast_counts(bound_ipi_cpu, &a0, &replays);
-		c0 = clock_event_ticks(bound_ipi_cpu);
+		c0 = clock_event_interrupts(bound_ipi_cpu);
 		thread_wakeup((event_t) &bound_ipi_event);
 		if (!bound_ipi_wait_flag(&bound_ipi_ran)) {
 			stopped = "X, woken, did not run";
 			break;
 		}
-		if (bound_ipi_x_tick == c0)
+		if (bound_ipi_x_timer == c0)
 			fast++;
 		else if (bound_ipi_x_asts != a0)
-			late++;		/* the AST came, after the tick */
+			late++;		/* the AST came, after the timer's */
 		else
 			none++;		/* no AST reached P: the defect */
-		mutex_pause();		/* a different phase of P's tick */
+		mutex_pause();		/* a different phase of P's timer */
 	}
 
 	bound_ipi_stop = 1;
@@ -232,18 +235,21 @@ bound_ipi_test(void)
 		       BOUND_IPI_ROUNDS);
 	else if (none * 2 >= BOUND_IPI_ROUNDS)
 		printf("bound_ipi_test: WRONG — X, better than what ran on "
-		       "processor %d, waited for its tick in %u of %u rounds with "
-		       "no AST taken there, and %u more met it with the AST late "
-		       "(#787)\n", bound_ipi_cpu, none, BOUND_IPI_ROUNDS, late);
+		       "processor %d, waited for its timer in %u of %u rounds "
+		       "with no AST taken there, and %u more met it with the "
+		       "AST late (#787)\n", bound_ipi_cpu, none,
+		       BOUND_IPI_ROUNDS, late);
 	else if ((none + late) * 2 >= BOUND_IPI_ROUNDS)
-		printf("bound_ipi_test: NOT ASKED — X met processor %d's tick in "
-		       "%u of %u rounds, and in %u of them the AST had come, after "
-		       "the tick: this host runs that processor late, and whether "
-		       "the AST would have been in time it cannot say (#787)\n",
+		printf("bound_ipi_test: NOT ASKED — X met processor %d's "
+		       "timer in %u of %u rounds, and in %u of them the AST "
+		       "had come, after it: this host runs that processor "
+		       "late, and "
+		       "whether the AST would have been in time it cannot say "
+		       "(#787)\n",
 		       bound_ipi_cpu, none + late, BOUND_IPI_ROUNDS, late);
 	else
-		printf("bound_ipi_test: PASS — X ran before processor %d's next "
-		       "tick in %u of %u rounds; %u met a tick on the way with the "
-		       "AST late, %u with no AST taken (#787)\n", bound_ipi_cpu,
-		       fast, BOUND_IPI_ROUNDS, late, none);
+		printf("bound_ipi_test: PASS — X ran before processor %d's "
+		       "timer in %u of %u rounds; %u met it on the way with "
+		       "the AST late, %u with no AST taken (#787)\n",
+		       bound_ipi_cpu, fast, BOUND_IPI_ROUNDS, late, none);
 }

@@ -8,16 +8,16 @@ Note: 13/12, the union of #1025 at 2fcfa315 on OMEGA: held after the first call 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -3767,7 +3767,7 @@ arm_fifty_five_created_while_suspended(void)
- #define	A56_NAP_MS	1	/* two ticks until #1025, a millisecond since */
+@@ -3967,7 +3967,7 @@ arm_fifty_five_created_while_suspended(void)
  #define	A56_DEPRESS_MS	100	/* longer than any nap: see a56_victim() */
  #define	A56_DEPRESS_TRIES 10	/* depressions run out in a row: a56_victim() */
+ #define	A56_LATE_MS	5	/* half a slice: see the end (#1027) */
 -#define	A56_ALONE_MAX_MS 8000	/* the rounds at one processor: see the end */
 +#define	A56_ALONE_MAX_MS (8000 + 50 * 300) /* and what the widen holds */
  #define	ARM56_NOT_ASKED	(-1)	/* others held the processor: see the end */
  
  static volatile int		a56_spinning;
-@@ -3988,6 +3988,17 @@ a56_victim(void *arg)
+@@ -4189,6 +4189,17 @@ a56_victim(void *arg)
  			a56_depressed = thread_switch(MACH_PORT_NULL,
  						      SWITCH_OPTION_IDLE,
  						      A56_DEPRESS_MS);

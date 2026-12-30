@@ -105,59 +105,25 @@
 #include <kern/time_out.h>
 #include <kern/uslock_census.h>		/* #486 */
 #include <machine/machparam.h>
+#include <machine/slice.h>		/* #1027 */
 
 
-
-#if	NCPUS > 1
-/*
- *	The quantum of a processor set, by how many threads wait on its run
- *	queue: at every tick of its processors, and as one that has nothing to
- *	run stops its tick (#1026) -- so that the next thread is not given the
- *	quantum of the load that the last tick saw.
- */
-void
-pset_quantum_update(
-	processor_set_t	pset)
-{
-	int	waiting = pset->runq.count;	/* once: it moves meanwhile */
-	int	quantum;
-
-	if (waiting > pset->processor_count)
-		waiting = pset->processor_count;
-	quantum = pset->machine_quantum[waiting];
-	if (pset->set_quantum != quantum)
-		pset->set_quantum = quantum;
-}
-#endif	/* NCPUS > 1 */
 
 /*
  *	thread_quantum_update:
  *
- *	Recalculate the quantum and priority for a thread.
- *	The number of ticks that has elapsed since we were last called
- *	is passed as "nticks."
+ *	What a tick asks of the thread that it finds running.
  */
 
 void
 thread_quantum_update(
 	register int		mycpu,
 	register thread_t	thread,
-	int			nticks,
 	int			state)
 {
-	register int			quantum;
-	register processor_t		myprocessor;
-#if	NCPUS > 1
-	register processor_set_t	pset;
-#endif	/* NCPUS > 1 */
-	spl_t				s;
-
 	uslock_census_tick_enter();		/* #486 */
 
-	myprocessor = cpu_to_processor(mycpu);
 #if	NCPUS > 1
-	pset = myprocessor->processor_set;
-
 	/*
 	 * #777: a hand-off its waker did not follow with a block: a send alone
 	 * with MACH_SEND_HANDOFF, then user code.  Every other undo sits in
@@ -177,150 +143,81 @@ thread_quantum_update(
 	 *	This assumes that there is *always* a current thread.
 	 *	When the processor is idle, it should be the idle thread.
 	 */
-
-	/*
-	 *	Update set_quantum and calculate the current quantum.
-	 */
-#if	NCPUS > 1
-	pset_quantum_update(pset);
-
-	if (myprocessor->runq.count != 0)
-		quantum = min_quantum;
-	else
-		quantum = pset->set_quantum;
-#else	/* NCPUS > 1 */
-	quantum = min_quantum;
-	default_pset.set_quantum = quantum;
-#endif	/* NCPUS > 1 */
-		
-	/*
-	 *	Now recompute the priority of the thread if appropriate.
-	 */
-
-	if (state != CPU_STATE_IDLE) {
-		if ( thread->policy == POLICY_FIFO ) {
-			/* FIFO always has an infinite quantum */
-			myprocessor->first_quantum = TRUE;
-			s = splsched();
-			/*
-			 * #317: try-lock, never spin on thread_lock here.
-			 * hertz_tick() runs on an AP from the cross-CPU clock
-			 * IPI with IF=0; spinning on a thread_lock another CPU
-			 * holds would stall the TLB-shootdown ack this CPU owes
-			 * and deadlock.  The priority recompute is advisory --
-			 * if the lock is busy, skip it; the next tick redoes it.
-			 */
-			if (simple_lock_try(&thread->lock)) {
-				if (thread->sched_stamp != sched_tick)
-					update_priority(thread);
-				thread_unlock(thread);
-			}
-			splx(s);
-			ast_check();
-			uslock_census_tick_leave();	/* #486 */
-			return;
-		}
-		myprocessor->quantum -= nticks;
-#if	NCPUS > 1
-		/*
-		 *	Runtime quantum adjustment.  Use quantum_adj_index
-		 *	to avoid synchronizing quantum expirations.
-		 */
-		if ((quantum != myprocessor->last_quantum) &&
-		    (pset->processor_count > 1)) {
-			/*
-			 * #486: try-lock, never spin here.  The same shape
-			 * #317 gave thread_lock a few lines below, arrived at
-			 * the same way and for the same reason.
-			 *
-			 * hertz_tick() reaches this from TWO places on one
-			 * processor: its own LAPIC timer, and ipi_mp_handler()
-			 * on the MP inter-processor interrupt -- vector 0xF1,
-			 * above splsched's TPR class, so not masked while this
-			 * span runs.  quantum_adj_lock has exactly one
-			 * acquirer in the kernel, which is this line, so a
-			 * processor interrupted inside the span comes back to
-			 * spin on a lock it holds itself.  For ever.
-			 *
-			 * 🔥 Not a hypothesis: measured.  The MP interrupt was
-			 * counted landing inside this span, and the reason it
-			 * has not hung the machine is an accident of ordering
-			 * -- last_quantum used to be assigned BEFORE the lock,
-			 * so the re-entrant call usually recomputed the same
-			 * quantum and skipped the branch.  Usually.
-			 *
-			 * So last_quantum is now assigned only once the lock
-			 * is actually held: a tick that skips the adjustment
-			 * is retried at the next one instead of being recorded
-			 * as done.  Skipping costs a tick of stagger -- the
-			 * adjustment exists to desynchronise quantum expiry
-			 * across processors, and is advisory.
-			 */
-			uslock_census_qadj_enter();	/* #486 */
-			if (simple_lock_try(&pset->quantum_adj_lock)) {
-				myprocessor->last_quantum = quantum;
-				quantum = min_quantum +
-					(pset->quantum_adj_index *
-					 (quantum - min_quantum)) /
-						(pset->processor_count - 1);
-				if (++(pset->quantum_adj_index) >=
-				    pset->processor_count)
-					pset->quantum_adj_index = 0;
-				simple_unlock(&pset->quantum_adj_lock);
-			} else
-				uslock_census_qadj_missed();	/* #486 */
-			uslock_census_qadj_leave();	/* #486 */
-		}
-#endif	/* NCPUS > 1 */
-		/*
-		 *	What the thread has used goes into its priority at
-		 *	every tick (#1195).  It waited for the end of the
-		 *	quantum, for a second's end, or until it made four
-		 *	levels of priority; and a thread that gives the
-		 *	processor away has a whole quantum each time, so two
-		 *	that gave it to each other were better than one a level
-		 *	below them for four levels' worth each.  There is a run
-		 *	queue for every level.
-		 */
-		s = splsched();
-		if (simple_lock_try(&thread->lock)) {	/* #317: no spin */
-			if (thread->sched_stamp != sched_tick)
-				update_priority(thread);
-			else if (thread->policy == POLICY_TIMESHARE &&
-				 thread->depress_priority < 0) {
-				thread_timer_delta(thread);
-				thread->sched_usage = sched_usage_sum(
-				    thread->sched_usage, thread->sched_delta);
-				thread->sched_delta = 0;
-				compute_my_priority(thread);
-			}
-			thread_unlock(thread);
-		}
-		splx(s);
-
-		/*
-		 *	This quantum is up, give this thread another.
-		 */
-		if (myprocessor->quantum <= 0) {
-			myprocessor->first_quantum = FALSE;
-			if (thread->policy == POLICY_TIMESHARE) {
-				myprocessor->quantum += quantum;
-			}
-			else {
-				/*
-				 *    RR policy has per-thread quantum.
-				 *    
-				 */
-				myprocessor->quantum += thread->sched_data;
-			}
-		}
-		/*
-		 * Check for and schedule ast if needed.
-		 */
-		ast_check();
-	}
+	if (state != CPU_STATE_IDLE)
+		thread_slice_update(cpu_to_processor(mycpu), thread,
+				    machine_slice_due());
 
 	uslock_census_tick_leave();		/* #486 */
+}
+
+/*
+ *	thread_slice_update:
+ *
+ *	The running thread, looked at by its processor's clock: at every tick,
+ *	and where its slice ends between two (#1027).  Whether the slice is
+ *	over by `now', what it has used, and whether another is to have the
+ *	processor.  From an interrupt, on the thread's processor.
+ */
+void
+thread_slice_update(
+	register processor_t	myprocessor,
+	register thread_t	thread,
+	unsigned long		now)
+{
+	spl_t	s;
+
+	if (thread->policy == POLICY_FIFO) {
+		/* it has none that ends */
+		myprocessor->slice_end = 0;
+		myprocessor->first_quantum = TRUE;
+	} else if (myprocessor->slice_end == 0 ||
+		   (long) (now - myprocessor->slice_end) >= 0) {
+		/*
+		 *	Over, and the thread has no other: it runs on until one
+		 *	as good as it is ready.  What waits already is found by
+		 *	ast_check() below, and one made ready later finds the
+		 *	slice over (thread_setrun()): written before the queues
+		 *	are read, as that one is queued before it is read.
+		 */
+		myprocessor->slice_end = 0;
+		myprocessor->first_quantum = FALSE;
+		smp_mb();
+	}
+
+	/*
+	 *	What the thread has used goes into its priority at every tick
+	 *	(#1195).  It waited for the end of the quantum, for a second's
+	 *	end, or until it made four levels of priority; and a thread that
+	 *	gives the processor away has a whole quantum each time, so two
+	 *	that gave it to each other were better than one a level below
+	 *	them for four levels' worth each.  There is a run queue for
+	 *	every level.
+	 *
+	 * #317: try-lock, never spin on thread_lock here.  hertz_tick() runs
+	 * on an i386 AP from the cross-CPU clock IPI with IF=0; spinning on a
+	 * thread_lock another CPU holds would stall the TLB-shootdown ack this
+	 * CPU owes and deadlock.  If the lock is busy, the next tick does it.
+	 */
+	s = splsched();
+	if (simple_lock_try(&thread->lock)) {
+		if (thread->sched_stamp != sched_tick)
+			update_priority(thread);
+		else if (thread->policy == POLICY_TIMESHARE &&
+			 thread->depress_priority < 0) {
+			thread_timer_delta(thread);
+			thread->sched_usage = sched_usage_sum(
+			    thread->sched_usage, thread->sched_delta);
+			thread->sched_delta = 0;
+			compute_my_priority(thread);
+		}
+		thread_unlock(thread);
+	}
+	splx(s);
+
+	/*
+	 * Check for and schedule ast if needed.
+	 */
+	ast_check();
 }
 
 #if	0

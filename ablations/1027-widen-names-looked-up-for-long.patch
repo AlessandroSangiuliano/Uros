@@ -1,0 +1,45 @@
+Kind: widen
+Issue: #1027
+Holds open: mach_msg()'s look-up of the two names of a message that asks for a reply, a read section, which has the preemption level up and interrupts on, for 20 us -- for act_test [79]'s client, known by its policy and its quantum.  Most of the ends of its slice land there: the trap takes no preemption with the level up, and nor does the section's end, so it is pending when the message comes to the direct switch
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 1
+Premise: mach_msg: \[widen\] a preemption was pending after 20 of act_test \[79\]'s look-ups
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index 916be9bdb..4075cc45f 100644
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -209,6 +209,10 @@ unsigned int	c_route_msg_receive = 0;
+ #include <kern/kalloc.h>
+ #include <kern/thread_swap.h>
+ #include <kern/thread_switch.h>		/* #1072 */
++#include <cpu/regs.h>	/* 1027-widen-names-looked-up-for-long */
++#include <time/tsc.h>
++
++static unsigned		w1027_pending;
+ #if	MACH_RT
+ #include <kern/rtalloc.h>
+ #endif	/* MACH_RT */
+@@ -1016,7 +1020,22 @@ urmach_msg_lockfree_resolve(
+ 							  dest_name,
+ 							  reply_portp,
+ 							  dest_portp);
++	/* 1027-widen-names-looked-up-for-long: act_test [79]'s client */
++	if (current_thread()->policy == POLICY_RR &&
++	    current_thread()->sched_data == 7000) {
++		uint64_t	t0 = rdtsc();
++
++		while (rdtsc() - t0 < 20 * tsc_per_us)
++			cpu_pause();
++		w1027_pending += (need_ast[cpu_number()] & AST_PREEMPT) != 0;
++	}
+ 	urmach_rcu_read_unlock();
++	if (w1027_pending == 20) {
++		w1027_pending++;
++		printf("mach_msg: [widen] a preemption was pending after 20 of "
++		       "act_test [79]'s look-ups of two names, of 20 us each "
++		       "(1027-widen-names-looked-up-for-long)\n");
++	}
+ 	return resolved;
+ }
+ 
