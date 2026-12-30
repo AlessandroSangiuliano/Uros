@@ -9,6 +9,8 @@ Expect: panic\(cpu [0-9]+\): the zombie walks!
 Expect: mutex_lock_assert_safe: thread 0x[0-9a-f]+ takes a mutex with wait_event 0x[0-9a-f]+, a wait it has not left
 Expect: faulting address 0x0{13}[0-9a-f]{3}
 Expect: UrMach x86-64: no handler — halted
+Expect: run end: +qemu left on its own, before its end line
+Note: the last of them is a machine that reset: a processor that goes to a thread that has ended has loaded its address space before it finds its context gone, and where the page tables of that are somebody else's before the report is out, the kernel is mapped no more -- under TCG on 30/12, QEMU's "Triple fault" with CR3 naming that space, ten lines into the report; twice of four on OMEGA the same day, with nothing said
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c
