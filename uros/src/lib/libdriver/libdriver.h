@@ -89,6 +89,11 @@ struct driver {
 
 	/* #970: the ports chora's control thread serves; NULL until it does */
 	mach_port_t	serve_set;
+
+	/* #965: what clients have lent the device (driver_lent_take()) */
+	pthread_mutex_t		lent_lock;	/* the two below, and all in them */
+	struct driver_lent	*lent;
+	mach_port_t		lent_port;	/* the kernel asks here of one that goes */
 };
 
 /*
@@ -478,5 +483,73 @@ kern_return_t	driver_client_holds(const struct driver *d,
 				    const struct uros_cap *cap,
 				    uint64_t sender, uint32_t type,
 				    uint64_t op);
+
+/*
+ * ── A buffer that a client lends the device (#965) ───────────────────
+ *
+ * A client that has memory for a device to reach -- pages of
+ * device_dma_alloc_sg() -- derives a capability for them (RESOURCE_DMA_BUFFER) to this
+ * task, and hands it over, once.  After that it says no address: it names the loan, a
+ * place in it and how many bytes, and driver_lent_begin() says where that is for the
+ * device.
+ *
+ * 🔴 EACH TRANSFER IS COUNTED, from driver_lent_begin() to driver_lent_end().  The owner
+ * may free the buffer, or die, at any time.  Where no engine takes it away from the
+ * device then, the kernel keeps its memory and asks this task (#1196), and the answer is
+ * given when the count of that buffer is at none, whatever else the device is doing.  So
+ * a transfer that the device was never seen to end has no end: driver_lent_end() is not
+ * called for a command that is lost, and the memory stays with nobody until the device
+ * is stopped with the claim.
+ *
+ * And the capability has to hold through a transfer, not only before it: an engine
+ * refuses the device what was withdrawn, and a device may say all the same that it is
+ * done (#537).  driver_lent_end() says whether it did.
+ *
+ * take() from chora's control thread, which a module's serve() is on; the others from any.
+ */
+struct driver_lent;
+
+/* A part of what a command moves, as the device is told of it. */
+struct driver_segment {
+	uint64_t	at;		/* the device's address */
+	uint32_t	bytes;
+	uint32_t	pad;
+};
+
+/* The loan that `cap' is, or the kernel's refusal of it.  Held by who took it. */
+kern_return_t	driver_lent_take(struct driver *d, const struct uros_cap *cap,
+				 struct driver_lent **b);
+uint64_t	driver_lent_bytes(const struct driver_lent *b);
+
+/*
+ * Held once more, until a driver_lent_drop() of its own: for a request that was found to
+ * name it, and has not begun.  Its client may take it back in between, and what is held by
+ * nobody and has nothing under way is there no longer.
+ */
+void		driver_lent_hold(struct driver *d, struct driver_lent *b);
+
+/*
+ * `bytes' of it from `offset' on are the device's to move, `op' being what it does to
+ * them: CAP_OP_DMA_DEVICE_READ or CAP_OP_DMA_DEVICE_WRITE.  Where they are, in no more
+ * than *segments parts, and how many those are.  KERN_INVALID_ARGUMENT for any past its
+ * end; KERN_PROTECTION_FAILURE for what the capability does not let; KERN_INVALID_ADDRESS
+ * for one that is going; a CAP_ERR_* where it was withdrawn; KERN_RESOURCE_SHORTAGE for
+ * a page that the device does not reach, or too many parts.  Refused, nothing is counted.
+ */
+kern_return_t	driver_lent_begin(struct driver *d, struct driver_lent *b,
+				  uint64_t op, uint64_t offset, uint32_t bytes,
+				  struct driver_segment *seg,
+				  unsigned int *segments);
+
+/* The device was seen to be done with one.  KERN_SUCCESS if the capability held. */
+kern_return_t	driver_lent_end(struct driver *d, struct driver_lent *b);
+
+/* Let go of by one that held it: the client takes it back, or is gone, or a request is
+ * over.  What is under way in it is waited for, and by nobody: whichever comes last, this
+ * or driver_lent_end(), finishes it. */
+void		driver_lent_drop(struct driver *d, struct driver_lent *b);
+
+/* chora's: whether `in' is the kernel's word that a loan is going, and it is seen to. */
+int		driver_lent_rang(struct driver *d, const mach_msg_header_t *in);
 
 #endif /* _LIBDRIVER_H_ */

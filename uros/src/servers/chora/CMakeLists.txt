@@ -67,6 +67,7 @@ target_include_directories(chora_bin PRIVATE ${CHORA_INCLUDE_DIRS} ${_CHORA_OUT}
 target_link_libraries(chora_bin PRIVATE
   -Wl,--start-group
   -Wl,--whole-archive libdriver -Wl,--no-whole-archive
+  libflipc2
   libmodload
   libdl
   libpthreads

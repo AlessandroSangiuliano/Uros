@@ -232,6 +232,8 @@ driver_open(struct driver *d, const char *module, natural_t bdf)
 	d->slot = (unsigned int)(bdf >> 3) & 0x1F;
 	d->func = (unsigned int)bdf & 0x7;
 	d->irq_port = MACH_PORT_NULL;
+	d->lent_port = MACH_PORT_NULL;
+	(void)pthread_mutex_init(&d->lent_lock, NULL);
 
 	if (bdf > 0xFFFF) {
 		printf("chora: %s: 0x%x is not a bus, slot and function\n",
