@@ -6,10 +6,10 @@ Premise: widen 619: a claim is ending, and its device goes on for 300 ms more
 Note: [2] and [3] of dma_stop_test then find every end too late, and say NOT ASKED
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index b086eb4d2..13bfdb665 100644
+index 7ff7d2837..c0ee7ab24 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6252,6 +6252,15 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+@@ -6858,6 +6858,15 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  	 * on with what it had been told: a disk asked for a megabyte wrote it,
  	 * whoever had been given the memory since.
  	 */
@@ -22,6 +22,6 @@ index b086eb4d2..13bfdb665 100644
 +		for (ticks = 0; ticks < 30; ticks++)
 +			tick_pause();
 +	}
- 	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
+ 	if (alone || !device_md_dma_apart(bdf, bdf))
  		stopped = device_stop(bdf);
  

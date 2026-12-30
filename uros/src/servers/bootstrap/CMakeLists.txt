@@ -894,12 +894,11 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # runs that could keep the processor for that long.  The HAL leaves edu to
   # them.  Twelve drivers, three for each question whose driver dies (#1210 asks
   # the fourth), since one whose end was seen too late is asked again of the
-  # next; three tasks that
-  # lend it a page, for the question whose lender dies (#1196); the one that
-  # asks is last, and its last line ends the run.
+  # next; six tasks that lend it a page, three for each question whose lender dies
+  # (#1196, #1216); the one that asks is last, and its last line ends the run.
   set(_STOP_CONF ${CMAKE_CURRENT_BINARY_DIR}/stop.conf)
   file(GENERATE OUTPUT ${_STOP_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D dma_stop_test dma_stop_test driver 1\n-D dma_stop_test dma_stop_test driver 2\n-D dma_stop_test dma_stop_test driver 3\n-D dma_stop_test dma_stop_test driver 4\n-D dma_stop_test dma_stop_test driver 5\n-D dma_stop_test dma_stop_test driver 6\n-D dma_stop_test dma_stop_test driver 7\n-D dma_stop_test dma_stop_test driver 8\n-D dma_stop_test dma_stop_test driver 9\n-D dma_stop_test dma_stop_test driver 10\n-D dma_stop_test dma_stop_test driver 11\n-D dma_stop_test dma_stop_test driver 12\n-D dma_stop_test dma_stop_test lender 1\n-D dma_stop_test dma_stop_test lender 2\n-D dma_stop_test dma_stop_test lender 3\n-D dma_stop_test dma_stop_test check\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D dma_stop_test dma_stop_test driver 1\n-D dma_stop_test dma_stop_test driver 2\n-D dma_stop_test dma_stop_test driver 3\n-D dma_stop_test dma_stop_test driver 4\n-D dma_stop_test dma_stop_test driver 5\n-D dma_stop_test dma_stop_test driver 6\n-D dma_stop_test dma_stop_test driver 7\n-D dma_stop_test dma_stop_test driver 8\n-D dma_stop_test dma_stop_test driver 9\n-D dma_stop_test dma_stop_test driver 10\n-D dma_stop_test dma_stop_test driver 11\n-D dma_stop_test dma_stop_test driver 12\n-D dma_stop_test dma_stop_test lender 1\n-D dma_stop_test dma_stop_test lender 2\n-D dma_stop_test dma_stop_test lender 3\n-D dma_stop_test dma_stop_test lender 4\n-D dma_stop_test dma_stop_test lender 5\n-D dma_stop_test dma_stop_test lender 6\n-D dma_stop_test dma_stop_test check\n")
   # #914: the probes' list, which GRUB entry 84 reads: the HAL gives every AHCI
   # controller to a chora with ahci_probe, and every virtio disk of the modern
   # interface alone to one with virtio_blk_probe, and they touch the disks that
@@ -972,7 +971,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pci_apart_test:${_SBIN}/pci_apart_test
             # #1179: and the same.
             pci_group_test:${_SBIN}/pci_group_test
-            # #619: and one for the thirteen lines of stop.conf.
+            # #619: and one for the nineteen lines of stop.conf.
             dma_stop_test:${_SBIN}/dma_stop_test
             # #499: after the HAL too, whose device list names the display.
             fb_test:${_SBIN}/fb_test

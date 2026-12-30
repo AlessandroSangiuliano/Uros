@@ -203,6 +203,12 @@ Holding the port is not enough to reach a device:
   only with a capability that carries `CAP_OP_PCI_UNCONFINED` (#619): its driver
   reaches all of memory through it. Its buffers are given at their physical
   addresses. The drivers of the system have it.
+- A device that takes physical addresses and no others, as a virtio one does that
+  does not offer `VIRTIO_F_ACCESS_PLATFORM`, is said to with `device_dma_identity()`,
+  before its first buffer, on a capability that carries the same permission. Its DMA
+  may go round the IOMMU, and the kernel cannot see whether it does: so it has a
+  domain, with each buffer at its own address, and it is stopped with its claim, and
+  waited for by what it was lent, as one that nothing confines (#1216).
 - Devices that an engine cannot tell apart, as those behind one PCI bridge, have
   one domain: each reaches the buffers given to any of them, and they have one
   holder, or two whose capabilities both allow it (#1179).
@@ -210,8 +216,10 @@ Holding the port is not enough to reach a device:
   deadline, and when its task dies. Its interrupts, the mappings of its
   registers (#745) and its DMA domain, with every buffer in it, end with it.
   Where no IOMMU polices the device its bus mastering is turned off, and the
-  device stops, before any buffer of a dead driver goes back (#619): the next
-  driver turns it on, in the command register, as it does its decoding.
+  device stops, before any buffer of a dead driver goes back (#619). The device has
+  that driver's addresses still, so the next one resets it before it turns the bus
+  mastering on, in the command register, or has the kernel do it with
+  `device_msi_register()` (#1216).
   A call that was already in the kernel is given nothing by a claim that has
   ended: it answers `KERN_NO_ACCESS` (#610).
 - The next claim of the device waits for that end, and starts with the device

@@ -268,7 +268,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             the policy does not trust with a device nothing confines had it
 #             where an engine isolates it and nowhere else (#619).  And a page
 #             that another task lent the device was nobody's, freed, while the
-#             device wrote in it, or the device was kept from it (#1196)
+#             device wrote in it, or the device was kept from it (#1196).  And
+#             where an engine isolates it, one that was said to take physical
+#             addresses is stopped and waited for all the same (#1216)
 #   msix      the harness's verdict, with the 82574L in place of the default
 #             board's card (--e1000e): irq_claim_test's message-signalled
 #             arms took a slot of 16 and up on the card it owns, gave it
@@ -1496,8 +1498,12 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# have been asked:
 	# a NOT ASKED passes the harness.  #1196: [9] and [11] among them, a
 	# page that was lent and freed, and it is nobody's while the device
-	# writes in it, or the device is kept from it.
+	# writes in it, or the device is kept from it.  #1216: and [17] and [18],
+	# where the test did not find that nothing isolates the device.
 	dmastop) harness_ended "$h" &&
+		{ grep -aqF 'dma_stop_test: [17] to [22] NOT ASKED -- nothing isolates a device here' "$f" ||
+		  { grep -aqE 'dma_stop_test: \[17\] said to take physical addresses \(0x0\), of a page at 0x[0-9a-f]+ 4096 bytes came, and its claim over its bus mastering was off' "$f" &&
+		    grep -aqE "dma_stop_test: \[18\] a page lent to the device, freed by its owner .*nobody's until this task had said that the device was done with it, and then this task's" "$f"; }; } &&
 		grep -aqE 'dma_stop_test: ([0-9]+) of \1 arms passed' "$f" &&
 		grep -aqE "dma_stop_test: \[9\] a page lent to the device, freed by its owner .*(nobody's until this task had said that the device was done with it, and then this task's|: 0 bytes of what it wrote there changed)" "$f" &&
 		grep -aqE 'dma_stop_test: \[11\] [0-9]+ pages lent to the device and let go of, ' "$f" &&

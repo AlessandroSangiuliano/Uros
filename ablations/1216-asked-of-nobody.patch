@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1216
+Takes out: the permission that a claim has to carry for its device to be given physical addresses
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Expect: dma_stop_test: \[22\] a driver that is not trusted with what nothing confines says it of its device: 0x0 \(0x0\) -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 7ff7d2837..4cc4e4ba1 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5195,8 +5195,6 @@ ds_master_device_dma_identity(
+ 	already = device_md_dma_is_identity(bdf);
+ 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
+ 		kr = KERN_NO_ACCESS;
+-	else if (!claim_still_carries(bdf, CLAIM_TRUSTED))
+-		kr = KERN_PROTECTION_FAILURE;
+ 	else if (!device_md_dma_identity(bdf))
+ 		kr = KERN_FAILURE;
+ 	mutex_unlock(&device_table_lock);

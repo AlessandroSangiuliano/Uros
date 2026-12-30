@@ -7,17 +7,22 @@ Expect: UrMach x86-64: trap (general protection|page fault|invalid opcode) \(vec
 Note: the page goes to whoever asks next, and that may be the kernel before the test, as 619-given-back-as-the-claim-ends says: then the machine dies of what the device writes in it.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90ee2428b..daeff9c76 100644
+index 605a2735c..8644f8e91 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6843,10 +6843,6 @@ device_master_cap_revoked(uint64_t cap_id)
- 			 * was told before it knows still: the free asks its
- 			 * driver, whatever has become of the capability.
+@@ -7058,15 +7058,6 @@ device_master_cap_revoked(uint64_t cap_id)
+ 			 * #1216: and by another it may be granted anew, one
+ 			 * whose grant had failed too: nothing of it is mapped.
  			 */
 -			if (device_unpoliced(r->user[u].bdf)) {
+-				torn += r->user[u].reads || r->user[u].writes
+-					|| !r->user[u].identity;
+-				r->user[u].reads = 0;
+-				r->user[u].writes = 0;
+-				r->user[u].identity = 1;
 -				u++;
 -				continue;
 -			}
- 			/*
- 			 * 🔴 #610: a mapping that could not be taken back
- 			 * stays recorded.  It was forgotten whatever the
+ 			r->user[u] = r->user[r->nusers - 1];
+ 			r->nusers--;
+ 			torn++;

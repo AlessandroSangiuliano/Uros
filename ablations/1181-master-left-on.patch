@@ -5,15 +5,15 @@ Run: --iommu intel --switch --entry 16 600 -smp 1
 Expect: pci_apart_test: \[7\] .* -- WRONG, still mastering the bus with no holder
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 9e97cecf2..49557719d 100644
+index 7ff7d2837..1b3bd2291 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6230,7 +6230,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+@@ -6858,7 +6858,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
  	 * on with what it had been told: a disk asked for a megabyte wrote it,
  	 * whoever had been given the memory since.
  	 */
--	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
-+	if (device_unpoliced(bdf))
+-	if (alone || !device_md_dma_apart(bdf, bdf))
++	if (alone)
  		stopped = device_stop(bdf);
  
  	mutex_lock(&device_table_lock);

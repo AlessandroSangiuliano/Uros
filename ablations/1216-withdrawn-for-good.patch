@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1216
+Takes out: the second grant of a page to a device that takes physical addresses, once the capability of the first has gone -- what stays written down for the free is taken for a grant that failed
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Expect: dma_stop_test: \[21\] a page lent to it .* and 0 bytes came \(0x5\) -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 7ff7d2837..fe24b9f77 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5603,8 +5603,7 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
+ 	for (u = 0; u < r->nusers; u++)
+ 		if (r->user[u].bdf == bdf)
+ 			break;
+-	if (u < r->nusers && !r->user[u].reads && !r->user[u].writes
+-	    && !r->user[u].identity)
++	if (u < r->nusers && !r->user[u].reads && !r->user[u].writes)
+ 		return KERN_FAILURE;	/* #610: a failed grant, standing */
+ 	/* #1216: one with neither, at its own addresses, was taken back with
+ 	 * its capability and is there for the free alone: made anew. */

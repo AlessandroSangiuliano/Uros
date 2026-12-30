@@ -620,7 +620,15 @@ mastering, a bit of the device's configuration space which its driver can no
 longer write, reads it back, which brings home what the device had already sent,
 and waits for the reads it has under way. For a driver that dies this comes before
 any of its buffers goes back. The pages of a device that could not be stopped go
-back to nobody. Whoever claims the device next turns its bus mastering on.
+back to nobody.
+
+🔴 **Whoever claims the device next resets it, and turns its bus mastering on after
+that (#1216).** It is stopped, and it has forgotten nothing: the addresses that its
+last driver gave it are in it still, a network card's for every frame that comes, and
+the memory there is somebody else's by now. The kernel does not reset it (#1224), and
+arming its messages turns the bit on as well (`device_msi_register`). So a driver has
+the device's registers decoded, resets it, or waits for one that has no reset to be at
+rest, and only then lets it at memory.
 
 🔴 **And a buffer lent to it goes back when its driver is done with it (#1196).** A
 task lends its buffers to another task's device: ext_server its page cache, to the
@@ -660,6 +668,17 @@ the HAL's `delegatable` line and in the manifests of the servers that claim a de
 themselves, and so they run on every machine as before. A driver from elsewhere has
 none: it is given its device where an engine isolates it, and nowhere else, until
 whoever writes the policy says otherwise.
+
+🔴 **And a device that takes physical addresses counts as one of those (#1216).** A
+virtio device that does not offer `VIRTIO_F_ACCESS_PLATFORM` uses the addresses it is
+told as physical ones, and QEMU's goes round the engine to do it. Its driver says so
+(`device_dma_identity`). The kernel cannot see whether the engine is in the way, so
+it does what either case wants: the device has a domain, each page at its own address,
+and it is stopped by the end of its claim, and a page lent to it waits for its driver,
+as if there were no engine. The call wants the same permission. Before, such a device
+was taken for isolated, and a machine with an IOMMU gave away pages that its disk was
+writing, where one without kept them. A driver that has such a device and does not say
+so is not seen.
 
 🔴 **Blocked, not pass-through.** Restoring the entry the device started in
 would make the revocation *give* it all of memory: a widening dressed as a

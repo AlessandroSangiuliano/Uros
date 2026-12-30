@@ -329,11 +329,12 @@ virtqueue_setup(struct virtio_state *st)
 	 * completes.  There is no fault, because the device did exactly what
 	 * it was told.
 	 *
-	 * 🔑 It is NOT an opt-out of isolation: the queue and the buffers are
-	 * still granted, so this controller reaches them and nothing else.
-	 * What it gives up is not knowing where they are.  Closing that gap
-	 * means virtio 1.0, which is a rewrite of this file and not a line of
-	 * it.
+	 * 🔑 The queue and the buffers are still granted, for a device whose
+	 * DMA goes through the engine; this one's does not, and reaches whatever
+	 * it is told.  So the kernel treats it as one that nothing confines: it
+	 * stops it with this task's claim, and asks this server before a buffer
+	 * that it was lent goes back (#1216).  Closing that gap means virtio
+	 * 1.0, which is a rewrite of this file and not a line of it.
 	 */
 	kr = device_dma_identity(st->master_device, VIRTIO_BDF(st));
 	if (kr != KERN_SUCCESS) {
@@ -707,7 +708,11 @@ virtio_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	printf("virtio: I/O base = 0x%04X\n", st->iobase);
 
 	/*
-	 * Enable I/O space + bus master.
+	 * Enable I/O space, and the bus master once it has been reset.
+	 *
+	 * 🔴 NOT BEFORE (#1216): a disk that was stopped with its last driver's
+	 * claim has that one's addresses still, whose memory is somebody
+	 * else's by now, and would go on with them.
 	 *
 	 * ⚠️ Both halves checked, for #570's reason one level down.  Every
 	 * register access after this depends on I/O decoding being on, and a
@@ -719,7 +724,7 @@ virtio_probe(unsigned int bus, unsigned int slot, unsigned int func,
 	kr = device_pci_config_read(master_dev, bus, slot, func,
 				    PCI_COMMAND, &cmd_reg);
 	if (kr == KERN_SUCCESS) {
-		cmd_reg |= PCI_CMD_IO_ENABLE | PCI_CMD_BUS_MASTER;
+		cmd_reg = (cmd_reg & ~PCI_CMD_BUS_MASTER) | PCI_CMD_IO_ENABLE;
 		kr = device_pci_config_write(master_dev, bus, slot, func,
 					     PCI_COMMAND, cmd_reg);
 	}
@@ -741,6 +746,14 @@ virtio_probe(unsigned int bus, unsigned int slot, unsigned int func,
 
 	/* Device init sequence */
 	vio_write8(st, VIRTIO_PCI_STATUS, 0);
+	kr = device_pci_config_write(master_dev, bus, slot, func, PCI_COMMAND,
+				     cmd_reg | PCI_CMD_BUS_MASTER);
+	if (kr != KERN_SUCCESS) {
+		printf("virtio %u:%u.%u: the kernel refused the command register "
+		       "(kr=%d) — bus mastering cannot be turned on; not "
+		       "probing (#1216)\n", bus, slot, func, (int)kr);
+		return -1;
+	}
 	vio_write8(st, VIRTIO_PCI_STATUS, VIRTIO_STATUS_ACKNOWLEDGE);
 	vio_write8(st, VIRTIO_PCI_STATUS,
 		   VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);

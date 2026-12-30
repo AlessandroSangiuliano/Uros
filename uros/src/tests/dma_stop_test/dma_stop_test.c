@@ -72,6 +72,21 @@
  *       the kernel has stopped the device does not turn it on.  Asked where
  *       [4] is.
  *
+ * And of a device said to take physical addresses, where there is an engine: that
+ * may be one that goes round it, and is treated as if it did (#1216).  This one
+ * goes through it, so it is the kernel's part that is seen here, and not what a
+ * device that nobody stopped would write:
+ *
+ *  [17] it reads and writes at those addresses, and the end of its claim turns its
+ *       bus mastering off;
+ *  [18] a page lent to it and freed with a transfer under way is nobody's until
+ *       this task has said that the device is done with it;
+ *  [19] nor when its owner has withdrawn the capability before;
+ *  [20] nor when its owner dies;
+ *  [21] a page whose capability was withdrawn is out of its reach, and in it again
+ *       by another;
+ *  [22] a driver that is not trusted with what nothing confines may not say it.
+ *
  * But for [11] this task looks for the page among those the kernel gives out,
  * while the device writes in it and again when it may be had, and it has to be
  * had then: what is never found shows nothing by not being found.  Where an
@@ -119,7 +134,7 @@
 #include "device_master.h"
 
 #define EDU_VENDOR_DEVICE	0x11E81234u
-#define DRIVERS_AN_ARM		3		/* stop.conf's, 1 to 12 */
+#define DRIVERS_AN_ARM		3		/* stop.conf's, 1 to 12; and lenders, 1 to 6 */
 #define DRIVER_NAME		"dma_stop_driver_%d"
 #define LENDER_NAME		"dma_stop_lender_%d"
 #define ORDER_MSG_ID		619
@@ -189,6 +204,7 @@ static int			next_lender = 1;
 static unsigned int		edu;
 static volatile uint64_t	*regs;
 static int			asked, passed;
+static int			physical;	/* so said of it, by whoever has it */
 
 /* Pages of this task's, for the device or to be looked at. */
 struct buffer {
@@ -362,6 +378,8 @@ take_it_with(const struct uros_cap *tok, natural_t *was)
 	kr = device_claim(master, edu, (char *)tok, sizeof(*tok));
 	while (kr == KERN_SUCCESS && nleft > 0)
 		(void) give_back(&left[--nleft]);
+	if (kr == KERN_SUCCESS && physical)
+		kr = device_dma_identity(master, edu);
 	if (kr == KERN_SUCCESS)
 		kr = command(&cmd);
 	*was = cmd & 0xFFFFu;
@@ -1181,7 +1199,8 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 	struct told		page, t;
 	vm_address_t		target = 0;
 	int64_t			began;
-	int			waits = confined == DEVICE_DMA_UNCONFINED;
+	int			waits = confined == DEVICE_DMA_UNCONFINED
+					|| physical;
 
 	let_it_go();
 	while (rung(bell, 0))
@@ -1238,11 +1257,11 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 }
 
 /*
- * [8] to [10], [12] and [13].  Begun again with another page when it was known
+ * [8] to [10], [12], [13] and [18] to [20].  Begun again with another page when it was known
  * too late that this one had been let go, or it was had too late, for the
  * device's 100 ms; and when it was not had at all, which happens to one that
  * the kernel takes for itself -- three times over it does not, and where nobody
- * isolates the device that is WRONG.
+ * is known to isolate the device that is WRONG.
  */
 static void
 lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,
@@ -1252,7 +1271,7 @@ lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,
 	const char	*how = end == DIE ? "its owner dead"
 			     : end == FREE ? "freed by its owner"
 			     : "withdrawn and freed by its owner";
-	int		waits = confined == DEVICE_DMA_UNCONFINED;
+	int		waits = confined == DEVICE_DMA_UNCONFINED || physical;
 	int		n, ok, in_time = 0, seen = 0;
 
 	for (n = 0; n < DRIVERS_AN_ARM && !seen; n++) {
@@ -1373,6 +1392,149 @@ lent_pages(natural_t confined)
 	lent_page_goes(12, FREE, confined, bell, WHEN_IT_WAITS);
 	lent_page_goes(13, DIE, confined, bell, AT_FIRST);
 	let_it_go();
+	(void) mach_port_mod_refs(mach_task_self(), bell,
+				  MACH_PORT_RIGHT_RECEIVE, -1);
+}
+
+/* ---- a device that takes physical addresses, where there is an engine ---- */
+
+/* [17] */
+static void
+ends_stopped(void)
+{
+	struct buffer	b = { NULL, 0, 0, 0 }, into = { NULL, 0, 0, 0 };
+	struct uros_cap	tok;
+	natural_t	was = PCI_CMD_BUS_MASTER;
+	uint64_t	at;
+	unsigned int	came = 0;
+	kern_return_t	kr;
+
+	kr = take_it_loaded(&tok, &b, MACH_PORT_NULL);
+	if (kr == KERN_SUCCESS)
+		kr = pages_for(edu, 1, &into, NULL);
+	at = into.at;
+	if (kr == KERN_SUCCESS) {
+		fill(into.va, MINE);
+		start(EDU_BUF, into.at, EDU_DMA_TO_RAM);
+		(void) finish();
+		came = PAGE - not_by(into.va, DEVICES);
+		(void) give_back(&into);
+	}
+	let_go_of_it(&tok, &b);
+	if (kr == KERN_SUCCESS)
+		kr = take_the_edu(&tok, &was);
+	arm(kr == KERN_SUCCESS && came == PAGE && !(was & PCI_CMD_BUS_MASTER));
+	printf("dma_stop_test: [17] said to take physical addresses (0x%x), of a "
+	       "page at 0x%llx %u bytes came, and its claim over its bus mastering "
+	       "was %s%s\n", kr, (unsigned long long)at, came,
+	       was & PCI_CMD_BUS_MASTER ? "on" : "off",
+	       kr == KERN_SUCCESS && came == PAGE && !(was & PCI_CMD_BUS_MASTER)
+	       ? "" : " -- WRONG");
+	(void) cap_revoke(tok.cap_id);
+}
+
+/* [21]: this task has the device and the page, and lends the one to the other. */
+static void
+lent_by_another(void)
+{
+	struct uros_cap	tok, cap[2];
+	struct buffer	b = { NULL, 0, 0, 0 }, page = { NULL, 0, 0, 0 };
+	vm_address_t	to[2] = { 0, 0 };
+	natural_t	users[3] = { ~0u, ~0u, ~0u };
+	unsigned int	came = 0;
+	kern_return_t	kr, again = KERN_SUCCESS;
+	int		i, ok;
+
+	memset(&tok, 0, sizeof(tok));		/* no capability's, to revoke */
+	memset(cap, 0, sizeof(cap));
+	kr = pages_for(DEVICE_DMA_NO_BDF, 1, &page, NULL);
+	for (i = 0; i < 2 && kr == KERN_SUCCESS; i++)
+		kr = cap_request(RESOURCE_DMA_BUFFER, page.region,
+				 CAP_OP_DMA_DEVICE_WRITE, 0, &cap[i]);
+	if (kr == KERN_SUCCESS)
+		kr = take_it_loaded(&tok, &b, MACH_PORT_NULL);
+	for (i = 0; i < 2 && kr == KERN_SUCCESS; i++) {
+		kr = device_dma_map_foreign_op(master, edu, page.at,
+					       CAP_OP_DMA_DEVICE_WRITE,
+					       (char *)&cap[i], sizeof(cap[i]),
+					       &to[i]);
+		(void) device_dma_region_users(master, page.region,
+					       &users[2 * i]);
+		if (kr != KERN_SUCCESS || i != 0)
+			break;
+		kr = cap_revoke(cap[0].cap_id);
+		(void) device_dma_region_users(master, page.region, &users[1]);
+		again = device_dma_map_foreign_op(master, edu, page.at,
+						  CAP_OP_DMA_DEVICE_WRITE,
+						  (char *)&cap[0],
+						  sizeof(cap[0]), &to[1]);
+	}
+	if (kr == KERN_SUCCESS) {
+		fill(page.va, MINE);
+		start(EDU_BUF, to[1], EDU_DMA_TO_RAM);
+		(void) finish();
+		came = PAGE - not_by(page.va, DEVICES);
+	}
+	ok = kr == KERN_SUCCESS && again == CAP_ERR_REVOKED && to[0] == page.at
+	     && to[1] == page.at && users[0] == 1 && users[1] == 0
+	     && users[2] == 1 && came == PAGE;
+	arm(ok);
+	printf("dma_stop_test: [21] a page lent to it at 0x%llx, withdrawn (0x%x), "
+	       "and lent by another capability: mapped for %u, %u and %u devices, "
+	       "and %u bytes came (0x%x)%s\n", (unsigned long long)page.at, again,
+	       users[0], users[1], users[2], came, kr, ok ? "" : " -- WRONG");
+	let_go_of_it(&tok, &b);
+	for (i = 0; i < 2; i++)			/* the first, once more or not yet */
+		if (cap[i].cap_id != 0)
+			(void) cap_revoke(cap[i].cap_id);
+	(void) give_back(&page);
+}
+
+/* [22] */
+static void
+said_without_trust(void)
+{
+	struct uros_cap	tok;
+	kern_return_t	kr, said = KERN_FAILURE;
+
+	kr = cap_request(RESOURCE_PCI_FUNCTION, edu, UNTRUSTED, 0, &tok);
+	if (kr == KERN_SUCCESS) {
+		kr = device_claim(master, edu, (char *)&tok, sizeof(tok));
+		if (kr == KERN_SUCCESS)
+			said = device_dma_identity(master, edu);
+		(void) cap_revoke(tok.cap_id);
+	}
+	arm(kr == KERN_SUCCESS && said == KERN_NO_ACCESS);
+	printf("dma_stop_test: [22] a driver that is not trusted with what nothing "
+	       "confines says it of its device: 0x%x (0x%x)%s\n", said, kr,
+	       kr == KERN_SUCCESS && said == KERN_NO_ACCESS ? "" : " -- WRONG");
+}
+
+static void
+at_physical_addresses(natural_t confined)
+{
+	mach_port_t	bell = MACH_PORT_NULL;
+
+	if (confined == DEVICE_DMA_UNCONFINED) {
+		printf("dma_stop_test: [17] to [22] NOT ASKED -- nothing isolates a "
+		       "device here, and the addresses of every one are physical\n");
+		return;
+	}
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &bell)
+	    != KERN_SUCCESS) {
+		arm(0);
+		printf("dma_stop_test: [18] no port to be asked at -- WRONG\n");
+		return;
+	}
+	physical = 1;
+	ends_stopped();
+	lent_page_goes(18, FREE, confined, bell, AT_FIRST);
+	lent_page_goes(19, WITHDRAW_AND_FREE, confined, bell, AT_FIRST);
+	lent_page_goes(20, DIE, confined, bell, AT_FIRST);
+	let_it_go();
+	lent_by_another();
+	physical = 0;
+	said_without_trust();
 	(void) mach_port_mod_refs(mach_task_self(), bell,
 				  MACH_PORT_RIGHT_RECEIVE, -1);
 }
@@ -1612,6 +1774,7 @@ check(void)
 		lent_pages(confined);
 		list_within_its_reach();
 		carried_for_it(confined);
+		at_physical_addresses(confined);
 		nothing_kept(had);
 	}
 	printf("dma_stop_test: %d of %d arms passed%s\n", passed, asked,
@@ -1636,7 +1799,7 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("dma_stop_test: no master device port -- WRONG\n");
 		if (!drives && !lends)
-			printf("dma_stop_test: 0 of 16 arms passed -- WRONG\n");
+			printf("dma_stop_test: 0 of 22 arms passed -- WRONG\n");
 		return 0;
 	}
 	for (digit = drives || lends ? argv[2] : ""; *digit != '\0'; digit++)

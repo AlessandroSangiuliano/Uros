@@ -6,10 +6,10 @@ Run: --iommu intel --entry 16 600 -smp 1
 Expect: dma_reclaim: \[14\] a buffer lent until a deadline is taken back at it +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 287b80685..783728a08 100644
+index edd5c128a..17023b343 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -4895,7 +4895,8 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
+@@ -5641,7 +5641,8 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
  	 * by itself -- so a grant could rest on a token that ended between the
  	 * caller's check and here, with its revocation already gone by.
  	 */
@@ -18,4 +18,4 @@ index 287b80685..783728a08 100644
 +	     cap_check_in_kernel(cap, RESOURCE_DMA_BUFFER, 0, cap->resource_id);
  	if (kr != KERN_SUCCESS)
  		return kr;
- 	if (r->nusers >= DEVICE_MAX_REGION_USERS)
+ 	if (u == DEVICE_MAX_REGION_USERS)

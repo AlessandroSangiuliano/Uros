@@ -661,8 +661,9 @@ static struct device_claim_entry {
 
 	/*
 	 * The device operations that token carries, CAP_OP_PCI_* (#621), and
-	 * whether it may be beside another task's (CLAIM_BESIDE, #1181), each
-	 * checked by the kernel when the claim was made; a later claim by the
+	 * whether it may be beside another task's (CLAIM_BESIDE, #1181) and
+	 * one that nothing confines (CLAIM_TRUSTED, #1216), each checked by
+	 * the kernel when the claim was made; a later claim by the
 	 * same task can only take some away.  Written under the mutex, read
 	 * in the read sections like the rest; a word, so a reader sees the
 	 * old value or the new one and never half of each.
@@ -717,6 +718,10 @@ _Static_assert(CAP_OP_PCI_DMA_MAP == 1 && CAP_OP_PCI_MMIO_MAP == 2
 /* #1181: kept with them, and no operation: whether the claim may be beside
  * another task's of a device that nothing keeps apart from this one. */
 #define	CLAIM_BESIDE	((unsigned int)CAP_OP_PCI_BESIDE)
+
+/* #1216: nor is this: whether its driver is trusted with a device that nothing
+ * confines, as one may turn out to be after it was claimed. */
+#define	CLAIM_TRUSTED	((unsigned int)CAP_OP_PCI_UNCONFINED)
 
 static const char *
 claim_ops_name(unsigned int ops)
@@ -1281,19 +1286,28 @@ device_stop(natural_t bdf)
 }
 
 /*
- * #619: whether nothing here says what this device may reach: no engine does,
- * or none covers it.  All that stops its DMA is then its bus mastering.
+ * #619: whether nothing here is known to say what this device may reach: no
+ * engine does, or none covers it.  All that stops its DMA is then its bus
+ * mastering.
+ *
+ * 🔴 #1216: OR IT TAKES PHYSICAL ADDRESSES (device_dma_identity()), which its
+ * domain keeps it to only if it goes through the engine.  QEMU's virtio disk goes
+ * round it, and was taken for confined: a page that had been lent to it was
+ * another task's while it wrote there, and nothing stopped it when its driver
+ * was gone.  Where the engine does have it, it is confined and stopped too.
  */
 static int
 device_unpoliced(natural_t bdf)
 {
 	return bdf != DEVICE_BDF_BUS && bdf != DEVICE_DMA_NO_BDF
-	    && device_md_dma_reach(bdf) == DEVICE_DMA_UNCONFINED;
+	    && (device_md_dma_reach(bdf) == DEVICE_DMA_UNCONFINED
+		|| device_md_dma_is_identity(bdf));
 }
 
 /*
- * And whether an engine does: then a buffer of its is granted, and it is told
- * an address in its domain.  Asked of the device and not of the machine (#619):
+ * And whether it has a domain, to be granted its buffers in and told their
+ * addresses there -- which is not the opposite: one that takes physical addresses
+ * has one too.  Asked of the device and not of the machine (#619):
  * where the others are confined, one that is not has its buffers at their own
  * addresses, as every device of a machine without an engine.
  */
@@ -5272,9 +5286,12 @@ ds_master_device_dma_faults(
  * exists rather than a flag that says "leave me alone".  Its domain contains
  * what it has been granted and nothing else, and every other address in the
  * machine faults for it -- where its DMA goes through the IOMMU.  What it gives
- * up is stage 3e -- not knowing where its memory is.  (#599: the one caller's
- * device, QEMU's legacy virtio, does not put its DMA through the IOMMU at all;
- * see the line printed below.)
+ * up is stage 3e -- not knowing where its memory is.
+ *
+ * 🔴 #1216: AND WHERE IT DOES NOT GO THROUGH THE IOMMU, NOTHING IS KEPT FROM IT.
+ * QEMU's virtio devices do not, unless told to (#599), and this cannot see which
+ * a device is.  So one that asks for this is treated as both: it has the domain,
+ * and it is stopped with its claim and waited for as one that nothing confines.
  *
  * 🔑 AND IT IS A CONSTRAINT AND NOT A PREFERENCE.  A legacy virtio device is
  * SPECIFIED to take physical addresses: there is no VIRTIO_F_ACCESS_PLATFORM
@@ -5284,10 +5301,10 @@ ds_master_device_dma_faults(
  * only symptom is a request that never completes.  This tree's virtio driver
  * is that interface; the fix is virtio 1.0, and that is a driver rewrite.
  *
- * ⚠️ A driver could ask for this in order to learn its own physical addresses,
- * and nothing here prevents it.  So the kernel SAYS SO, once, on the console:
- * a weakening that is announced is one somebody can notice, and this interface
- * has exactly one legitimate caller today.
+ * ⚠️ A driver could ask for this in order to learn its own physical addresses.
+ * So the kernel SAYS SO, once a claim, on the console: a weakening that is
+ * announced is one somebody can notice.  And it is let to a driver that the
+ * policy trusts with a device which nothing confines, and to no other (#1216).
  */
 kern_return_t
 ds_master_device_dma_identity(
@@ -5295,8 +5312,9 @@ ds_master_device_dma_identity(
 	natural_t		bdf)
 {
 	kern_return_t kr;
+	int already;
 
-	kr = check_master_port(master_port);
+	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
 		return kr;
 
@@ -5318,24 +5336,42 @@ ds_master_device_dma_identity(
 	if (!device_policed(bdf))
 		return KERN_SUCCESS;
 
-	/* #610: the claim again, in the hold that opens the domain. */
+	/*
+	 * 🔴 #1216: AND IT MAY BE ONE THAT NOTHING CONFINES, which is given to
+	 * whom the policy trusts with the machine (#619) and to nobody else.
+	 *
+	 * #610: the claim again, in the hold that opens the domain.
+	 */
 	mutex_lock(&device_table_lock);
+	already = device_md_dma_is_identity(bdf);
 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 		kr = KERN_NO_ACCESS;
+	else if (!claim_still_carries(bdf, CLAIM_TRUSTED))
+		kr = KERN_PROTECTION_FAILURE;
 	else if (!device_md_dma_identity(bdf))
 		kr = KERN_FAILURE;
 	mutex_unlock(&device_table_lock);
-	if (kr != KERN_SUCCESS)
+	if (kr == KERN_PROTECTION_FAILURE) {
+		printf("device_dma_identity: %02x:%02x.%u REFUSED to task 0x%lx — "
+		       "a device that takes physical addresses may be one that "
+		       "nothing confines, and this one's capability does not "
+		       "trust it with that (#1216)\n",
+		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
+		       (unsigned)(bdf & 7), (unsigned long)current_task());
+		return KERN_NO_ACCESS;
+	}
+	if (kr != KERN_SUCCESS || already)
 		return kr;
 
 	/*
 	 * #599: the domain confines the device only if its DMA goes through
-	 * the IOMMU, and this cannot tell.  The one caller is the legacy virtio
-	 * driver, and QEMU sends a legacy virtio device's DMA straight to
-	 * memory: it cannot offer IOMMU_PLATFORM (#591), and without it
-	 * virtio_bus_device_plugged leaves dma_as at address_space_memory.
-	 * Measured: under --iommu amd a page never granted to virtio_blk0a
-	 * received the superblock.  This said "still confined".
+	 * the IOMMU, and this cannot tell.  QEMU sends a virtio device's DMA
+	 * straight to memory unless it is told iommu_platform=on, which a
+	 * legacy one cannot be (#591): without it virtio_bus_device_plugged
+	 * leaves dma_as at address_space_memory.  Measured: under --iommu amd
+	 * a page never granted to virtio_blk0a received the superblock.  This
+	 * said "still confined".  #1216: and so its claim's end stops it, and
+	 * what it is lent waits for its driver (device_unpoliced()).
 	 */
 	printf("iommu: %02x:%02x.%u asked to be programmed with PHYSICAL "
 	       "addresses — its domain holds what it is granted, which "
@@ -5718,9 +5754,12 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 	for (u = 0; u < r->nusers; u++)
 		if (r->user[u].bdf == bdf)
 			break;
-	if (u < r->nusers && !r->user[u].reads && !r->user[u].writes)
+	if (u < r->nusers && !r->user[u].reads && !r->user[u].writes
+	    && !r->user[u].identity)
 		return KERN_FAILURE;	/* #610: a failed grant, standing */
-	if (u < r->nusers) {
+	/* #1216: one with neither, at its own addresses, was taken back with
+	 * its capability and is there for the free alone: made anew. */
+	if (u < r->nusers && (r->user[u].reads || r->user[u].writes)) {
 		*base = (unsigned long)r->user[u].dma;
 		*identity = r->user[u].identity;
 		*u_reads = r->user[u].reads;
@@ -5736,7 +5775,7 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 	kr = cap_check_in_kernel(cap, RESOURCE_DMA_BUFFER, 0, cap->resource_id);
 	if (kr != KERN_SUCCESS)
 		return kr;
-	if (r->nusers >= DEVICE_MAX_REGION_USERS)
+	if (u == DEVICE_MAX_REGION_USERS)
 		return KERN_RESOURCE_SHORTAGE;
 	made = device_md_dma_grant_pages(bdf, (const unsigned long *)r->pa,
 					 r->npages, reads, writes,
@@ -5757,14 +5796,15 @@ dma_grant_locked(struct dma_region *r, natural_t bdf,
 		*identity = 0;
 		reads = writes = 0;
 	}
-	r->user[r->nusers].bdf = bdf;
-	r->user[r->nusers].dma = (vm_offset_t)*base;
-	r->user[r->nusers].identity = (unsigned char)*identity;
-	r->user[r->nusers].reads = (unsigned char)reads;
-	r->user[r->nusers].writes = (unsigned char)writes;
-	r->user[r->nusers].cap_id = cap->cap_id;
+	r->user[u].bdf = bdf;
+	r->user[u].dma = (vm_offset_t)*base;
+	r->user[u].identity = (unsigned char)*identity;
+	r->user[u].reads = (unsigned char)reads;
+	r->user[u].writes = (unsigned char)writes;
+	r->user[u].cap_id = cap->cap_id;
 	publish_barrier();
-	r->nusers++;
+	if (u == r->nusers)
+		r->nusers++;
 	if (made != DEVICE_MD_DMA_GRANTED)
 		return KERN_FAILURE;
 	*granted = 1;
@@ -6260,7 +6300,8 @@ ds_master_device_dma_map_foreign_region(
 
 /*
  * How many devices this buffer is mapped for, asked by its owner (#599).  One
- * that no engine polices is written down with it, and has no mapping (#1196).
+ * that no engine polices is written down with it, and has no mapping (#1196);
+ * nor has one at physical addresses, once the capability has gone (#1216).
  */
 kern_return_t
 ds_master_device_dma_region_users(
@@ -6288,7 +6329,10 @@ ds_master_device_dma_region_users(
 		return KERN_NO_ACCESS;
 	}
 	for (u = 0; u < dma_region[i].nusers; u++)
-		if (!device_unpoliced(dma_region[i].user[u].bdf))
+		if (device_policed(dma_region[i].user[u].bdf)
+		    && (dma_region[i].user[u].reads
+			|| dma_region[i].user[u].writes
+			|| !dma_region[i].user[u].identity))
 			n++;
 	*users = n;
 	mutex_unlock(&device_table_lock);
@@ -6308,7 +6352,13 @@ claim_narrowed_say(natural_t bdf, task_t me, unsigned int was, unsigned int now)
 		       "no longer to be beside another task's (#1181)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 7), (unsigned long)me);
-	if (((was ^ now) & ~CLAIM_BESIDE) == 0)
+	if (was & ~now & CLAIM_TRUSTED)
+		printf("device: %02x:%02x.%u — task 0x%lx narrowed its claim: it is "
+		       "no longer trusted with a device that nothing confines "
+		       "(#1216)\n", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7),
+		       (unsigned long)me);
+	if (((was ^ now) & ~(CLAIM_BESIDE | CLAIM_TRUSTED)) == 0)
 		return;
 	printf("device: %02x:%02x.%u — task 0x%lx narrowed its claim from %s "
 	       "to %s (#621)\n", (unsigned)(bdf >> 8),
@@ -6413,7 +6463,6 @@ ds_master_device_claim(
 	uint32_t		check_type;
 	uint64_t		check_id;
 	int			closed;		/* #610: DEVICE_MD_DMA_* */
-	int			trusted;	/* #619: with what nothing confines */
 	unsigned int		nbeside = 0;	/* #1181 */
 	natural_t		beside = 0;
 	task_t			beside_task = TASK_NULL;	/* a number to say */
@@ -6566,9 +6615,10 @@ ds_master_device_claim(
 		ops |= CLAIM_BESIDE;
 
 	/* #619: nor is this, asked for below, of a device nothing confines. */
-	trusted = cap_check_in_kernel(&cap, check_type,
-				      (uint32_t)CAP_OP_PCI_UNCONFINED, check_id)
-		  == KERN_SUCCESS;
+	if (cap_check_in_kernel(&cap, check_type,
+				(uint32_t)CAP_OP_PCI_UNCONFINED, check_id)
+	    == KERN_SUCCESS)
+		ops |= CLAIM_TRUSTED;
 
 	/*
 	 * First look, under the lock: a device somebody else holds is refused
@@ -6765,7 +6815,7 @@ ds_master_device_claim(
 	 * and no other.
 	 */
 	if (closed == DEVICE_MD_DMA_LEFT_OPEN && bdf != DEVICE_BDF_BUS
-	    && !trusted) {
+	    && !(ops & CLAIM_TRUSTED)) {
 		char me_name[URMACH_TASK_NAME_MAX];
 
 		mutex_unlock(&device_table_lock);
@@ -6954,12 +7004,14 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 {
 	unsigned int	reach;
 	int		out, stopped = 1;
+	int		alone = device_unpoliced(bdf);	/* while it has a domain */
 	ipc_port_t	notify;				/* #1196 */
 
 	/*
 	 * #1181: a domain does not stop what a device sends to one that nothing
 	 * keeps apart from it, and the next to claim that one may be another
-	 * task.  So it sends nothing: whoever claims it next turns that on.
+	 * task.  So it sends nothing: whoever claims it next turns that on,
+	 * the device reset first (#1216).
 	 *
 	 * #1179: nor what it sends into the domain itself, where another that
 	 * shares its id has a driver still: that one's buffers stay in it.
@@ -6970,11 +7022,11 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 	 * on with what it had been told: a disk asked for a megabyte wrote it,
 	 * whoever had been given the memory since.
 	 */
-	if (device_unpoliced(bdf) || !device_md_dma_apart(bdf, bdf))
+	if (alone || !device_md_dma_apart(bdf, bdf))
 		stopped = device_stop(bdf);
 
 	mutex_lock(&device_table_lock);
-	if (!stopped && device_unpoliced(bdf))
+	if (!stopped && alone)
 		regions_keep_locked(bdf);	/* while they name it (#1196) */
 	out = device_leaves_its_domain_locked(bdf);
 	reach = device_md_dma_reach(bdf);
@@ -6990,7 +7042,12 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 	if (out && bdf != DEVICE_BDF_BUS)
 		printf("device: %02x:%02x.%u is left %s (#610)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-		       (unsigned)(bdf & 7), reach == DEVICE_DMA_CLOSED
+		       (unsigned)(bdf & 7), reach == DEVICE_DMA_CLOSED && alone
+		       ? (stopped ? "closed, for an engine that has it, and "
+				    "masters the bus no more"
+				  : "closed, for an engine that has it, and "
+				    "still mastering the bus")
+		       : reach == DEVICE_DMA_CLOSED
 		       ? "closed: it reaches no memory it is not granted"
 		       : reach == DEVICE_DMA_IN_DOMAIN
 		       ? (stopped ? "in the domain of one that shares its id, and "
@@ -7006,7 +7063,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 		       "register keeps the bit, or a read of its has no answer "
 		       "after half a second%s (#619)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-		       (unsigned)(bdf & 7), reach == DEVICE_DMA_UNCONFINED
+		       (unsigned)(bdf & 7), alone
 		       ? " -- the buffers it was given go back to nobody" : "");
 	if (!out)
 		printf("device: %02x:%02x.%u could not be taken out of the "
@@ -7144,16 +7201,6 @@ device_master_cap_revoked(uint64_t cap_id)
 				continue;
 			}
 			/*
-			 * 🔴 #1196: nor is one that no engine polices taken
-			 * off the list.  Its next ask is refused, and what it
-			 * was told before it knows still: the free asks its
-			 * driver, whatever has become of the capability.
-			 */
-			if (device_unpoliced(r->user[u].bdf)) {
-				u++;
-				continue;
-			}
-			/*
 			 * 🔴 #610: a mapping that could not be taken back
 			 * stays recorded.  It was forgotten whatever the
 			 * revoke answered, and the buffer's free then revoked
@@ -7161,11 +7208,29 @@ device_master_cap_revoked(uint64_t cap_id)
 			 * it; kept, the free tries again, and keeps the pages
 			 * if that fails too.
 			 */
-			if (device_md_dma_revoke(r->user[u].bdf,
-						 (unsigned long)r->pa[0],
-						 (unsigned long)r->size)
-			    == DEVICE_MD_DMA_STILL_MAPPED) {
+			if (device_policed(r->user[u].bdf)
+			    && device_md_dma_revoke(r->user[u].bdf,
+						    (unsigned long)r->pa[0],
+						    (unsigned long)r->size)
+			       == DEVICE_MD_DMA_STILL_MAPPED) {
 				stuck++;
+				u++;
+				continue;
+			}
+			/*
+			 * 🔴 #1196: but one that nothing polices is not taken
+			 * off the list.  Its next ask is refused, and what it
+			 * was told before it knows still: the free asks its
+			 * driver, whatever has become of the capability.
+			 * #1216: and by another it may be granted anew, one
+			 * whose grant had failed too: nothing of it is mapped.
+			 */
+			if (device_unpoliced(r->user[u].bdf)) {
+				torn += r->user[u].reads || r->user[u].writes
+					|| !r->user[u].identity;
+				r->user[u].reads = 0;
+				r->user[u].writes = 0;
+				r->user[u].identity = 1;
 				u++;
 				continue;
 			}

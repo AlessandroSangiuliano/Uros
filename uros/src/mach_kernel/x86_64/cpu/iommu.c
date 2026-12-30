@@ -5536,17 +5536,22 @@ int iommu_iova_check(unsigned *ran, unsigned *wrong)
  */
 static int domain_identity_locked(uint16_t bdf)
 {
+	const struct device_domain *s;
+
 	if (!iommu_can_isolate())
 		return 0;
 
 	/*
-	 * ⚠️ Refused when the device already has a domain, rather than
-	 * converted.  Buffers already granted are translated, and turning the
-	 * domain identity under them would change the addresses a device is
-	 * reading through while it is reading through them.
+	 * ⚠️ Refused when the device already has a domain of translated
+	 * addresses, rather than converted.  Buffers already granted are
+	 * translated, and turning the domain identity under them would change
+	 * the addresses a device is reading through while it is reading through
+	 * them.  One that is an identity domain already is what was asked for
+	 * (#1216).
 	 */
-	if (domain_slot(bdf) != 0)
-		return 0;
+	s = domain_slot(bdf);
+	if (s != 0)
+		return s->identity;
 
 	return domain_open(bdf, 1) != 0;
 }
@@ -5559,6 +5564,19 @@ int iommu_domain_identity(uint16_t bdf)
 	ok = domain_identity_locked(bdf);
 	domain_unlock();
 	return ok;
+}
+
+/* Of the group (#1179), one device to an engine: what is so of one is of all. */
+int iommu_domain_is_identity(uint16_t bdf)
+{
+	const struct device_domain *s;
+	int identity;
+
+	mutex_lock(&iommu_domain_lock);
+	s = group_slot(bdf);
+	identity = s != 0 && s->nusers != 0 && s->identity;
+	mutex_unlock(&iommu_domain_lock);
+	return identity;
 }
 
 /* Forget what is `going' from `s', an identity grant's page list with it. */

@@ -534,13 +534,9 @@ bring_up(struct ahci_hba *h)
 	}
 	h->commanded = driver_config_read(d, PCI_COMMAND, &h->command)
 		       == KERN_SUCCESS &&
-		       driver_config_write(d, PCI_COMMAND, (h->command & 0xFFFFu)
-					   | PCI_CMD_MEM_ENABLE
-					   | PCI_CMD_BUS_MASTER) == KERN_SUCCESS;
-	if (!h->commanded) {
-		driver_log(d, "its command register would not be written");
+		       driver_bus_master(d, 0) == KERN_SUCCESS;
+	if (!h->commanded)
 		return -1;
-	}
 
 	/* AE before any other register is read (§3.1.2), and after the reset,
 	 * which clears it.  Firmware lets go first, where it can hold on. */
@@ -556,6 +552,9 @@ bring_up(struct ahci_hba *h)
 		driver_log(d, "it did not come out of its reset in %u ms", RESET_MS);
 		return -1;
 	}
+	/* Reset, so that it has nobody's addresses any more. */
+	if (driver_bus_master(d, 1) != KERN_SUCCESS)
+		return -1;
 	*hba_reg(h, AHCI_GHC) |= GHC_AE;
 	h->cap = *hba_reg(h, AHCI_CAP);
 	h->slots = ((h->cap >> CAP_NCS_SHIFT) & CAP_NCS_MASK) + 1;

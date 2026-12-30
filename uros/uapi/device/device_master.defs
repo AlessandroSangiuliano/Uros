@@ -269,6 +269,16 @@ routine device_intr_enable(
  * device reaching elsewhere by accident; the IOVA stops it doing so on
  * purpose, and this keeps the first and loses the second.
  *
+ * 🔴 SO IT IS TREATED AS ONE THAT NOTHING CONFINES, TOO (#1216).  From this call to
+ * the end of the claim:
+ *
+ *  - the end of the claim stops the device, by its bus mastering, before any
+ *    memory that it was given goes back (#619);
+ *  - a buffer that was lent to it and is freed goes back once its driver has said
+ *    that the device is done with it: device_dma_lent_notify(), below;
+ *  - and the call wants CAP_OP_PCI_UNCONFINED in the capability behind the claim,
+ *    as the claim of a device that no engine covers does: KERN_NO_ACCESS without.
+ *
  * 🔑 AND IT IS A REAL CONSTRAINT AND NOT A CONVENIENCE.  A LEGACY virtio
  * device is specified to take physical addresses: without
  * VIRTIO_F_ACCESS_PLATFORM there is no negotiation in which it could be told
@@ -277,15 +287,17 @@ routine device_intr_enable(
  * address and the transfer lands nowhere, which is a request timeout and no
  * other symptom.  The fix is virtio 1.0, and that is a driver rewrite.
  *
- * ⚠️ A driver could ask for this to learn its own physical addresses, and
- * nothing here stops it.  That is why the kernel says so ON THE CONSOLE, once
- * per device: a weakening that is announced is a weakening somebody can
- * notice, and this interface has exactly one legitimate caller today.
+ * ⚠️ A driver could ask for this to learn its own physical addresses.  That is
+ * why the kernel says so ON THE CONSOLE, once a claim: a weakening that is
+ * announced is a weakening somebody can notice.
  *
  * ⚠️ Must be called BEFORE the device's first device_dma_alloc.  The domain is
  * created by the first grant, and a domain that already holds translated
  * buffers cannot become an identity one without moving them.  Answers
- * KERN_FAILURE if the device already has a domain.
+ * KERN_FAILURE if the device has a domain of translated addresses already, and
+ * KERN_SUCCESS where it has one of physical addresses: a driver that starts its
+ * device over may ask again.  And KERN_SUCCESS where nothing polices the device,
+ * whose addresses are physical anyway.
  */
 routine device_dma_identity(
 		master_port	: mach_port_t;
@@ -597,6 +609,12 @@ skip;	/* was device_dma_map_foreign */
  * And a claim of a device whose last claim is still ending waits for that end,
  * and starts with the device in no domain: what the last holder was granted is
  * nothing of the new one's.
+ *
+ * 🔴 BUT THE DEVICE ITSELF HAS IT STILL (#1216): whatever addresses the last driver
+ * gave it, and in a domain of physical ones, or in none, they are memory that is
+ * somebody else's by now.  So a driver resets its device before it turns the bus
+ * mastering on, in PCI_COMMAND or by device_msi_register, which does it too; a
+ * device that has no reset is waited for, until it is at rest.
  *
  * 🔑 DEVICES THAT NOTHING KEEPS APART HAVE ONE HOLDER (#1181).  A domain is what
  * a device reaches of memory.  Another device's registers it may reach without
@@ -1057,7 +1075,8 @@ routine device_dma_reach(
  * caller's claim: device_claim, device_pci_config_read and _write,
  * device_region_map, device_mmio_unmap, device_intr_register, _enable and
  * _unregister, device_msi_register, device_dma_alloc, _free, _map_user,
- * _reach and _faults, and the three device_dma_lent_* (#1196).  On it,
+ * _reach, _identity (#1216) and _faults, and the three device_dma_lent_*
+ * (#1196).  On it,
  * device_intr_register takes only a line the
  * caller's device raises, and device_dma_faults answers only for the caller's
  * device.  Every other routine of this file, and device_open, take the master
@@ -1125,8 +1144,9 @@ routine device_framebuffer(
  * buffer counts in the share of the task that owned it.
  *
  * Where an engine polices the device nothing of this happens: the free takes
- * the buffer out of its reach by itself, and no message comes.  A driver need
- * not know which of the two it is on.
+ * the buffer out of its reach by itself, and no message comes.  But for one that
+ * was said to take physical addresses, which may go round the engine: it is asked
+ * of as where there is none (#1216).  A driver need not know which it is on.
  *
  * All three are bound to the caller's claim, with KERN_NO_ACCESS for a device
  * that is not its own, and may be called on the driver's port (#964).

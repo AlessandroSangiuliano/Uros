@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1216
+Takes out: a revoked capability's page out of the domain of a device that takes physical addresses -- it is left there, as one that nothing polices has nothing to be taken out of
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Expect: dma_stop_test: \[21\] a page lent to it .*: mapped for 1, 1 and 1 devices, .* -- WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 7ff7d2837..969e3ee73 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -7032,6 +7032,10 @@ device_master_cap_revoked(uint64_t cap_id)
+ 				u++;
+ 				continue;
+ 			}
++			if (device_unpoliced(r->user[u].bdf)) {
++				u++;
++				continue;
++			}
+ 			/*
+ 			 * 🔴 #610: a mapping that could not be taken back
+ 			 * stays recorded.  It was forgotten whatever the
