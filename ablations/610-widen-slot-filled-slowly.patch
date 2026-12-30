@@ -6,7 +6,7 @@ Premise: irq_claim_test: \[22\] the card's message-signalled slot, asked for as 
 Note: irq_claim_test's [22] revokes the claim's capability once its second thread is blocked in its call, which here is the wait before the lock
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 0c615c3d7..fde7e355c 100644
+index 9a6dda227..69d11e386 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
 @@ -126,6 +126,8 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
@@ -18,7 +18,7 @@ index 0c615c3d7..fde7e355c 100644
  static int	device_unpoliced(natural_t bdf);
  static int	device_policed(natural_t bdf);
  static int	device_stop(natural_t bdf);
-@@ -1825,6 +1827,7 @@ ds_master_device_msi_register(
+@@ -1840,6 +1842,7 @@ ds_master_device_msi_register(
  	kern_return_t	kr;
  	spl_t		s;
  	unsigned int	slot = 0;
@@ -26,7 +26,7 @@ index 0c615c3d7..fde7e355c 100644
  
  	kr = check_driver_port(master_port);
  	if (kr != KERN_SUCCESS)
-@@ -1857,6 +1860,20 @@ ds_master_device_msi_register(
+@@ -1872,6 +1875,20 @@ ds_master_device_msi_register(
  
  	irq_forward_thread_start();
  
@@ -47,7 +47,7 @@ index 0c615c3d7..fde7e355c 100644
  	/*
  	 * Under irq_forward_lock from the allocation on (#599): the machine's
  	 * slot counter (x86-64's msi_next) is a read and an increment, and two
-@@ -1883,6 +1900,24 @@ ds_master_device_msi_register(
+@@ -1898,6 +1915,24 @@ ds_master_device_msi_register(
  		return KERN_NO_ACCESS;
  	}
  
@@ -72,7 +72,7 @@ index 0c615c3d7..fde7e355c 100644
  	/*
  	 * #590: the machine's answer, as it gives it.  KERN_NOT_SUPPORTED is a
  	 * device with no message-signalled interrupt and nothing else, the one
-@@ -6674,6 +6709,23 @@ device_master_cap_revoked(uint64_t cap_id)
+@@ -7277,6 +7312,23 @@ device_master_cap_revoked(uint64_t cap_id)
  			continue;
  		}
  		bdf = device_claim[i].bdf;

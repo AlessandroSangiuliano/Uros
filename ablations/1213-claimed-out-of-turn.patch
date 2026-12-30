@@ -7,15 +7,17 @@ Expect: io_claim_race: \[7\] WRONG . COM1 was claimed as another task gave it ba
 Expect: io_claim_race: \[8\] WRONG . a task was ended as it claimed COM1, and the port is nobody's: what the kernel's console said then is in its log alone
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 3b89842b9..fb5a5bf42 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -4530,9 +4530,7 @@ ds_master_device_io_port_claim(
- 		}
- 	}
+@@ -5224,10 +5224,8 @@ ds_master_device_io_port_claim(
+ 	for (;;) {
+ 		boolean_t	resting = FALSE;
  
--	mutex_lock(&io_hand_lock);			/* #1213 */
- 	kr = io_port_claim_in_turn(port, count, console_released, klog_from);
--	mutex_unlock(&io_hand_lock);
- 	return kr;
- }
- 
+-		mutex_lock(&io_hand_lock);		/* #1213 */
+ 		kr = io_port_claim_in_turn(port, count, console_released,
+ 					   klog_from, &resting);
+-		mutex_unlock(&io_hand_lock);
+ 		if (kr != KERN_RESOURCE_SHORTAGE || !resting)
+ 			return kr;
+ 		tick_pause();

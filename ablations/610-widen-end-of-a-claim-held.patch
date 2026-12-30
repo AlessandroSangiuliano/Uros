@@ -6,7 +6,7 @@ Premise: 610-widen-end-of-a-claim-held: 0:0\.0 had a claim waiting as its claim 
 Note: dma_reclaim_test's [12] claims 0:0.0 again as soon as its claim is gone; what the fixed tree does with that claim is to make it wait
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 0c615c3d7..0b260ec52 100644
+index 9a6dda227..7d5040755 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
 @@ -126,6 +126,7 @@ static void	dma_slot_retired(struct urmach_rcu_head *h);
@@ -17,7 +17,7 @@ index 0c615c3d7..0b260ec52 100644
  static int	device_unpoliced(natural_t bdf);
  static int	device_policed(natural_t bdf);
  static int	device_stop(natural_t bdf);
-@@ -6523,9 +6524,11 @@ claim_wait_locked(natural_t bdf)
+@@ -7116,9 +7117,11 @@ claim_wait_locked(natural_t bdf)
  		if (device_claim[i].task == TASK_NULL
  		    && (device_claim[i].bdf == bdf
  			|| !device_md_dma_apart(device_claim[i].bdf, bdf))) {
@@ -29,7 +29,7 @@ index 0c615c3d7..0b260ec52 100644
  			slept = 1;
  			i = 0;
  		} else
-@@ -6693,6 +6696,30 @@ device_master_cap_revoked(uint64_t cap_id)
+@@ -7296,6 +7299,30 @@ device_master_cap_revoked(uint64_t cap_id)
  		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
  		       (unsigned)(bdf & 7));
  
