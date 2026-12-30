@@ -15143,6 +15143,43 @@ arm_seventy_seven_special_ports(void)
 	return ok;
 }
 
+/*
+ * ── Arm seventy-eight: no system call is emulated (#1219) ──
+ *
+ * A task could have its system calls sent back to it, by a vector of addresses
+ * that a program gave.  Nothing here used it, and x86-64 did not look at it;
+ * nor did the kernel look at the range that was asked for, before it wrote
+ * there.  So none is taken, by either of the calls that gave one, and there is
+ * none to be told of.  What is asked for here is the one entry that means
+ * nothing.
+ */
+static int
+arm_seventy_eight_nothing_is_emulated(void)
+{
+	mach_port_t		me = mach_task_self();
+	vm_offset_t		none = 0;
+	emulation_vector_t	had = NULL;
+	mach_msg_type_number_t	n = 0;
+	int			start = 0;
+	kern_return_t		one, several, told;
+
+	one = task_set_emulation(me, 0, 0);
+	several = task_set_emulation_vector(me, 0, &none, 1);
+	told = task_get_emulation_vector(me, &start, &had, &n);
+	if (told == KERN_SUCCESS && n != 0)
+		(void) vm_deallocate(me, (vm_address_t) had, n * sizeof *had);
+	if (one == KERN_NOT_SUPPORTED && several == KERN_NOT_SUPPORTED
+	    && told == KERN_NOT_SUPPORTED) {
+		printf("act_test: [78] no system call is emulated: a task "
+		       "takes no vector for that, and has none (#1219)\n");
+		return 1;
+	}
+	printf("act_test: [78] a vector to emulate system calls was given "
+	       "(0x%x, 0x%x) and asked for (0x%x) — WRONG (#1219)\n", one,
+	       several, told);
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -15365,6 +15402,8 @@ main(int argc, char **argv)
 	passed += timed(76, arm_seventy_six_rights_given_back);
 	arms++;		/* arm seventy-seven, #1218 */
 	passed += timed(77, arm_seventy_seven_special_ports);
+	arms++;		/* arm seventy-eight, #1219 */
+	passed += timed(78, arm_seventy_eight_nothing_is_emulated);
 
 	/*
 	 * Before arm six, and after everything above has printed: on a healthy

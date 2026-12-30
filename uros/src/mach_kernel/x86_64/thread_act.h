@@ -178,19 +178,6 @@ typedef struct MachineThrAct {
 #define	user_sp(ThrAct)		(USER_REGS(ThrAct)->rsp)
 
 /*
- * Nothing to synchronise: system call emulation is a per-task vector the MI
- * code edits under the task lock, and i386 needs this hook only because its
- * emulation vector is reachable through the LDT, which is per-thread and has
- * to be re-pointed on every thread of the task.  There is no LDT here -- the
- * decision recorded in x86_64/cpu/desc.c -- so there is nothing that could
- * be out of date.
- *
- * Defined as (void)(task) rather than empty so that a call site keeps
- * evaluating nothing but still type-checks its argument.
- */
-#define	syscall_emulation_sync(task)	((void)(task))
-
-/*
  * Flavor to size in words, 0 for a flavor with no state.  Defined in
  * x86_64/thread/state.c, next to the flavors it measures.
  */
