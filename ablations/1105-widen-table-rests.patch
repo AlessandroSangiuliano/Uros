@@ -1,0 +1,72 @@
+Kind: widen
+Issue: #1105
+Holds open: a table of DMA buffers with no slot free and slots at rest -- what io_claim_race [9]'s children give back rests until somebody has asked for a slot and found none but those; 610-widen-slots-rest-longer has them rest for ten grace periods, and a boot under TCG whose five children took 699 ms had the first ones back before the last asked
+Run: --entry 14 600 -smp 4
+Premise: dma_slot_retired: \[widen\] a slot was asked for with none free and [0-9]+ of the children's at rest
+Note: at one processor urmach_call_rcu() runs the callback at once, and no slot rests however many times it is asked: this is for a boot at more than one
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 87bbcfc9c..f6ae7ea26 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2526,6 +2526,15 @@ dma_share_locked(task_t me)
+  * full, holding nothing.  They come back with the grace period, and the thread
+  * that brings them can be kept from its processor as anyone can (#849).
+  */
++/*
++ * 1105-widen-table-rests: which slots a task of the name that io_claim_race [9]
++ * gives to its children gave back, and how many of them were at rest as a slot
++ * was asked for with none free, the first time.
++ */
++static unsigned char	widen_rests[DEVICE_MAX_DMA_REGIONS];
++static volatile int	widen_met;
++static int		widen_said;
++
+ static kern_return_t
+ dma_slot_locked(task_t me, struct dma_region **slot)
+ {
+@@ -2550,6 +2559,13 @@ dma_slot_locked(task_t me, struct dma_region **slot)
+ 			}
+ 			resting++;
+ 		}
++		if (widen_met == 0) {
++			int	n = 0;
++
++			for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
++				n += widen_rests[i];
++			widen_met = n;
++		}
+ 		if (resting == 0)
+ 			return KERN_NO_SPACE;
+ 
+@@ -2957,6 +2973,8 @@ dma_region_gone(struct dma_region *r)
+ 	dma_memory_give_back(kernel_map, r->going, r->size,
+ 			     (boolean_t)(r->reached != 0));
+ 	r->going = 0;
++	widen_rests[r - dma_region] =
++		strcmp(current_task()->name, "gives its share back") == 0;
+ 	urmach_call_rcu(&r->rcu, dma_slot_retired);
+ }
+ 
+@@ -4713,6 +4731,21 @@ dma_slot_retired(struct urmach_rcu_head *h)
+ 	struct dma_region *r = (struct dma_region *)
+ 		((char *)h - __builtin_offsetof(struct dma_region, rcu));
+ 
++	if (widen_rests[r - dma_region]) {
++		if (widen_met == 0) {
++			urmach_call_rcu(h, dma_slot_retired);
++			return;
++		}
++		if (!widen_said) {
++			widen_said = 1;
++			printf("dma_slot_retired: [widen] a slot was asked for "
++			       "with none free and %d of the children's at "
++			       "rest: they come back now (#1105)\n",
++			       widen_met);
++		}
++		widen_rests[r - dma_region] = 0;
++	}
++
+ 	if (r->pa != 0)
+ 		kfree((vm_offset_t)r->pa, r->npages * sizeof(vm_offset_t));
+ 	if (r->ix != 0)

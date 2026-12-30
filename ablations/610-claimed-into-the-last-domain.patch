@@ -6,10 +6,10 @@ Run: --iommu intel --entry 16 600 -smp 1
 Expect: dma_reclaim: \[12\] a claim taken as the last one ends has its own domain +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 1c757cecf..c98c79941 100644
+index 8f236cb8e..9a4a2fd21 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5576,23 +5576,6 @@ ds_master_device_claim(
+@@ -6762,23 +6762,6 @@ ds_master_device_claim(
  		return kr;
  	}
  
@@ -31,5 +31,5 @@ index 1c757cecf..c98c79941 100644
 -	}
 -
  	/* A released slot is reused before the table grows -- once its
- 	 * grace period is over (#538). */
- 	for (i = 0; i < device_nclaims; i++)
+ 	 * grace period is over (#538).  Where there is none to be had, each is
+ 	 * a claim's: one at rest was waited for above (#1105). */

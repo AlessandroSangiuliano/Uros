@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #1105
+Over: 1105-widen-claims-rest-longer.patch
+Takes out: the wait for a slot of the device claims -- a claim that finds each of the sixteen taken or at rest is refused, as it was, and its device with it
+Run: --iommu intel --entry 14 600 -smp 4
+Expect: dma_reclaim: WRONG — the kernel refused the claim on [0-9]+:[0-9.]+ \(kr=6\)
+Expect: irq_claim_test: \[2[2-5]\] WRONG — no claim \(6\)
+Note: the seventeenth claim of a boot is whose the boot makes it, dma_reclaim_test or irq_claim_test
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 0b8152839..62551ac76 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6698,9 +6698,7 @@ ds_master_device_claim(
+ 	 * held across it: a claimer that got in between is found here.
+ 	 */
+ 	mutex_lock(&device_table_lock);
+-	do
+-		claim_wait_locked(bdf);			/* #610 */
+-	while (claim_slot_waited_locked());		/* #1105 */
++	claim_wait_locked(bdf);				/* #610 */
+ 	for (i = 0; i < device_nclaims; i++)
+ 		if (device_claim[i].bdf == bdf) {
+ 			task_t holder = device_claim[i].task;
+@@ -7082,7 +7080,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+  * has waited a tick, for a table of claims with no slot to take and one at
+  * rest (#1105).  It is for whoever asks to look at everything again then.
+  */
+-static boolean_t
++static boolean_t	__attribute__((unused))
+ claim_slot_waited_locked(void)
+ {
+ 	unsigned int	i;

@@ -6,11 +6,11 @@ Run: --entry 14 600 -smp 4
 Expect: dma_reclaim: \[19\] a task that gives back takes no more than its share +FAIL
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 2b07816ec..62dfdde91 100644
+index 2bff3db0e..e5d9fae4d 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -2108,8 +2108,8 @@ dma_share_locked(task_t me)
- 		}
+@@ -2506,8 +2506,8 @@ dma_share_locked(task_t me)
+ 		dma_share_count_locked(me, &held, &resting);
  		if (held >= DEVICE_MAX_REGIONS_PER_TASK)
  			return KERN_NO_ACCESS;
 -		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)

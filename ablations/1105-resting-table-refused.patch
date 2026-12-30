@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1105
+Over: 1105-widen-table-rests.patch
+Takes out: the wait for the slots that others have given back -- a table of DMA buffers with none free is refused to whoever asks, though nobody holds the ones at rest
+Run: --entry 14 600 -smp 4
+Expect: io_claim_race: \[9\] WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index f6ae7ea26..87c104c46 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2566,12 +2566,8 @@ dma_slot_locked(task_t me, struct dma_region **slot)
+ 				n += widen_rests[i];
+ 			widen_met = n;
+ 		}
+-		if (resting == 0)
+-			return KERN_NO_SPACE;
+-
+-		mutex_unlock(&device_table_lock);
+-		tick_pause();
+-		mutex_lock(&device_table_lock);
++		(void) resting;
++		return KERN_NO_SPACE;
+ 	}
+ }
+ 

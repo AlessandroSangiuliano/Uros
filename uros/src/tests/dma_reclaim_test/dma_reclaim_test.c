@@ -695,21 +695,13 @@ a_claim_takes_its_grants(void)
 				 &pa_cnt, &rid);
 	if (kr != KERN_SUCCESS || pa_cnt != 1) {
 		/*
-		 * #839: a table full while this program's holder holds it is a
-		 * normal answer (KERN_NO_SPACE, device_master.c), and the
-		 * question was not asked; any other refusal is the path failing
-		 * (#591).
+		 * KERN_NO_SPACE too: nobody can fill the table but four tasks
+		 * together (#535), and the slots given back are waited for
+		 * (#1105).
 		 */
-		if (kr == KERN_NO_SPACE)
-			printf("dma_reclaim: [7] a claim takes its "
-			       "grants — NOT ASKED, the region table was "
-			       "full (kr=%d)\n", (int)kr);
-		else {
-			printf("dma_reclaim: [7] a claim takes its "
-			       "grants — WRONG, it did not run: no buffer "
-			       "(kr=%d)\n", (int)kr);
-			n_fail++;
-		}
+		printf("dma_reclaim: [7] a claim takes its grants — WRONG, it "
+		       "did not run: no buffer (kr=%d)\n", (int)kr);
+		n_fail++;
 		if (pa_list != NULL)
 			(void) vm_deallocate(mach_task_self(),
 					     (vm_address_t)pa_list,
@@ -915,9 +907,9 @@ late_thread(void *arg)
 		return NULL;
 	}
 	/*
-	 * Until it is refused for want of the claim.  A table the other tasks
-	 * have filled is not that.  This one's own slots, which rest for a
-	 * grace period once given back (#538), the kernel waits for ([19]).
+	 * Until it is refused for want of the claim, and for nothing else.  The
+	 * slots that rest for a grace period once given back (#538), its own
+	 * ([19]) or another's (#1105), the kernel waits for.
 	 */
 	while (!l->stop) {
 		l->kr = late_buffer(l);
@@ -1023,10 +1015,7 @@ late_ends(struct late *l, pthread_t th)
 	l->thread = MACH_PORT_NULL;
 }
 
-/*
- * An arm whose second thread was never given a buffer asked nothing: the
- * table of regions, which the other tests fill too, had no room for it.
- */
+/* An arm whose second thread was never given a buffer asked nothing. */
 static int
 late_not_asked(int n, const char *what, const struct late *l)
 {
@@ -1175,15 +1164,8 @@ lent_until_a_deadline(void)
 				 mach_task_self(), &kva, &uva, &list, &cnt,
 				 &rid);
 	if (kr != KERN_SUCCESS || cnt != 1) {
-		if (kr == KERN_NO_SPACE)
-			printf("dma_reclaim: [14] a lent buffer's deadline — NOT "
-			       "ASKED, the region table was full (kr=%d)\n",
-			       (int)kr);
-		else {
-			printf("dma_reclaim:     no buffer to lend (kr=%d)\n",
-			       (int)kr);
-			arm(14, what, 0);
-		}
+		printf("dma_reclaim:     no buffer to lend (kr=%d)\n", (int)kr);
+		arm(14, what, 0);
 		if (list != NULL)
 			(void) vm_deallocate(mach_task_self(),
 					     (vm_address_t)list,
@@ -1242,11 +1224,6 @@ lent_as_it_ends(int n, enum late_how how, const char *what)
 	kr = device_dma_alloc_sg(device_port, DEVICE_DMA_NO_BDF, 1,
 				 mach_task_self(), &kva, &uva, &list, &cnt,
 				 &rid);
-	if (kr == KERN_NO_SPACE) {
-		printf("dma_reclaim: [%d] %s — NOT ASKED, the region table was "
-		       "full (kr=%d) (#610)\n", n, what, (int)kr);
-		return;
-	}
 	if (kr == KERN_SUCCESS && cnt == 1) {
 		l.page = list[0];
 		kr = cap_request(RESOURCE_DMA_BUFFER, rid,
@@ -1335,7 +1312,9 @@ claimed_again_without_dma(void)
  *
  * So this asks for twice the table, a buffer at a time, and gives each back at
  * once.  The kernel makes it wait for its own slots, and it is never refused.
- * Counted in nobody's share, they fill the table and refuse this task too.
+ * After each it asks how many are in its share, the resting ones too.  Counted
+ * in nobody's they fill the table, which refused this task as well until a
+ * table full of slots at rest came to be waited for (#1105).
  * Scatter-gather ones, which are the quick ones: a contiguous buffer is looked
  * for, and by the time it is found the last slot may be free.
  *
@@ -1348,6 +1327,7 @@ its_own_slots_are_its_own(void)
 	static const char	what[] =
 		"a task that gives back takes no more than its share";
 	unsigned		total = 0, in_use = 0, ignore = 0, asked = 0;
+	unsigned		may = 0, held = 0, resting = 0, most = 0;
 	struct reclaim_wait	w;
 	kern_return_t		kr;
 
@@ -1376,12 +1356,18 @@ its_own_slots_are_its_own(void)
 		asked++;
 		kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva,
 				     REGION_BYTES);
+		if (kr == KERN_SUCCESS)
+			kr = device_dma_share(device_port, &may, &held,
+					      &resting);
+		if (kr == KERN_SUCCESS && held + resting > most)
+			most = held + resting;
 	}
 	printf("dma_reclaim:     %u buffers asked for one at a time and each "
 	       "given back at once, in %u ms, then kr=%d, in a table of %u "
-	       "slots with %u held before (#610)\n", asked,
-	       reclaim_wait_ms(&w), (int)kr, total, in_use);
-	arm(19, what, kr == KERN_SUCCESS);
+	       "slots with %u held before; at the most %u in this task's "
+	       "share, of the %u it may have (#610)\n", asked,
+	       reclaim_wait_ms(&w), (int)kr, total, in_use, most, may);
+	arm(19, what, kr == KERN_SUCCESS && most <= may);
 }
 
 /*
@@ -2444,7 +2430,7 @@ main(int argc, char **argv)
 		 * withholding the device.
 		 *
 		 * 🔑 The two answers are already distinct: KERN_NO_ACCESS is
-		 * check_claim() refusing, KERN_RESOURCE_SHORTAGE is the table.
+		 * check_claim() refusing, KERN_NO_SPACE is the table.
 		 * Reading a coarse answer as a fine one is the mistake this
 		 * whole test has been rebuilt to stop making.
 		 */

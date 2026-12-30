@@ -5,8 +5,9 @@ Takes out: the drain thread's being the only one that runs callbacks -- the idle
 Run: --entry 14 600 -smp 4
 Expect: assert_wait: processor [0-9]+'s idle thread declares a wait on 0x[0-9a-f]+, and an idle thread must never wait
 
+
 diff --git a/uros/src/mach_kernel/kern/rcu.c b/uros/src/mach_kernel/kern/rcu.c
-index 3c258df00..d14f47d8e 100644
+index 13be11f12..003e8c9eb 100644
 --- a/uros/src/mach_kernel/kern/rcu.c
 +++ b/uros/src/mach_kernel/kern/rcu.c
 @@ -87,8 +87,7 @@ static int			 rcu_active;
@@ -47,7 +48,7 @@ index 3c258df00..d14f47d8e 100644
  /*
   * 🔴 THE DRAIN'S OWN THREAD (#608).  urmach_rcu_drain() had one caller, the
   * idle loop, while rcu.h said a writer about to block in a grace period
-@@ -493,15 +499,8 @@ rcu_drain_into(unsigned int *by)
+@@ -491,14 +497,8 @@ rcu_drain_into(unsigned int *by)
   * completes one with callbacks queued, and the thread runs what is ready:
   * thread context, which a callback needs, on a busy machine too, within a
   * tick or so of the grace period.  It runs at the timeout thread's priority,
@@ -58,8 +59,7 @@ index 3c258df00..d14f47d8e 100644
 - * memory can, for a lock.  dma_slot_retired()'s kfree() went to kmem_free()
 - * and a mutex another processor held, and processor 3's idle thread
 - * panicked, "already asserted event", in the sweep of 06/12.  A retired
-- * claim slot now comes back within a tick of its grace period, and
-- * io_claim_race's wait for one is two seconds (#602).
+- * claim slot now comes back within a tick of its grace period.
 + * above every user thread.  The idle loop still drains as well -- it is
 + * free there, and sooner.
   *
@@ -105,10 +105,10 @@ index 8a0a9a75f..143d2c7df 100644
  
  /* One-time init (counters live in BSS-zeroed cpu_data[], so this is a stub). */
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index aaa934d7a..58a4a591b 100644
+index 6084bdb3c..3b46a8237 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -4101,15 +4101,12 @@ idle_thread_continue(void)
+@@ -4179,15 +4179,12 @@ idle_thread_continue(void)
  		urmach_rcu_quiescent_state();
  
  		/*

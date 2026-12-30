@@ -5,16 +5,16 @@ Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[11\] 40 pages lent to the device and let go of, and their owner given another .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90ee2428b..c66f0c934 100644
+index 87bbcfc9c..ea35221ab 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -2392,7 +2392,8 @@ dma_share_locked(task_t me)
- 	for (;;) {
- 		held = resting = 0;
- 		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
--			if (dma_region[i].share != me)
-+			if (dma_region[i].share != me
-+			    || dma_region[i].going_id != 0)
- 				continue;
- 			if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
- 				held++;
+@@ -2478,7 +2478,8 @@ dma_share_count_locked(task_t me, unsigned int *held, unsigned int *resting)
+ 
+ 	*held = *resting = 0;
+ 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+-		if (dma_region[i].share != me)
++		if (dma_region[i].share != me
++		    || dma_region[i].going_id != 0)
+ 			continue;
+ 		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
+ 			(*held)++;

@@ -132,6 +132,9 @@ static int	device_stop(natural_t bdf);
 static void	regions_keep_locked(natural_t bdf);
 static int	device_leaves_its_domain_locked(natural_t bdf);
 
+/* #1105: a slot of device_claim[] waited for, beside claim_wait_locked(). */
+static boolean_t	claim_slot_waited_locked(void);
+
 /* #1196: a lent buffer that is going, beside dma_region_drop(). */
 struct dma_region;
 static void	dma_region_going(struct dma_region *r, int stuck);
@@ -2328,15 +2331,13 @@ static uint64_t dma_regions_freed;
  * 🔑 TWO REFUSALS THAT USED TO LOOK LIKE ONE.  This answered zero both when
  * the sixteen-slot table was full and when the kernel could not find a few
  * bytes, and the caller turned both into KERN_RESOURCE_SHORTAGE -- so a
- * driver whose probe died could not tell a table that is momentarily full,
- * which is a normal condition every boot while dma_reclaim_test holds it, from
- * a machine that is out of memory, which is not.  They are different answers
- * and they get different codes: KERN_NO_SPACE for the table, and
+ * driver whose probe died could not tell a table that is full from a machine
+ * that is out of memory.  They are different answers and they get different
+ * codes: KERN_NO_SPACE for the table, every slot of which some task holds, and
  * KERN_RESOURCE_SHORTAGE for the memory.
  *
- * ⚠️ Not a printf.  The full table is reached in EVERY boot on purpose, so a
- * diagnostic here fires three or four times a boot in runs that are entirely
- * healthy -- the caller is the one that knows whether being refused matters.
+ * ⚠️ Not a printf.  The caller is the one that knows whether being refused
+ * matters.
  */
 /*
  * ── Which page of a region is at a physical address (#537) ───────────
@@ -2459,6 +2460,34 @@ dma_ix_selftest(void)
 }
 
 /*
+ * With device_table_lock held: how many slots of the table are in `me's share,
+ * the regions it holds and the slots it has given back that rest (#610).
+ *
+ * ⚠️ `kva' tells held from resting, and not `retiring': `kva' changes under
+ * the lock, and dma_slot_retired() clears the other two without it.  A slot
+ * that comes back while this counts is counted resting, and is gone from the
+ * next count; it is never counted as held.
+ *
+ * #1196: one that waits for a driver is held.  How long that takes is the
+ * driver's to say, and nobody is made to wait for it.
+ */
+static void
+dma_share_count_locked(task_t me, unsigned int *held, unsigned int *resting)
+{
+	unsigned int	i;
+
+	*held = *resting = 0;
+	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+		if (dma_region[i].share != me)
+			continue;
+		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
+			(*held)++;
+		else
+			(*resting)++;
+	}
+}
+
+/*
  * With device_table_lock held, which it lets go while it waits: whether `me'
  * may have one more slot of the table.  KERN_NO_ACCESS when it holds as many
  * regions as it may, which no waiting mends.
@@ -2467,34 +2496,62 @@ dma_ix_selftest(void)
  * rest until no reader can be in them (#538), a tick or two, and the task that
  * gave them back waits for them here rather than take the others' -- or be
  * refused, holding next to nothing.
- *
- * ⚠️ `kva' tells held from resting, and not `retiring': `kva' changes under
- * the lock, and dma_slot_retired() clears the other two without it.  A slot
- * that comes back while this counts is counted resting, and looked at again
- * a tick later; it is never counted as held.
- *
- * #1196: one that waits for a driver is held.  How long that takes is the
- * driver's to say, and nobody is made to wait for it here.
  */
 static kern_return_t
 dma_share_locked(task_t me)
 {
-	unsigned int	i, held, resting;
+	unsigned int	held, resting;
 
 	for (;;) {
-		held = resting = 0;
-		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
-			if (dma_region[i].share != me)
-				continue;
-			if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
-				held++;
-			else
-				resting++;
-		}
+		dma_share_count_locked(me, &held, &resting);
 		if (held >= DEVICE_MAX_REGIONS_PER_TASK)
 			return KERN_NO_ACCESS;
 		if (held + resting < DEVICE_MAX_REGIONS_PER_TASK)
 			return KERN_SUCCESS;
+
+		mutex_unlock(&device_table_lock);
+		tick_pause();
+		mutex_lock(&device_table_lock);
+	}
+}
+
+/*
+ * With device_table_lock held, which it lets go while it waits: a slot of the
+ * table for `me', or why there is none.
+ *
+ * #1105: a table with no slot free and some at rest is waited for too, whoever
+ * gave them back.  Those of a task that has ended are in the way of nobody but
+ * who comes next: four tasks that freed as fast as they asked, ended one after
+ * another, had the whole table at rest, and whoever asked was told that it was
+ * full, holding nothing.  They come back with the grace period, and the thread
+ * that brings them can be kept from its processor as anyone can (#849).
+ */
+static kern_return_t
+dma_slot_locked(task_t me, struct dma_region **slot)
+{
+	unsigned int	i, resting;
+	kern_return_t	kr;
+
+	for (;;) {
+		kr = dma_share_locked(me);
+		if (kr != KERN_SUCCESS)
+			return kr;
+		if (task_has_ended(me))			/* #1210 */
+			return KERN_TERMINATED;
+
+		resting = 0;
+		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+			if (dma_region[i].kva != 0
+			    || dma_region[i].going_id != 0)
+				continue;
+			if (!dma_region[i].retiring) {
+				*slot = &dma_region[i];
+				return KERN_SUCCESS;
+			}
+			resting++;
+		}
+		if (resting == 0)
+			return KERN_NO_SPACE;
 
 		mutex_unlock(&device_table_lock);
 		tick_pause();
@@ -2535,29 +2592,15 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
 	 * A ceiling per task, so a server that leaks buffers cannot take the
 	 * table from every other one -- counted under the lock, because the
 	 * count is what the lock exists to make true.  And the lock is let go
-	 * if this has to wait for its own slots, before a free one is looked
-	 * for (#610) -- and before the task is asked about (#1210).
+	 * if this has to wait for slots at rest, its own (#610) or anyone's
+	 * (#1105), and before the task is asked about (#1210).
 	 */
-	kr = dma_share_locked(me);
-	if (kr == KERN_SUCCESS && task_has_ended(me))
-		kr = KERN_TERMINATED;
+	kr = dma_slot_locked(me, &r);
 	if (kr != KERN_SUCCESS) {
 		mutex_unlock(&device_table_lock);
 		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
 		kfree((vm_offset_t)ix, npages * sizeof(struct dma_page_ix));
 		return kr;
-	}
-
-	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva == 0 && !dma_region[i].retiring) {
-			r = &dma_region[i];
-			break;
-		}
-	if (r == 0) {
-		mutex_unlock(&device_table_lock);
-		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
-		kfree((vm_offset_t)ix, npages * sizeof(struct dma_page_ix));
-		return KERN_NO_SPACE;
 	}
 
 	/*
@@ -5001,14 +5044,16 @@ io_range_in_other_bar(unsigned int port, unsigned int count, task_t me)
 
 /*
  * The claim of a range, once the range is one that a task may have: recorded,
- * and the kernel's own user of it told.  With io_hand_lock held (#1213).
+ * and the kernel's own user of it told.  With io_hand_lock held (#1213).  Told
+ * KERN_RESOURCE_SHORTAGE, `*resting' says whether a slot is on its way back.
  */
 static kern_return_t
 io_port_claim_in_turn(
 	unsigned int		port,
 	unsigned int		count,
 	unsigned int		*console_released,
-	unsigned int		*klog_from)
+	unsigned int		*klog_from,
+	boolean_t		*resting)
 {
 	task_t		me = current_task();
 	unsigned int	i, other, free_slot = IO_CLAIM_MAX;
@@ -5043,7 +5088,9 @@ io_port_claim_in_turn(
 
 	for (i = 0; i < IO_CLAIM_MAX; i++) {
 		if (io_claim[i].task == TASK_NULL) {
-			if (free_slot == IO_CLAIM_MAX && !io_claim[i].retiring)
+			if (io_claim[i].retiring)
+				*resting = TRUE;
+			else if (free_slot == IO_CLAIM_MAX)
 				free_slot = i;
 			continue;
 		}
@@ -5148,10 +5195,24 @@ ds_master_device_io_port_claim(
 		}
 	}
 
-	mutex_lock(&io_hand_lock);			/* #1213 */
-	kr = io_port_claim_in_turn(port, count, console_released, klog_from);
-	mutex_unlock(&io_hand_lock);
-	return kr;
+	/*
+	 * #1105: with no slot free and one at rest, asked again a tick later,
+	 * from the beginning -- the range may be another's by then -- and with
+	 * nothing held meanwhile.  Four slots are few: three claims given back
+	 * one after another had the table at rest, and the next to ask was
+	 * told that it was full.
+	 */
+	for (;;) {
+		boolean_t	resting = FALSE;
+
+		mutex_lock(&io_hand_lock);		/* #1213 */
+		kr = io_port_claim_in_turn(port, count, console_released,
+					   klog_from, &resting);
+		mutex_unlock(&io_hand_lock);
+		if (kr != KERN_RESOURCE_SHORTAGE || !resting)
+			return kr;
+		tick_pause();
+	}
 }
 
 kern_return_t
@@ -5498,6 +5559,38 @@ ds_master_device_dma_table(
 	*in_use = (natural_t) used;
 	*reclaimed = (natural_t) dma_regions_reclaimed;
 	*freed = (natural_t) dma_regions_freed;
+	return KERN_SUCCESS;
+}
+
+/*
+ * How much of the region table is in the caller's share, and how much of it may
+ * be (#610): what dma_share_locked() counts, said to the task it counts for.
+ *
+ * A share that is not kept could be told by who was refused, until a table with
+ * nothing free but slots at rest was made to be waited for (#1105).  Now it
+ * only makes the others wait, and the count is what there is to ask.
+ */
+kern_return_t
+ds_master_device_dma_share(
+	ipc_port_t		master_port,
+	natural_t		*most,
+	natural_t		*held,
+	natural_t		*resting)
+{
+	kern_return_t	kr;
+	unsigned int	in_hand, at_rest;
+
+	kr = check_driver_port(master_port);
+	if (kr != KERN_SUCCESS)
+		return kr;
+
+	mutex_lock(&device_table_lock);
+	dma_share_count_locked(current_task(), &in_hand, &at_rest);
+	mutex_unlock(&device_table_lock);
+
+	*most = (natural_t) DEVICE_MAX_REGIONS_PER_TASK;
+	*held = (natural_t) in_hand;
+	*resting = (natural_t) at_rest;
 	return KERN_SUCCESS;
 }
 
@@ -6700,7 +6793,9 @@ ds_master_device_claim(
 	 * held across it: a claimer that got in between is found here.
 	 */
 	mutex_lock(&device_table_lock);
-	claim_wait_locked(bdf);				/* #610 */
+	do
+		claim_wait_locked(bdf);			/* #610 */
+	while (claim_slot_waited_locked());		/* #1105 */
 	for (i = 0; i < device_nclaims; i++)
 		if (device_claim[i].bdf == bdf) {
 			task_t holder = device_claim[i].task;
@@ -6785,7 +6880,8 @@ ds_master_device_claim(
 	}
 
 	/* A released slot is reused before the table grows -- once its
-	 * grace period is over (#538). */
+	 * grace period is over (#538).  Where there is none to be had, each is
+	 * a claim's: one at rest was waited for above (#1105). */
 	for (i = 0; i < device_nclaims; i++)
 		if (device_claim[i].task == TASK_NULL && !device_claim[i].retiring)
 			break;
@@ -7081,6 +7177,34 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
 	if (holder != TASK_NULL)
 		task_deallocate(holder);
 	urmach_call_rcu(&device_claim[i].rcu, claim_slot_retired);
+}
+
+/*
+ * With device_table_lock held, which it lets go while it waits: whether it
+ * has waited a tick, for a table of claims with no slot to take and one at
+ * rest (#1105).  It is for whoever asks to look at everything again then.
+ */
+static boolean_t
+claim_slot_waited_locked(void)
+{
+	unsigned int	i;
+	boolean_t	resting = FALSE;
+
+	if (device_nclaims < DEVICE_MAX_CLAIMS)
+		return FALSE;
+	for (i = 0; i < device_nclaims; i++) {
+		if (device_claim[i].task != TASK_NULL)
+			continue;
+		if (!device_claim[i].retiring)
+			return FALSE;
+		resting = TRUE;
+	}
+	if (resting) {
+		mutex_unlock(&device_table_lock);
+		tick_pause();
+		mutex_lock(&device_table_lock);
+	}
+	return resting;
 }
 
 /*
