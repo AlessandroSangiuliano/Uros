@@ -6,18 +6,18 @@ Expect: idle_wake_test: \[wait\] WRONG
 Note: for that test's own wakes and no other's.  It was taken out for every wake while an idle processor had its tick, which woke it within ten milliseconds; without one the first thread sent to a processor that waits is lost, in the checks that come before this one, and the boot stops there with nothing that says why but the quiet census (#1026).  The processor is knocked once the half is over, so that the boot goes on
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index 0b43c4121..3219de028 100644
+index 7b4c06fd7..9d53b67d0 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -222,6 +222,7 @@ _Static_assert(sizeof(struct idle_wakes) == 128,
- static struct idle_wakes idle_wakes[NCPUS];
+@@ -247,6 +247,7 @@ static struct idle_look	idle_look[NCPUS];
+ #endif
  
  static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
 +extern int			iw_own_wake;	/* 738-halted-not-knocked */
  static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
  
  /*
-@@ -915,6 +916,8 @@ machine_idle_wake(int cpu)
+@@ -1107,6 +1108,8 @@ machine_idle_wake(int cpu)
  		return;
  	case IDLE_HALTED:
  		wk->knocks++;

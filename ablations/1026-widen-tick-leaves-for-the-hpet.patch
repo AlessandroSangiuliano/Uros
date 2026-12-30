@@ -7,13 +7,13 @@ Premise: \[widen\] the tick leaves the TSC, the ticks of [1-3] processors stoppe
 Premise: UrMach x86-64: the tick after the TSC was named, on the hpet: 4 processors took [0-9]+\.\.[0-9]+ ticks each
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 2e205996c..7c6391567 100644
+index 51fb1523b..605a1f182 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
-@@ -910,6 +910,11 @@ machine_processors_ready(void)
- 		 * armed for the queue's own next deadline.
+@@ -922,6 +922,11 @@ machine_processors_ready(void)
+ 		 * printing, or painting, does not wait for it to end.
  		 */
- 		idle_tick_test();
+ 		idle_print_test();
 +		{
 +			extern void widen_tick_leaves(void);
 +
@@ -23,10 +23,10 @@ index 2e205996c..7c6391567 100644
  
  		/*
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 8d068a2ec..c474c31dd 100644
+index cf74c1f2a..e8eb9546a 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -435,7 +435,7 @@ static const struct clock_event_ops tscdl_ops = {
+@@ -502,7 +502,7 @@ static const struct clock_event_ops tscdl_ops = {
  
  static int lapic_probe_ev(void)
  {
@@ -36,7 +36,7 @@ index 8d068a2ec..c474c31dd 100644
  
  static void lapic_setup_ev(uint8_t vector)
 diff --git a/uros/src/mach_kernel/x86_64/time/tsc_watch.c b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
-index eee2bed8b..7b647fead 100644
+index 15e867323..5ebbac325 100644
 --- a/uros/src/mach_kernel/x86_64/time/tsc_watch.c
 +++ b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
 @@ -137,6 +137,12 @@ static uint64_t subject_tsc(void)

@@ -6,10 +6,10 @@ Premise: clock_event: \[widen\] [1-9][0-9]* glyphs held 3 ms each in windows 0 a
 Note: the time is waited out by the TSC inside paint_cell(), where it is counted as the glyph's, and only once a window is open, so that fbcons_init()'s clear, before the first tick, is not held: 8000 glyphs at 3 ms would be 24 s of a boot with nothing to ask
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index 65f366291..bada5c90e 100644
+index dda1ae5e7..9f4cbb42b 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-@@ -391,6 +391,10 @@ static void grid_cell(uint8_t c, unsigned col, unsigned row)
+@@ -392,6 +392,10 @@ static void grid_cell(uint8_t c, unsigned col, unsigned row)
  	(void) atomic_test_and_set_bit(&fb_dirty[row / 64], row % 64);
  }
  
@@ -20,7 +20,7 @@ index 65f366291..bada5c90e 100644
  /*
   * A cell of the panel -- unless a task maps the framebuffer, when the panel is
   * the task's and nothing is drawn on it (#499).  Zero when the display does not
-@@ -411,6 +415,12 @@ static int paint_cell(uint8_t c, unsigned col, unsigned row)
+@@ -412,6 +416,12 @@ static int paint_cell(uint8_t c, unsigned col, unsigned row)
  	dark = fb_dark != 0;
  	if (!dark && !fb_given) {
  		t0 = rdtsc_ordered();
@@ -34,10 +34,10 @@ index 65f366291..bada5c90e 100644
  		fb_cycles += rdtsc_ordered() - t0;
  		fb_glyphs++;
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index cf74c1f2a..6e2598899 100644
+index d29ed7346..428738791 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1359,6 +1359,34 @@ tick_window_open(uint64_t now)
+@@ -1360,6 +1360,35 @@ tick_window_open(uint64_t now)
  	tw.open = 1;
  }
  
@@ -51,7 +51,8 @@ index cf74c1f2a..6e2598899 100644
 +/*
 + * And once they have closed, a writer whose interrupts are masked: when that is
 + * seen, and not with window 1's report, which is dropped in a boot so busy that
-+ * nobody has printed window 0's by then.
++ * nobody has printed window 0's by then.  A thread, and not the idle loop, whose
++ * lines are only queued (#849).
 + */
 +static void
 +widen_masked_line(void)
@@ -72,11 +73,11 @@ index cf74c1f2a..6e2598899 100644
  static void
  tick_window_account(void)
  {
-@@ -1616,6 +1644,7 @@ clock_event_drain_reports(void)
- 
- 	/* Every processor's ticks, whatever the backend (#593). */
- 	tick_window_print();
+@@ -1653,6 +1682,7 @@ clock_event_report_piece(void)
+ void
+ clock_event_drain_reports(void)
+ {
 +	widen_masked_line();		/* 1147-widen-slow-glyph */
- 
- 	/* And the HPET broadcast's own accounting, when it is the clock. */
- 	hpet_event_drain_report();
+ 	while (clock_event_report_piece())
+ 		;
+ }

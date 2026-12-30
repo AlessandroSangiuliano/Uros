@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #849
+Takes out: the census's pieces, one a pass of the idle loop -- all of it is said in one, which is more than the console's ring holds, and the loop waits for the port to make room
+Run: --entry 43 300 -smp 4
+Expect: quiet_census: a thread handed to an idle processor waited .* -- WRONG, a thread waits for its printing
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index ecf08980b..2def8b342 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -1543,8 +1543,11 @@ quiet_census_pass(int mycpu)
+ 	if (!census_release_asked())
+ 		return 0;
+ #endif
+-	if (quiet_said)
+-		return quiet_census_piece();
++	if (quiet_said) {
++		while (quiet_census_piece())	/* 849-census-in-one-pass */
++			;
++		return 0;
++	}
+ 
+ 	step = quiet_step();
+ 	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {

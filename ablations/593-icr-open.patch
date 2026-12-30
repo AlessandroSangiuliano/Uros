@@ -5,10 +5,10 @@ Run: --entry 22 1200 -smp 4
 Expect: the ICR stress: [0-9]+ AST IPIs .* and [1-9][0-9]* sends by an interrupt began between the wait and the second write
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/lapic.c b/uros/src/mach_kernel/x86_64/cpu/lapic.c
-index e87282c87..97032985a 100644
+index 6bc6a0357..9f2d252ee 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/lapic.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/lapic.c
-@@ -424,6 +424,41 @@ static void icr_wait_idle(void)
+@@ -438,6 +438,41 @@ static void icr_wait_idle(void)
  		cpu_pause();
  }
  
@@ -50,7 +50,7 @@ index e87282c87..97032985a 100644
  /*
   * #659: the command register's destination for `apic_id', in the mode given:
   * all 32 bits in x2APIC mode, the 64-bit register's high half (SDM 13.12.9),
-@@ -455,28 +490,19 @@ static void icr_send(uint32_t apic_id, uint32_t command)
+@@ -469,28 +504,19 @@ static void icr_send(uint32_t apic_id, uint32_t command)
  		      "xAPIC mode, and would reach the processor with its low "
  		      "byte (#659)", apic_id);
  
@@ -88,7 +88,7 @@ index e87282c87..97032985a 100644
  
  	if (x2apic) {
  		/*
-@@ -501,8 +527,8 @@ static void icr_send(uint32_t apic_id, uint32_t command)
+@@ -515,8 +541,8 @@ static void icr_send(uint32_t apic_id, uint32_t command)
  		lapic_write(LAPIC_ICR_LOW, command);
  	}
  
@@ -100,10 +100,10 @@ index e87282c87..97032985a 100644
  
  void lapic_send_init(uint32_t apic_id)
 diff --git a/uros/src/mach_kernel/x86_64/cpu/lapic.h b/uros/src/mach_kernel/x86_64/cpu/lapic.h
-index 9f46828b7..05da3905b 100644
+index f7268e86e..b757e816a 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/lapic.h
 +++ b/uros/src/mach_kernel/x86_64/cpu/lapic.h
-@@ -216,6 +216,15 @@ void lapic_send_self(uint8_t vector);
+@@ -223,6 +223,15 @@ void lapic_send_self(uint8_t vector);
   */
  void lapic_send_ipi(uint32_t apic_id, uint8_t vector);
  
@@ -120,10 +120,10 @@ index 9f46828b7..05da3905b 100644
   * A non-maskable interrupt to one processor, which is how the kernel gets to
   * choose when one arrives instead of waiting for the hardware to send one.
 diff --git a/uros/src/mach_kernel/x86_64/time/hpet_event.c b/uros/src/mach_kernel/x86_64/time/hpet_event.c
-index 2aa14bbf5..ddae6e7c6 100644
+index b513f43df..b516cc742 100644
 --- a/uros/src/mach_kernel/x86_64/time/hpet_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/hpet_event.c
-@@ -981,6 +981,10 @@ void hpet_event_drain_report(void)
+@@ -979,6 +979,10 @@ static void report_say(void)
  		put_s(&l, " windows since boot closed while one waited to be "
  			  "printed");
  	}
@@ -133,9 +133,9 @@ index 2aa14bbf5..ddae6e7c6 100644
 +		  "write on the same processor (ablations/593-icr-open.patch)");
  	put_s(&l, " (#593)");
  	printf("%s\n", l.b);
- 
+ }
 diff --git a/uros/src/mach_kernel/x86_64/time/tsc_watch.c b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
-index 6da323942..725335e35 100644
+index 15e867323..7ffc49cb9 100644
 --- a/uros/src/mach_kernel/x86_64/time/tsc_watch.c
 +++ b/uros/src/mach_kernel/x86_64/time/tsc_watch.c
 @@ -92,6 +92,53 @@
@@ -192,7 +192,7 @@ index 6da323942..725335e35 100644
  #define WATCH_CONFIRM		3	/* windows in a row before naming */
  #define WATCH_SUMMARY		60	/* windows between summary lines */
  #define WATCH_RULERS_PPM	1000	/* between two rulers: 500 each */
-@@ -426,6 +473,9 @@ void tsc_watch(void)
+@@ -437,6 +484,9 @@ void tsc_watch(void)
  		 */
  		clock_event_drain_reports();
  

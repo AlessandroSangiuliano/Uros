@@ -10,7 +10,8 @@ diff --git a/uros/src/mach_kernel/kern/thread_swap.c b/uros/src/mach_kernel/kern
 index 7f3140260..cf2cf511a 100644
 --- a/uros/src/mach_kernel/kern/thread_swap.c
 +++ b/uros/src/mach_kernel/kern/thread_swap.c
-@@ -327,4 +327,10 @@ void thread_swapin(
+@@ -326,6 +326,12 @@ void thread_swapin(
+  *	it on a run queue.  No locks should be held on entry, as it is
   *	likely that this routine will sleep (waiting for page faults).
   */
 +#ifdef	__x86_64__	/* ablations/1078-widen-stack-comes-back-slowly.patch */
@@ -21,7 +22,9 @@ index 7f3140260..cf2cf511a 100644
 +
  void thread_doswapin(
  	thread_t	thread)
-@@ -341,4 +347,13 @@ void thread_doswapin(
+ {
+@@ -340,6 +346,15 @@ void thread_doswapin(
+ 	if (thread_swap_unwire_stack) {
  		assert(KERNEL_STACK_SIZE % page_size == 0);
  		addr = thread->kernel_stack;
 +#ifdef	__x86_64__	/* 1078-widen-stack-comes-back-slowly: its top page */
@@ -35,11 +38,13 @@ index 7f3140260..cf2cf511a 100644
 +#endif
  		/*
  		 * This pagein can never fail
+ 		 */
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 8dcce534e..78e51837b 100644
+index c97020b62..6427d3e66 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -1085,4 +1085,29 @@ census_release_asked(void)
+@@ -1216,6 +1216,38 @@ census_release_asked(void)
+ }
  #endif	/* !UROS_DEVELOPMENT */
  
 +/*
@@ -49,6 +54,12 @@ index 8dcce534e..78e51837b 100644
 +extern volatile int	widen_1078_out;
 +extern thread_t		widen_1078_thread;
 +
++static int
++widen_1078_never(void)
++{
++	return 0;
++}
++
 +static void
 +widen_1078_read(void)
 +{
@@ -57,7 +68,8 @@ index 8dcce534e..78e51837b 100644
 +
 +	if (!widen_1078_out || !pset_lock_try(&default_pset))
 +		return;
-+	(void) stack_deepest(&default_pset, &user, &stacks, &unread);
++	(void) stack_deepest(&default_pset, &user, &stacks, &unread,
++			     widen_1078_never);
 +	census_stack(widen_1078_thread);
 +	pset_unlock(&default_pset);
 +	printf("quiet_census: [widen] a page of the stack of th=%p, %s, was not "
@@ -67,19 +79,23 @@ index 8dcce534e..78e51837b 100644
 +	__atomic_store_n(&widen_1078_out, 0, __ATOMIC_SEQ_CST);
 +}
 +
- void
- quiet_census_pass(int mycpu)
-@@ -1094,4 +1119,5 @@ quiet_census_pass(int mycpu)
- 		return;
+ /*
+  * #849: how a processor's idle loop looked for a thread to run while it printed
+  * and painted: the longest that one handed to it waited, whatever for -- the
+@@ -1544,6 +1576,7 @@ quiet_census_pass(int mycpu)
+ 	if (!census_release_asked())
+ 		return 0;
  #endif
 +	widen_1078_read();
  	if (quiet_said)
- 		return;
+ 		return quiet_census_piece();
+ 
 diff --git a/uros/src/mach_kernel/x86_64/pmap/pmap.c b/uros/src/mach_kernel/x86_64/pmap/pmap.c
 index dac53e38c..986bd0c8c 100644
 --- a/uros/src/mach_kernel/x86_64/pmap/pmap.c
 +++ b/uros/src/mach_kernel/x86_64/pmap/pmap.c
-@@ -1015,4 +1015,26 @@ static uint64_t pmap_leaf_size(pmap_t pmap, uint64_t va)
+@@ -1014,6 +1014,28 @@ static uint64_t pmap_leaf_size(pmap_t pmap, uint64_t va)
+ 	return entry != PT_ENTRY_NULL ? size : 0;
  }
  
 +/*
@@ -106,10 +122,13 @@ index dac53e38c..986bd0c8c 100644
 +
  int pmap_enter(pmap_t pmap, uint64_t va, uint64_t pa, vm_prot_t prot,
  	       int wired)
-@@ -1050,4 +1072,6 @@ int pmap_enter(pmap_t pmap, uint64_t va, uint64_t pa, vm_prot_t prot,
+ {
+@@ -1049,6 +1071,8 @@ int pmap_enter(pmap_t pmap, uint64_t va, uint64_t pa, vm_prot_t prot,
+ 	 * longer names it.
  	 */
  	pmap_forget(pmap, va);
 +	if (widen_1078_page != 0 && va == widen_1078_page)
 +		widen_1078_hold();	/* 1078-widen-stack-comes-back-slowly */
  
  	flags = pmap_flags_for_prot(prot);
+ 	if (wired)
