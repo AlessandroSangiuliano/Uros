@@ -804,6 +804,24 @@ ds_ext2_write(
 	return KERN_SUCCESS;
 }
 
+/*
+ * #965: what the disk has answered for is on the disk, and not in a cache of its own that
+ * a loss of power empties: the last step of a sync, and of an unmount.  Nobody asked for
+ * it, and a sync answered 0 for what was nowhere yet.
+ */
+static kern_return_t
+disk_keeps_it(struct mount_context *mnt)
+{
+	kern_return_t	kr = mnt->dev.blk != NULL ? blk_flush(mnt->dev.blk)
+						  : KERN_SUCCESS;
+
+	if (kr != KERN_SUCCESS)
+		printf("ext2: '%s': its disk did not write out its own cache "
+		       "(kr=%d): what was synced may not outlive a loss of power\n",
+		       mnt->service_name, (int)kr);
+	return kr;
+}
+
 kern_return_t
 ds_ext2_sync(
 	mach_port_t	fs_port_arg)
@@ -870,7 +888,7 @@ ds_ext2_sync(
 		}
 	}
 
-	return KERN_SUCCESS;
+	return disk_keeps_it(mnt);
 }
 
 kern_return_t
@@ -1445,7 +1463,10 @@ vfs_unmount(mach_port_t fs_port)
 
 	(void) ds_ext2_sync(fs_port);
 
+	/* On the disk only after all it speaks for, which the sync flushed. */
 	rc = ext2fs_mark_clean_dev(&mnt->dev);
+	if (rc == 0)
+		rc = disk_keeps_it(mnt);
 	printf("ext2: unmount — '%s' %s\n", mnt->service_name,
 	       (rc == 0) ? "marked clean" : "mark-clean FAILED");
 	return KERN_SUCCESS;
