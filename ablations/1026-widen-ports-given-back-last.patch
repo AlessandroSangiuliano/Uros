@@ -1,0 +1,76 @@
+Kind: widen
+Issue: #1026
+Holds open: the grace period of ports that act_test [43]'s round gave back, as the round ends -- 128 more are taken and given back then, one after the other, which is over long before their grace period is, however long the round itself takes on the machine it runs on.  The arm begins once the zone has moved by 40 at the most for 3 s, as over 1025-widen-a43-burst: the ports that pthread_test's sweep gives back in the first round hide those (#1145), and did, by 392, in a boot under TCG
+Run: --entry 14 600 -smp 4
+Premise: act_test: \[43\] widen: the others' ports were still
+Premise: act_test: \[43\] [0-9]+ receive\(s\) .* moved ipc ports by -?[0-9]+, [0-9]+ ms after a first look that read [0-9]+
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index a491a3c25..331e60fee 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -10582,6 +10582,14 @@ a43_round(mach_port_t host, const char *zone, int what, int *grew)
+ 	 * one boot of three of entry 80 on OMEGA.  One that is lost stays gone
+ 	 * however long.
+ 	 */
++	/* 1026-widen-ports-given-back-last: as many again, at once */
++	for (i = 0; what != 1 && i < A43_ROUNDS; i++) {
++		mach_port_t	last = arm_own_port(43);
++
++		if (last == MACH_PORT_NULL)
++			return 0;
++		(void) mach_port_destroy(mach_task_self(), last);
++	}
+ 	if (!a43_zone(host, zone, &after))
+ 		return 0;
+ 	a43_first = after - before;
+@@ -10654,6 +10662,41 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
+ 	return 0;
+ }
+ 
++/* 1026-widen-ports-given-back-last: until the zone has moved by W43_NOISE at
++ * the most for W43_STILL_MS. */
++#define	W43_NOISE	40
++#define	W43_STILL_MS	3000
++#define	W43_PATIENCE_MS	60000
++
++static void
++w43_wait_for_the_others(mach_port_t host)
++{
++	struct act_window	all, still;
++	int			now = 0, low, high;
++
++	(void) a43_zone(host, "ipc ports", &now);
++	low = high = now;
++	act_window_start(&all, 100);
++	act_window_start(&still, 100);
++	while (!act_window_over(&still, W43_STILL_MS) &&
++	       !act_window_over(&all, W43_PATIENCE_MS) &&
++	       a43_zone(host, "ipc ports", &now)) {
++		low = now < low ? now : low;
++		high = now > high ? now : high;
++		if (high - low > W43_NOISE) {
++			low = high = now;
++			act_window_start(&still, 100);
++		}
++		all.waits++;
++		act_window_wait(&still);
++	}
++	printf("act_test: [43] widen: the others' ports %s: the zone moved by "
++	       "%d in the last %ld ms, %ld ms on\n",
++	       act_window_over(&still, W43_STILL_MS) ? "were still" :
++	       "were NOT still", high - low, act_window_ms(&still),
++	       act_window_ms(&all));
++}
++
+ static int
+ arm_forty_three_receive_gives_back(void)
+ {
+@@ -10675,6 +10718,7 @@ arm_forty_three_receive_gives_back(void)
+ 		(void) mach_port_deallocate(mach_task_self(), host);
+ 		return 0;
+ 	}
++	w43_wait_for_the_others(host);
+ 	if (!a43_asked(host, "ipc ports", 0, "timed out"))
+ 		ok = 0;
+ 	if (!a43_asked(host, "kalloc.4096", 1, "timed out with a scatter list"))
