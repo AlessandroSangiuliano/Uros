@@ -2272,6 +2272,8 @@ task_get_assignment(
 	task_t		task,
 	processor_set_t	*pset)
 {
+	if (task == TASK_NULL)				/* #1211 */
+		return(KERN_INVALID_ARGUMENT);
 	if (!task->active)
 		return(KERN_FAILURE);
 
@@ -2783,8 +2785,15 @@ task_set_port_space(
  	int		table_entries)
 {
 	kern_return_t kr;
-	
+
+	/* #1211: no task, or one whose space its end has destroyed. */
+	if (task == TASK_NULL)
+		return KERN_INVALID_ARGUMENT;
 	is_write_lock(task->itk_space);
+	if (!task->itk_space->is_active) {
+		is_write_unlock(task->itk_space);
+		return KERN_INVALID_TASK;
+	}
 	kr = ipc_entry_grow_table(task->itk_space, table_entries);
 	if (kr == KERN_SUCCESS)
 		is_write_unlock(task->itk_space);

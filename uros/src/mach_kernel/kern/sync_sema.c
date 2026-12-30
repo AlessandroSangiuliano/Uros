@@ -497,6 +497,10 @@ semaphore_dereference(semaphore_t semaphore)
 	spl_t	spl_level;
 	int	ref_count;
 
+	/* #1211: what MIG's stubs let go of, found or not. */
+	if (semaphore == SEMAPHORE_NULL)
+		return;
+
 	spl_level = splsched();
 	semaphore_lock(semaphore);
 	ref_count = --(semaphore->ref_count);

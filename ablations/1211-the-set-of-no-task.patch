@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1211
+Takes out: task_get_assignment() seeing that it was given none -- it reads through it, as it did, where act_test [73] names a port of another kind
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -2265,8 +2265,6 @@ task_get_assignment(
+ 	task_t		task,
+ 	processor_set_t	*pset)
+ {
+-	if (task == TASK_NULL)				/* #1211 */
+-		return(KERN_INVALID_ARGUMENT);
+ 	if (!task->active)
+ 		return(KERN_FAILURE);
+ 

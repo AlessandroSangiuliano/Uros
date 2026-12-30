@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1211
+Takes out: task_set_port_space() seeing that it was given none -- it reads through it, as it did, where act_test [73] names a port of another kind
+Run: --entry 14 600 -smp 4
+Expect: faulting address 0x0000000000000[0-9a-f]{3}
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -2780,8 +2780,6 @@ task_set_port_space(
+ 	kern_return_t kr;
+ 
+ 	/* #1211: no task, or one whose space its end has destroyed. */
+-	if (task == TASK_NULL)
+-		return KERN_INVALID_ARGUMENT;
+ 	is_write_lock(task->itk_space);
+ 	if (!task->itk_space->is_active) {
+ 		is_write_unlock(task->itk_space);

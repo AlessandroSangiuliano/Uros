@@ -34,10 +34,15 @@ set(AT_MIG_GENERATED)
 add_mig_userland(${UROS_UAPI_DIR}/mach/exc.defs ${_AT_OUT} AT_MIG)
 list(REMOVE_ITEM AT_MIG_GENERATED ${_AT_OUT}/exc_user.c)
 
+# And ledger.defs, for the caller's half only: libmach has no stub of it, and
+# arm seventy-three calls it as any program could (#1211).
+add_mig_userland(${UROS_UAPI_DIR}/mach/ledger.defs ${_AT_OUT} AT_LEDGER_MIG)
+list(REMOVE_ITEM AT_LEDGER_MIG_GENERATED ${_AT_OUT}/ledger_server.c)
+
 # preserved.S: arm twenty-six's six registers across a trap, which C cannot
 # hold in place across a call (#771).
 add_executable(act_test_bin
-  act_test.c preserved.S ${AT_MIG_GENERATED})
+  act_test.c preserved.S ${AT_MIG_GENERATED} ${AT_LEDGER_MIG_GENERATED})
 
 # ⚠️ The C-only flags are guarded by language, as fperr_test's are, since
 # preserved.S came: `-include stdint.h' would reach the assembler too, and it

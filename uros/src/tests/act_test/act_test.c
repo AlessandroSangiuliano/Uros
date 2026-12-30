@@ -78,12 +78,15 @@
 #include <mach/memory_object.h>	/* #1199: a pager's attributes */
 #include <mach/mig_errors.h>	/* #1199: MIG_TYPE_ERROR */
 
+#include <mach/sync.h>		/* #1211: arm seventy-three */
 #include <stdio.h>
 #include <pthread.h>
 #include <sys/timers.h>	/* #925: getclock(), the bound of arm 39's joins */
 #include <mach/urmach_futex.h>	/* #925: arm fifty-six's waits */
 
 #include "exc_server.h"
+#include "ledger.h"		/* #1211: arm seventy-three */
+#include <device/device.h>	/* and its I/O completion queue */
 
 /*
  * Where arm one faults.
@@ -14206,6 +14209,146 @@ arm_seventy_two_ends_with_its_maker(void)
 }
 
 /*
+ * ── Arm seventy-three: a call that names a port of another kind is refused
+ *    (#1211) ──
+ *
+ * A call of the kernel's turns each port that it is given into what is behind
+ * it, a task or a semaphore, and there is nothing behind one of another kind,
+ * behind none and behind one whose object is gone.  Eighteen calls did not
+ * see to it.  The thirteen of sync.defs said that their argument was not
+ * valid, and then let go of the nothing that they had been given as of a
+ * semaphore or a lock set, and the other five went on with it: each read or
+ * wrote near address 0, and the machine stopped, for any program that called.
+ * So it did when a ledger without a service was asked for its service, where
+ * the answer is no port; one that has a service answers it.
+ */
+#define	A73_CALLS	18
+#define	A73_LEDGER	16	/* its second ledger is an argument */
+
+static kern_return_t
+a73_call(int n, mach_port_t port, mach_port_t self, mach_port_t ledger,
+	 const char **what)
+{
+	tvalspec_t	soon = { 0, 1000000 };
+	mach_port_t	got;
+
+	switch (n) {
+	case 0:
+		*what = "semaphore_destroy";
+		return semaphore_destroy(mach_task_self(), port);
+	case 1:
+		*what = "lock_set_destroy";
+		return lock_set_destroy(mach_task_self(), port);
+	case 2:
+		*what = "semaphore_signal";
+		return semaphore_signal(port);
+	case 3:
+		*what = "semaphore_signal_all";
+		return semaphore_signal_all(port);
+	case 4:
+		*what = "semaphore_signal_thread";
+		return semaphore_signal_thread(port, self);
+	case 5:
+		*what = "semaphore_wait";
+		return semaphore_wait(port);
+	case 6:
+		*what = "semaphore_timedwait";
+		return semaphore_timedwait(port, soon);
+	case 7:
+		*what = "lock_acquire";
+		return lock_acquire(port, 0);
+	case 8:
+		*what = "lock_release";
+		return lock_release(port, 0);
+	case 9:
+		*what = "lock_try";
+		return lock_try(port, 0);
+	case 10:
+		*what = "lock_make_stable";
+		return lock_make_stable(port, 0);
+	case 11:
+		*what = "lock_handoff";
+		return lock_handoff(port, 0);
+	case 12:
+		*what = "lock_handoff_accept";
+		return lock_handoff_accept(port, 0);
+	case 13:
+		*what = "task_get_assignment";
+		return task_get_assignment(port, &got);
+	case 14:
+		*what = "task_set_port_space";
+		return task_set_port_space(port, 64);
+	case 15:
+		*what = "processor_get_assignment";
+		return processor_get_assignment(port, &got);
+	case A73_LEDGER:
+		*what = "ledger_set_remote";
+		return ledger_set_remote(ledger, port);
+	default:
+		*what = "io_done_queue_terminate";
+		return io_done_queue_terminate(port);
+	}
+}
+
+static int
+arm_seventy_three_names_another_port(void)
+{
+	mach_port_t	ports[2] = { mach_host_self(), MACH_PORT_NULL };
+	mach_port_t	self = mach_thread_self();
+	mach_port_t	wired = MACH_PORT_NULL, paged = MACH_PORT_NULL;
+	mach_port_t	none = MACH_PORT_DEAD, one = MACH_PORT_NULL;
+	const char	*what = "task_get_special_port";
+	kern_return_t	kr, answer = KERN_FAILURE;
+	int		n, p = 0;
+
+	kr = task_get_special_port(mach_task_self(), TASK_WIRED_LEDGER_PORT,
+				   &wired);
+	if (kr == KERN_SUCCESS)
+		kr = task_get_special_port(mach_task_self(),
+					   TASK_PAGED_LEDGER_PORT, &paged);
+	if (kr == KERN_SUCCESS)
+		kr = KERN_INVALID_ARGUMENT;
+	/* Three have it as an argument, which can be no port at all; the
+	 * others are sent to it. */
+	for (n = 0; n < A73_CALLS && kr == KERN_INVALID_ARGUMENT; n++)
+		for (p = 0; p < (n < 2 || n == A73_LEDGER ? 2 : 1); p++) {
+			kr = a73_call(n, ports[p], self, wired, &what);
+			if (kr != KERN_INVALID_ARGUMENT)
+				break;
+		}
+	/* One ledger has no service, and the other gets the first. */
+	if (kr == KERN_INVALID_ARGUMENT)
+		answer = ledger_get_remote(wired, ports[0], &none);
+	if (answer == KERN_SUCCESS)
+		answer = ledger_set_remote(paged, wired);
+	if (answer == KERN_SUCCESS)
+		answer = ledger_get_remote(paged, ports[0], &one);
+	(void) mach_port_deallocate(mach_task_self(), self);
+	(void) mach_port_deallocate(mach_task_self(), ports[0]);
+	if (one != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), one);
+	if (wired != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), wired);
+	if (paged != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), paged);
+	if (kr != KERN_INVALID_ARGUMENT) {
+		printf("act_test: [73] %s() of %s answered 0x%x — WRONG "
+		       "(#1211)\n", what, p == 0 ? "the host's port"
+						 : "no port", kr);
+		return 0;
+	}
+	if (answer != KERN_SUCCESS || none != MACH_PORT_NULL || one != wired) {
+		printf("act_test: [73] a ledger's service answered 0x%x, with "
+		       "port 0x%x for none and 0x%x for 0x%x — WRONG (#1211)"
+		       "\n", answer, none, one, wired);
+		return 0;
+	}
+	printf("act_test: [73] %d calls refused a port of another kind than "
+	       "theirs, and three of them no port (#1211)\n", A73_CALLS);
+	return 1;
+}
+
+/*
  * ── Arm seventy-six: what ends is not asked for the rights that it has given
  *    back (#1217) ──
  *
@@ -14712,6 +14855,8 @@ main(int argc, char **argv)
 	passed += timed(70, arm_seventy_a_pagers_call_fails);
 	arms++;		/* arm seventy-two, #1205 */
 	passed += timed(72, arm_seventy_two_ends_with_its_maker);
+	arms++;		/* arm seventy-three, #1211 */
+	passed += timed(73, arm_seventy_three_names_another_port);
 	arms++;		/* arm seventy-six, #1217 */
 	passed += timed(76, arm_seventy_six_rights_given_back);
 

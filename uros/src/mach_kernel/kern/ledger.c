@@ -256,11 +256,10 @@ kern_return_t ledger_set_remote(
 				ledger_t ledger,
 				ledger_t  service)
 {
-	if (ledger == LEDGER_NULL)
+	/* #1211: and a service that is no ledger. */
+	if (ledger == LEDGER_NULL || service == LEDGER_NULL)
 		return(KERN_INVALID_ARGUMENT);
 
-	/* XXX Check that service port is a port */
-	
 	ledger_lock(ledger);
 	ledger->ledger_service_port = service->ledger_self;
 	ledger_unlock(ledger);
@@ -437,6 +436,9 @@ convert_ledger_to_port(
 {
 	ipc_port_t port;
 
+	/* #1211: ledger_get_remote() of one that has no service. */
+	if (ledger == LEDGER_NULL)
+		return IP_NULL;
 	port = ipc_port_make_send(ledger->ledger_self);
 
 	return port;
