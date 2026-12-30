@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1218
+Takes out: the refusal of the ledgers that task_create() is given: it answers that all is well, as it did, and nobody has the rights that came with them
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[77\] task_create\(\) was given a ledger and answered 0x0 . WRONG
+
+diff --git a/uros/src/mach_kernel/kern/task.c b/uros/src/mach_kernel/kern/task.c
+--- a/uros/src/mach_kernel/kern/task.c
++++ b/uros/src/mach_kernel/kern/task.c
+@@ -673,8 +673,7 @@ task_create(
+ 	 * back with the request.
+ 	 */
+ 	(void) ledger_ports;
+-	if (num_ledger_ports != 0)
+-		return(KERN_NOT_SUPPORTED);
++	(void) num_ledger_ports;
+ 
+ 	sts = task_create_local(parent_task, inherit_memory, FALSE, child_task);
+ 	if (sts == KERN_SUCCESS && !task_made_by(*child_task, current_task())) {

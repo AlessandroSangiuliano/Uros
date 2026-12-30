@@ -630,7 +630,8 @@ thread_info(
  *	Returns:
  *		KERN_SUCCESS		Extracted a send right.
  *		KERN_INVALID_ARGUMENT	The thread is null.
- *		KERN_FAILURE		The thread is dead.
+ *		KERN_FAILURE		The thread is dead, or has given its
+ *					rights back (#1217).
  *		KERN_INVALID_ARGUMENT	Invalid special port.
  */
 
@@ -662,7 +663,7 @@ thread_get_special_port(
 			return KERN_INVALID_ARGUMENT;
 	}
 
-	if (!thread->active) {
+	if (!thread_has_its_rights(thread)) {
 		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}
@@ -679,13 +680,21 @@ thread_get_special_port(
  *	Purpose:
  *		Changes one of the thread's special ports,
  *		setting it to the supplied send right.
+ *
+ *		THREAD_KERNEL_PORT is the port that the thread is told is its
+ *		own, ith_sself, as itk_sself is a task's (#1218).  This wrote
+ *		ith_self, the kernel's pointer to the port that stands for the
+ *		thread, and no right: a port of the caller's choosing was taken
+ *		for that one, and disabled and destroyed at the thread's end,
+ *		whoever received from it.
  *	Conditions:
  *		Nothing locked.  If successful, consumes
  *		the supplied send right.
  *	Returns:
  *		KERN_SUCCESS		Changed the special port.
  *		KERN_INVALID_ARGUMENT	The thread is null.
- *		KERN_FAILURE		The thread is dead.
+ *		KERN_FAILURE		The thread is dead, or has given its
+ *					rights back (#1217).
  *		KERN_INVALID_ARGUMENT	Invalid special port.
  */
 
@@ -710,7 +719,7 @@ thread_set_special_port(
 	thread_mutex_lock(thread);
 	switch (which) {
 		case THREAD_KERNEL_PORT:
-			whichp = &thread->ith_self;
+			whichp = &thread->ith_sself;
 			break;
 
 		default:
@@ -718,7 +727,7 @@ thread_set_special_port(
 			return KERN_INVALID_ARGUMENT;
 	}
 
-	if (!thread->active) {
+	if (!thread_has_its_rights(thread)) {
 		thread_mutex_unlock(thread);
 		return KERN_FAILURE;
 	}

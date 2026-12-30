@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1218
+Over: 1217-widen-thread-gone.patch
+Takes out: half of what thread_set_special_port() asks: whether the thread is active is all, as it was, so that a call on one that is ending its task gives that right back a second time, and leaves the thread a new one that nobody gives back
+Run: --entry 14 600 -smp 4
+Expect: Assertion failed: file "src/mach_kernel/ipc/ipc_port\.c", line [0-9]+: port->ip_srights > 0
+
+diff --git a/uros/src/mach_kernel/kern/thread_act.c b/uros/src/mach_kernel/kern/thread_act.c
+--- a/uros/src/mach_kernel/kern/thread_act.c
++++ b/uros/src/mach_kernel/kern/thread_act.c
+@@ -727,7 +727,8 @@ thread_set_special_port(
+ 			return KERN_INVALID_ARGUMENT;
+ 	}
+ 
+-	if (!thread_has_its_rights(thread)) {
++	(void) thread_has_its_rights(thread);
++	if (!thread->active) {
+ 		thread_mutex_unlock(thread);
+ 		return KERN_FAILURE;
+ 	}
