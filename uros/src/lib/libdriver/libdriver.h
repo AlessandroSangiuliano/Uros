@@ -298,6 +298,15 @@ struct driver_dma {
 kern_return_t	driver_dma_reach(struct driver *d, uint64_t reach);
 
 /*
+ * The device takes physical addresses and no others (#978): a virtio one does that
+ * does not offer to go by the platform's.  Said before its first buffer, every time
+ * that it is opened.  Such a device may go round the IOMMU, so KERN_NO_ACCESS for a
+ * driver that the policy does not trust with what nothing confines
+ * (device_dma_identity in device_master.defs, #1216).
+ */
+kern_return_t	driver_dma_physical(struct driver *d);
+
+/*
  * A buffer of `size' bytes for the device, zeroed, within its reach.  One the
  * kernel placed beyond the reach declared is given back and refused, said:
  * that is the kernel's promise broken, and a device would cut the address.

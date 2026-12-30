@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #978
+Takes out: the interrupt that each queue of a virtio device is given -- its vector is left as the reset left it, NO_VECTOR, and nothing says that a chain is over (§4.1.5.3.1)
+Run: --probe-net --entry 85 200 -smp 4
+Expect: virtio_net_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- nobody answered, asked who has 10\.0\.2\.2 \(0x0\): 00:00:00:00:00:00,
+Note: what is sent goes all the same, and is found over when its time is up: "its interrupt never came".
+
+diff --git a/uros/src/servers/chora/virtio/virtio_pci.c b/uros/src/servers/chora/virtio/virtio_pci.c
+index ebf89078d..534427971 100644
+--- a/uros/src/servers/chora/virtio/virtio_pci.c
++++ b/uros/src/servers/chora/virtio/virtio_pci.c
+@@ -407,13 +407,6 @@ virtio_queue_start(struct virtio_pci *v, struct virtio_queue *q,
+ 	c->queue_device[1] = (uint32_t)(used >> 32);
+ 	/* Its interrupt is entry 0, the one that libdriver took; "the driver MUST
+ 	 * verify success by reading the Vector field" (§4.1.5.1.2.2). */
+-	if (v->d->irq_message) {
+-		c->queue_msix_vector = 0;
+-		if (c->queue_msix_vector != 0) {
+-			driver_log(v->d, "queue %u was refused an interrupt", index);
+-			return 0;
+-		}
+-	}
+ 	c->queue_enable = 1;		/* after all of the others (§4.1.4.3.2) */
+ 	if (c->queue_size != size || c->queue_enable != 1) {
+ 		driver_log(v->d, "queue %u was given %u entries and enabled, and "

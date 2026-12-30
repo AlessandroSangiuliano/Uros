@@ -18,6 +18,7 @@
 #ifndef _DISK_PROBE_H_
 #define _DISK_PROBE_H_
 
+#include "gives_back.h"
 #include "libdriver.h"
 
 #define PROBE_FAST_SERIAL	"UROS-PROBE-FAST"
@@ -44,24 +45,6 @@ struct probed_disk {
 	/* What it said of the last command that it did not carry out. */
 	void			(*said)(void *disk, char *to, size_t len);
 };
-
-/* What opens a driver's controller and what closes it. */
-struct probed_opening {
-	struct driver		*d;
-	void			*what;
-	int			(*open)(void *what);	/* -1: refused */
-	void			(*close)(void *what);
-};
-
-/*
- * Every way out of open() that a refusal makes, taken: with the first thing that
- * it asks libdriver for refused, then the second, until it opens whole, and
- * closed.  Nothing that it had may be kept.  Closed as this begins and ends.
- */
-int	probe_gives_back(const struct probed_opening *o);
-
-/* How many things the module has of libdriver's at this moment. */
-unsigned int	probe_holds(const struct driver *d);
 
 /* Eight threads write and read back, as many commands at a time as it holds. */
 int	probe_many(const struct probed_disk *k);

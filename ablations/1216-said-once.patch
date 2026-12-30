@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1216
+Takes out: that a device may be said again to take physical addresses, its domain being one of those already -- a driver that starts its device over in the same claim is refused, and has no device
+Run: --probe-net --iommu intel --entry 85 200 -smp 4
+Expect: virtio_net_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- the controller opened [0-9]+ times, 
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+index cbf32b2b5..78406b0ed 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
+@@ -5551,7 +5551,7 @@ static int domain_identity_locked(uint16_t bdf)
+ 	 */
+ 	s = domain_slot(bdf);
+ 	if (s != 0)
+-		return s->identity;
++		return 0;
+ 
+ 	return domain_open(bdf, 1) != 0;
+ }

@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1941,6 +1941,7 @@ HPET_ARGS=""
 EDU_ARGS=""
 EDU_PAIR=""
 TESTDEV_ARGS=""
+PROBE_NET_ARGS=""
 SWITCH_ARGS=""
 BRIDGE_ARGS=""
 NIC_ARGS=""
@@ -2017,10 +2018,25 @@ while :; do
 		# (entry 84).  They write on them, and know them by their
 		# serial numbers; the second of each carries out a command a
 		# second, as a disk that takes its time.  The virtio ones have
-		# the modern interface alone, go by the IOMMU where there is one,
-		# and the slow one has no indirect descriptors, so that a request
-		# is chained both ways.
+		# the modern interface alone.  The fast one goes by the IOMMU
+		# where there is one, and the slow one round it, by physical
+		# addresses (#978); and that has no indirect descriptors, so
+		# that a request is chained both ways.
 		PROBE_DISKS=1
+		shift ;;
+	--probe-net)
+		# #978: two virtio network cards, for chora's virtio_net_probe
+		# (entry 85), which knows them by these addresses.  Each is on a
+		# user network of its own, where QEMU answers ARP for 10.0.2.2.
+		# The first has the legacy interface too and goes round the IOMMU,
+		# by physical addresses; the second has the modern one alone and
+		# goes by it.  A -netdev takes the board's own card away, and -nic
+		# user asks for it again: other tests are about that one.
+		PROBE_NET_ARGS="-nic user
+	-netdev user,id=probenet1
+	-device virtio-net-pci,netdev=probenet1,mac=52:54:00:55:4e:01,romfile=
+	-netdev user,id=probenet2
+	-device virtio-net-pci,netdev=probenet2,mac=52:54:00:55:4e:02,romfile=,disable-legacy=on,iommu_platform=on"
 		shift ;;
 	--testdev)
 		# #964: QEMU's pci-testdev, vendor 1b36h and device 0005h, which
@@ -2725,7 +2741,7 @@ if [ -n "${PROBE_DISKS:-}" ]; then
 	-drive file=$DISKDIR/probe-vfast.img,if=none,id=probevfast,format=raw
 	-device virtio-blk-pci,drive=probevfast,disable-legacy=on,iommu_platform=on,serial=UROS-PROBE-FAST
 	-drive file=$DISKDIR/probe-vslow.img,if=none,id=probevslow,format=raw,throttling.iops-total=1
-	-device virtio-blk-pci,drive=probevslow,disable-legacy=on,iommu_platform=on,indirect_desc=off,serial=UROS-PROBE-SLOW"
+	-device virtio-blk-pci,drive=probevslow,disable-legacy=on,indirect_desc=off,serial=UROS-PROBE-SLOW"
 fi
 
 # 🔴 AND EACH OF THEM MUST ATTACH, which nothing asked (#591): eight boots that
@@ -2819,7 +2835,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $PROBE_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $PROBE_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $PROBE_NET_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!

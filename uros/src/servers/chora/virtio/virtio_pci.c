@@ -242,6 +242,11 @@ bring_up(struct virtio_pci *v, uint64_t wanted)
 	/* Reset, so that it has nobody's addresses any more. */
 	if (driver_bus_master(d, 1) != KERN_SUCCESS)
 		return 0;
+	/* "If VIRTIO_F_ACCESS_PLATFORM is not offered, then a driver MUST pass only
+	 * physical addresses to the device" (§6.1). */
+	if (!(v->features & VIRTIO_F_ACCESS_PLATFORM) &&
+	    driver_dma_physical(d) != KERN_SUCCESS)
+		return 0;
 	kr = driver_interrupt(d, virtio_rang, v);
 	if (kr != KERN_SUCCESS) {
 		driver_log(d, "no interrupt to take, and no queue is polled: 0x%x",
@@ -294,6 +299,14 @@ virtio_close(struct virtio_pci *v)
 	v->common = v->notify = v->isr = v->config = NULL;
 }
 
+uint16_t
+virtio_config16(const struct virtio_pci *v, unsigned int at)
+{
+	if (v->config == NULL || at + 2 > v->config_bytes)
+		return 0;
+	return *(volatile uint16_t *)(v->config + at);
+}
+
 uint32_t
 virtio_config32(const struct virtio_pci *v, unsigned int at)
 {
@@ -315,6 +328,21 @@ virtio_config64(const struct virtio_pci *v, unsigned int at)
 			| (uint64_t)virtio_config32(v, at + 4) << 32;
 	} while (common(v)->config_generation != before);
 	return value;
+}
+
+void
+virtio_config_read(const struct virtio_pci *v, unsigned int at, uint8_t *to,
+		   unsigned int bytes)
+{
+	uint8_t		before;
+	unsigned int	i;
+
+	do {
+		before = common(v)->config_generation;
+		for (i = 0; i < bytes; i++)
+			to[i] = v->config != NULL && at + i < v->config_bytes
+				? v->config[at + i] : 0;
+	} while (common(v)->config_generation != before);
 }
 
 /* ---- queues ---- */
@@ -386,29 +414,50 @@ virtio_queue_start(struct virtio_pci *v, struct virtio_queue *q,
 		}
 	}
 	c->queue_enable = 1;		/* after all of the others (§4.1.4.3.2) */
+	if (c->queue_size != size || c->queue_enable != 1) {
+		driver_log(v->d, "queue %u was given %u entries and enabled, and "
+			   "says %u and %u", index, size, (unsigned)c->queue_size,
+			   (unsigned)c->queue_enable);
+		return 0;
+	}
 	return 1;
 }
 
 void
-virtio_queue_give(struct virtio_queue *q, uint16_t head)
+virtio_queue_put(struct virtio_queue *q, uint16_t head)
 {
 	q->avail->ring[q->given & (q->size - 1)] = head;
-	/* The chain and its place before the index, and the index before what says
-	 * whether the device wants to be told (§2.7.13). */
+	/* The chain and its place before the index (§2.7.13). */
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	q->avail->idx = ++q->given;
+}
+
+/* The index before what says whether the device wants to be told. */
+void
+virtio_queue_tell(struct virtio_queue *q)
+{
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	if (!(q->used->flags & VIRTQ_USED_F_NO_NOTIFY))
 		*q->bell = (uint16_t)q->index;
 }
 
-int
-virtio_queue_done(struct virtio_queue *q, uint32_t *head)
+void
+virtio_queue_give(struct virtio_queue *q, uint16_t head)
 {
-	if (q->seen == q->used->idx)
+	virtio_queue_put(q, head);
+	virtio_queue_tell(q);
+}
+
+int
+virtio_queue_done(struct virtio_queue *q, uint32_t *head, uint32_t *bytes)
+{
+	unsigned int	at = q->seen & (q->size - 1);
+
+	if (q->used == NULL || q->seen == q->used->idx)
 		return 0;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	*head = q->used->ring[q->seen & (q->size - 1)].id;
+	*head = q->used->ring[at].id;
+	*bytes = q->used->ring[at].len;
 	q->seen++;
 	return 1;
 }
