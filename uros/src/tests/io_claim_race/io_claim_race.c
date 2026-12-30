@@ -73,7 +73,8 @@
  * is given back (#538), and whoever finds a table with no other waits for it:
  * nobody is refused for want of a slot that nobody has.  The rounds of [1] go
  * by without a pause, and there are three slots for them where uart.so has one,
- * so most of them find the table at rest.
+ * so most of them find the table at rest.  Arm [9], `a' alone, asks the table
+ * of DMA buffers.  See ask_at_rest().
  *
  * ── And a third role, `console' (#1213) ──
  *
@@ -727,9 +728,11 @@ after_child(int kind)
 	}
 }
 
-/* A child of this program, whose one thread begins at from(arg). */
+/* A child of this program, whose one thread begins at from(arg).  Its name is
+ * what a widen of the kernel knows it by. */
 static kern_return_t
-child_start(void (*from)(int), int arg, mach_port_t *childp, mach_port_t *thp)
+child_start(const char *name, void (*from)(int), int arg, mach_port_t *childp,
+	    mach_port_t *thp)
 {
 	struct x86_64_thread_state	state;
 	mach_msg_type_number_t		count = x86_64_THREAD_STATE_COUNT;
@@ -741,8 +744,8 @@ child_start(void (*from)(int), int arg, mach_port_t *childp, mach_port_t *thp)
 	kr = task_create(mach_task_self(), (ledger_port_array_t)0, 0, TRUE,
 			 childp);
 	if (kr == KERN_SUCCESS)
-		kr = urmach_task_set_name(*childp, (char *)AFTER_NAME,
-					  sizeof(AFTER_NAME));
+		kr = urmach_task_set_name(*childp, (char *)name,
+					  strlen(name) + 1);
 	if (kr == KERN_SUCCESS)
 		kr = mach_port_insert_right(*childp, after_device, after_device,
 					    MACH_MSG_TYPE_COPY_SEND);
@@ -826,7 +829,7 @@ after_one(enum after_kind kind, unsigned round, unsigned *in)
 	kern_return_t	kr;
 
 	after->given = 0;
-	kr = child_start(after_child, (int)kind, &child, &th);
+	kr = child_start(AFTER_NAME, after_child, (int)kind, &child, &th);
 	if (kr == KERN_SUCCESS) {
 		*in += goes_in(th, &after->given);
 		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
@@ -905,6 +908,144 @@ ask_after_the_end(mach_port_t device, int *passed, int *arms)
 	       "line were there after each (#1210)\n",
 	       AFTER_KINDS * AFTER_ROUNDS, in);
 	(*passed)++;
+}
+
+/*
+ * ── [9] Nobody is refused a buffer for what others gave back (#1105) ──
+ *
+ * A task waits for the slots that it gave back itself, once they and what it
+ * holds are its whole share (#610).  For those of others nobody waited: with
+ * the table full of them, whoever asked was told that there was no room, and
+ * held nothing -- cap_test, in two boots of a merge test, behind the children
+ * of [6].
+ *
+ * So REST_CHILDREN children take their whole share and give it back, one after
+ * another and all of them alive, and then this program asks for one buffer.
+ * That is more than the table has slots, so that where it is done in less than
+ * a grace period the table is all at rest before the end.  Each has to be
+ * given what it asks for.
+ *
+ * ⚠️ On a slow machine the first slots are back by the time that the last is
+ * wanted, and the arm passes whichever way the kernel does it.  And at one
+ * processor no slot rests.  610-widen-slots-rest-longer keeps them at rest.
+ */
+#define	REST_NAME	"gives its share back"
+#define	REST_CHILDREN	5
+#define	REST_SHARE	16		/* DEVICE_MAX_REGIONS_PER_TASK */
+
+/* The page that a child shares with this program. */
+struct rest_page {
+	volatile unsigned	given;		/* buffers, before a refusal */
+	volatile kern_return_t	kr;		/* the last answer */
+	volatile unsigned	done;		/* and all given back */
+};
+
+static struct rest_page	*rest;
+
+/* One buffer asked for, at *kva. */
+static kern_return_t
+rest_ask(vm_address_t *kva)
+{
+	vm_address_t	dma = 0;
+	uint64_t	id = 0;
+
+	*kva = 0;
+	return device_dma_alloc(after_device, DEVICE_DMA_NO_BDF, AFTER_BYTES,
+				kva, &dma, &id);
+}
+
+/* A child's thread: see above. */
+static void
+rest_child(int unused)
+{
+	vm_address_t	kva[REST_SHARE];
+	unsigned	n = 0;
+	kern_return_t	kr = KERN_SUCCESS;
+
+	(void) unused;
+	mach_task_self_init();
+	while (n < REST_SHARE && (kr = rest_ask(&kva[n])) == KERN_SUCCESS)
+		n++;
+	rest->given = n;
+	rest->kr = kr;
+	while (n-- != 0)
+		(void) device_dma_free(after_device, DEVICE_DMA_NO_BDF, kva[n],
+				       AFTER_BYTES);
+	rest->done = 1;
+	for (;;)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1000);
+}
+
+/* What the table holds, for a line that says who was refused. */
+static void
+rest_refused(const char *who, unsigned given, kern_return_t kr)
+{
+	natural_t	total = 0, in_use = 0, ignore = 0;
+
+	(void) device_dma_table(after_device, &total, &in_use, &ignore,
+				&ignore);
+	printf("io_claim_race: [9] WRONG — %s had %u buffers and was refused "
+	       "the next (kr=%d), after others gave all of theirs back: %u of "
+	       "the table's %u slots are held (#1105)\n", who, given, (int)kr,
+	       (unsigned)in_use, (unsigned)total);
+}
+
+static void
+ask_at_rest(mach_port_t device, int *passed, int *arms)
+{
+	mach_port_t		child[REST_CHILDREN], th[REST_CHILDREN];
+	struct race_window	rw;
+	vm_address_t		kva = 0;
+	kern_return_t		kr = KERN_SUCCESS;
+	unsigned		n, looks;
+	int			good = 1;
+
+	(*arms)++;
+
+	after_device = device;
+	rest = shared_page();
+	if (rest == 0) {
+		printf("io_claim_race: [9] WRONG — no page to share with a "
+		       "child (#1105)\n");
+		return;
+	}
+
+	race_window_start(&rw, AFTER_LOOK_MS);
+	for (n = 0; good && n < REST_CHILDREN; n++) {
+		rest->done = 0;
+		kr = child_start(REST_NAME, rest_child, 0, &child[n], &th[n]);
+		for (looks = 0; kr == KERN_SUCCESS && !rest->done
+				&& looks < AFTER_LOOKS; looks++)
+			(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+					     AFTER_LOOK_MS);
+		good = kr == KERN_SUCCESS && rest->done
+		       && rest->kr == KERN_SUCCESS;
+		if (kr != KERN_SUCCESS || !rest->done)
+			printf("io_claim_race: [9] WRONG — child %u of %u %s "
+			       "(kr=%d) (#1105)\n", n + 1, REST_CHILDREN,
+			       kr != KERN_SUCCESS ? "could not be started"
+			       : "never gave its buffers back", (int)kr);
+		else if (!good)
+			rest_refused("a child", rest->given, rest->kr);
+	}
+	if (good) {
+		kr = rest_ask(&kva);
+		good = kr == KERN_SUCCESS;
+		if (good)
+			(void) device_dma_free(device, DEVICE_DMA_NO_BDF, kva,
+					       AFTER_BYTES);
+		else
+			rest_refused("this program", 0, kr);
+	}
+	if (good) {
+		printf("io_claim_race: [9] %u tasks were given %u buffers each "
+		       "and gave them back, one after another, and this one "
+		       "was given one after them, in %u ms (#1105)\n",
+		       REST_CHILDREN, REST_SHARE, race_window_ms(&rw));
+		(*passed)++;
+	}
+	while (n-- != 0)
+		child_end(child[n], th[n]);
 }
 
 /*
@@ -1054,7 +1195,7 @@ ask_console_claimed(int *passed, int *arms)
 
 	(*arms)++;
 	memset(cons, 0, sizeof (*cons));
-	if (child_start(cons_giver, 0, &child, &th) != KERN_SUCCESS)
+	if (child_start(AFTER_NAME, cons_giver, 0, &child, &th) != KERN_SUCCESS)
 		ok = 0;
 	for (round = 1; ok && !taken && round <= CONS_ROUNDS; round++) {
 		cons->asked = 2 * round - 1;
@@ -1102,7 +1243,8 @@ ask_console_ended(int *passed, int *arms)
 	(*arms)++;
 	for (round = 1; ok && !silent && round <= CONS_ROUNDS; round++) {
 		memset(cons, 0, sizeof (*cons));
-		ok = child_start(cons_taker, 0, &child, &th) == KERN_SUCCESS;
+		ok = child_start(AFTER_NAME, cons_taker, 0, &child, &th)
+		     == KERN_SUCCESS;
 		if (ok)
 			in += goes_in(th, &cons->done);
 		child_end(child, th);
@@ -1218,7 +1360,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — no name server port, "
 			       "so the two halves cannot find each other\n");
-			printf("io_claim_race: 0 of 6 arms passed -- WRONG\n");
+			printf("io_claim_race: 0 of 7 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -1234,7 +1376,7 @@ main(int argc, char **argv)
 		if (judge) {
 			printf("io_claim_race: WRONG — could not register "
 			       "\"%s\"\n", judge ? NAME_A : NAME_B);
-			printf("io_claim_race: 0 of 6 arms passed -- WRONG\n");
+			printf("io_claim_race: 0 of 7 arms passed -- WRONG\n");
 		}
 		return 1;
 	}
@@ -1245,11 +1387,12 @@ main(int argc, char **argv)
 			printf("io_claim_race: [1] NOT ASKED — the other half "
 			       "never registered, so the question was never "
 			       "put (#563)\n");
-			/* [4], [5] and [6] need no other half, so they are
-			 * still asked. */
+			/* [4], [5], [6] and [9] need no other half, so they
+			 * are still asked. */
 			ask_bar_overlap(device, &passed, &arms);
 			ask_kernel_rulers(device, &passed, &arms);
 			ask_after_the_end(device, &passed, &arms);
+			ask_at_rest(device, &passed, &arms);
 			printf("io_claim_race: %d of %d arms passed%s\n",
 			       passed, arms, passed == arms ? "" : " -- WRONG");
 			return (passed == arms) ? 0 : 1;
@@ -1457,6 +1600,7 @@ main(int argc, char **argv)
 	ask_bar_overlap(device, &passed, &arms);
 	ask_kernel_rulers(device, &passed, &arms);
 	ask_after_the_end(device, &passed, &arms);
+	ask_at_rest(device, &passed, &arms);
 
 	printf("io_claim_race: %d of %d arms passed%s\n", passed, arms,
 	       passed == arms ? "" : " -- WRONG");
