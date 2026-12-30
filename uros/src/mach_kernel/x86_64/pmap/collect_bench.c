@@ -73,6 +73,12 @@
  * thousand pairs -- far more than enough for the frame count to catch a lost
  * table, which it counts exactly rather than as a rate -- and brings the run
  * back inside a sensible watchdog.
+ *
+ * 🔴 AND NO FEWER THAN THE COLLECTOR NEEDS (#1122).  Four hundred pairs came to
+ * be over within the tick that the collector sleeps between two passes: it had
+ * made one, as the workers began, and had taken nothing.  In fifty boots of
+ * fifty the arm said that the two had never raced.  So this many at the least,
+ * and then as many as it takes until bench_collected.
  */
 #define BENCH_ITERATIONS	400
 
@@ -109,6 +115,8 @@ static pmap_t		bench_pmap;
  * there is nothing to lose.
  */
 static volatile int	bench_done[NCPUS];
+/* The collector has made its passes, and the workers may end (#1122). */
+static volatile int	bench_collected;
 static volatile int	bench_start;
 static unsigned		bench_frames_at_start;
 
@@ -328,7 +336,7 @@ static void bench_worker(void)
 	(void) pmap_enter(bench_pmap, bench_witness_va(me), pa, VM_PROT_READ,
 			  FALSE);
 
-	for (i = 0; i < BENCH_ITERATIONS; i++) {
+	for (i = 0; i < BENCH_ITERATIONS || !bench_collected; i++) {
 		uint64_t va = bench_va(me, i);
 
 		bench_iter[me] = i;
@@ -1206,11 +1214,14 @@ pmap_collect_bench(void)
 		want++;
 	}
 
-	printf("pmap_bench: %d workers, %d iterations each, one leaf table "
-	       "apiece under a shared PDPT and PD\n", want, BENCH_ITERATIONS);
+	printf("pmap_bench: %d workers, %d iterations each and as many as the "
+	       "collector's %d passes take, one leaf table apiece under a "
+	       "shared PDPT and PD\n", want, BENCH_ITERATIONS,
+	       BENCH_COLLECTIONS);
 
 	bench_collections = 0;
 	bench_taken = 0;
+	bench_collected = 0;
 
 	bench_start = 1;
 
@@ -1266,7 +1277,8 @@ pmap_collect_bench(void)
 				if (pmap_table_frames_live < was)
 					bench_taken += was
 						     - pmap_table_frames_live;
-			}
+			} else
+				bench_collected = 1;
 
 			tick_pause();
 
@@ -1275,6 +1287,7 @@ pmap_collect_bench(void)
 				done += bench_done[k];
 		}
 
+		bench_collected = 1;		/* and after a timeout too */
 		bench_said_where(-1);		/* #615 */
 		if (done < want) {
 			/*
@@ -1330,16 +1343,20 @@ pmap_collect_bench(void)
 		 * two can never be inside the tables at the same instant.
 		 * Saying "IT NEVER RACED" there would put an alarm on the
 		 * uniprocessor for behaving exactly as it must.
+		 *
+		 * With more, a collector that took nothing in all its passes
+		 * is WRONG: the workers go on until it has made them (#1122).
 		 */
 		printf("pmap_bench: the collector ran %u times during the run "
 		       "and took %u tables out from under the workers -- %s\n",
 		       bench_collections, bench_taken,
-		       bench_taken > 0
+		       want <= 1
+		       ? "one processor, so there was no overlap to have -- "
+			 "what follows is the uniprocessor's own answer"
+		       : bench_taken > 0
 		       ? "the race happened"
-		       : want > 1
-		       ? "IT NEVER RACED: what follows tests nothing -- NOT ASKED"
-		       : "one processor, so there was no overlap to have -- "
-			 "what follows is the uniprocessor's own answer");
+		       : "IT NEVER RACED, and what follows tests nothing -- "
+			 "WRONG");
 
 		printf("pmap_bench: %d witness mappings across a running "
 		       "collector: %d lost, %d naming the wrong frame (%s)\n",
