@@ -1,0 +1,50 @@
+Kind: widen
+Issue: #1160
+Holds open: the release of what io_claim_race's `b' has won in the last round -- `a' claims after it in that round, so that it is b's, and b holds the range for a second more once the two have exchanged their results
+Run: --entry 14 600 -smp 2
+Premise: io_claim_race b: \[widen\] won the last round, and held the range a second more
+
+diff --git a/uros/src/tests/io_claim_race/io_claim_race.c b/uros/src/tests/io_claim_race/io_claim_race.c
+index 00e99c541..fb79da1fd 100644
+--- a/uros/src/tests/io_claim_race/io_claim_race.c
++++ b/uros/src/tests/io_claim_race/io_claim_race.c
+@@ -1412,6 +1412,7 @@ main(int argc, char **argv)
+ 	for (round = 0; ; round++) {
+ 		unsigned	got, peer_kr, last;
+ 		natural_t	released = 0, klog_from = 0;
++		int		first = 0;	/* 1160-widen-last-win-held */
+ 
+ 		elapsed = seconds_now() - t0;
+ 		last = round == ROUNDS || elapsed >= BUDGET_S;
+@@ -1430,6 +1431,9 @@ main(int argc, char **argv)
+ 			printf("io_claim_race: %u rounds in %u s\n", round,
+ 			       elapsed);
+ 
++		/* 1160-widen-last-win-held: `b' has claimed by then */
++		if (judge && round == ROUNDS - 1)
++			first = hear(mine, MSG_RESULT, round, &peer_kr);
+ 		kr = device_io_port_claim(device, RACE_PORT, RACE_COUNT,
+ 					  &released, &klog_from);
+ 		if (kr == KERN_SUCCESS)
+@@ -1437,7 +1441,7 @@ main(int argc, char **argv)
+ 
+ 		/* Exchange while still holding: see the header. */
+ 		if (!tell(peer, MSG_RESULT, round, (unsigned)kr)
+-		    || !hear(mine, MSG_RESULT, round, &peer_kr)) {
++		    || (!first && !hear(mine, MSG_RESULT, round, &peer_kr))) {
+ 			if (kr == KERN_SUCCESS)
+ 				(void) device_io_port_unclaim(device, RACE_PORT);
+ 			peer_gone = 1;
+@@ -1446,6 +1450,12 @@ main(int argc, char **argv)
+ 
+ 		/* The next round's READY from this side is sent after this
+ 		 * release, and the peer claims only after hearing it. */
++		if (!judge && round == ROUNDS - 1 && kr == KERN_SUCCESS) {
++			(void) thread_switch(MACH_PORT_NULL,
++					     SWITCH_OPTION_WAIT, 1000);
++			printf("io_claim_race b: [widen] won the last round, and "
++			       "held the range a second more (#1160)\n");
++		}
+ 		if (kr == KERN_SUCCESS)
+ 			(void) device_io_port_unclaim(device, RACE_PORT);
+ 
