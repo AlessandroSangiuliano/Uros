@@ -725,11 +725,17 @@ flipc2_nothing_came(flipc2_channel_t ch, kern_return_t kr)
  * It looks at the ring, and spin_count times more; then it says that it sleeps,
  * looks at the tail once more, and sleeps until that moves.  timeout_ms == 0 does
  * not sleep, and FLIPC2_FOREVER has no deadline.
+ *
+ * 🔑 AND NOT WHILE `*unless' IS SET (#965), a word of this task's, or NULL: a thread
+ * that waits for its peer may have something else to do by then, of which its own
+ * task tells it -- to stop, say.  Whoever does sets the word and calls
+ * flipc2_rouse_consumer(); this looks at it once it has said that it sleeps, so
+ * that one of the two sees the other, and answers FLIPC2_ERR_TIMEOUT.
  */
 static inline flipc2_return_t
-flipc2_consume_wait_timed(flipc2_channel_t ch, uint32_t spin_count,
-                          uint32_t timeout_ms,
-                          struct flipc2_desc **out_desc)
+flipc2_consume_wait_unless(flipc2_channel_t ch, uint32_t spin_count,
+                           uint32_t timeout_ms, const volatile uint32_t *unless,
+                           struct flipc2_desc **out_desc)
 {
     const uint32_t looks = flipc2_looks(ch, spin_count);
     const uint32_t head = ch->cons->head;
@@ -746,16 +752,30 @@ flipc2_consume_wait_timed(flipc2_channel_t ch, uint32_t spin_count,
     if (*out_desc == 0) {
         if (timeout_ms == 0)
             return FLIPC2_ERR_TIMEOUT;
-        if (flipc2_about_to_sleep(&ch->cons->sleepers, &ch->prod->tail) == head)
+        if (flipc2_about_to_sleep(&ch->cons->sleepers, &ch->prod->tail) == head
+            && (unless == 0 || __atomic_load_n(unless, __ATOMIC_SEQ_CST) == 0))
             kr = FLIPC2_FUTEX_WAIT(&ch->prod->tail, head,
                                    timeout_ms == FLIPC2_FOREVER ? 0
                                                                 : timeout_ms);
         flipc2_awake(&ch->cons->sleepers);
-        if ((*out_desc = flipc2_consume_peek(ch)) == 0)
+        if ((*out_desc = flipc2_consume_peek(ch)) == 0) {
+            /* No fault of the peer's, and not counted as one. */
+            if (unless != 0 && *unless != 0)
+                return FLIPC2_ERR_TIMEOUT;
             return flipc2_nothing_came(ch, kr);
+        }
     }
     ch->spurious_wakeups = 0;
     return FLIPC2_SUCCESS;
+}
+
+/* The same, for whoever waits for its peer alone. */
+static inline flipc2_return_t
+flipc2_consume_wait_timed(flipc2_channel_t ch, uint32_t spin_count,
+                          uint32_t timeout_ms,
+                          struct flipc2_desc **out_desc)
+{
+    return flipc2_consume_wait_unless(ch, spin_count, timeout_ms, 0, out_desc);
 }
 
 /*
@@ -1243,6 +1263,16 @@ int flipc2_poll(flipc2_pollset_t ps,
  */
 void
 flipc2_channel_set_wakeup_threshold(flipc2_channel_t ch, uint32_t thresh);
+
+/*
+ * #965 -- the consumer of `ch', a thread of this task's, looks up from
+ * flipc2_consume_wait_unless(), whose `word' the caller has set, with
+ * __ATOMIC_SEQ_CST.  At once where it does not sleep, or has taken the word
+ * already, which it leaves at zero; and this does not wait for the thread to have
+ * done anything about it.
+ */
+void
+flipc2_rouse_consumer(flipc2_channel_t ch, const volatile uint32_t *word);
 
 /* ------------------------------------------------------------------ */
 /*  Endpoint API (named channel discovery + connection handshake)       */

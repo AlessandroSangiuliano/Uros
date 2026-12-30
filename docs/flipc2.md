@@ -738,6 +738,23 @@ Required when the producer side enables doorbell coalescing
 forever waiting for a wake the coalescer suppressed.
 
 ```c
+static inline flipc2_return_t
+flipc2_consume_wait_unless(flipc2_channel_t ch, uint32_t spin_count,
+                           uint32_t timeout_ms, const volatile uint32_t *unless,
+                           struct flipc2_desc **out_desc);
+
+void flipc2_rouse_consumer(flipc2_channel_t ch, const volatile uint32_t *word);
+```
+
+**(#965)** For a thread that waits for its peer and may have something else to do by then,
+of which its own task tells it: to stop, for one. `consume_wait_timed` that does not sleep
+while `*unless`, a word of the task's, is set, and answers `FLIPC2_ERR_TIMEOUT` then. Whoever
+has something for it sets the word, with `__ATOMIC_SEQ_CST`, and calls
+`flipc2_rouse_consumer()` with the same word, which wakes the thread where it sleeps, until
+it does not or has taken the word, left at zero. `libdriver`'s windows are served so
+(`disk_queues.md`).
+
+```c
 static inline uint32_t
 flipc2_available(flipc2_channel_t ch);
 ```
