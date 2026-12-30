@@ -17,22 +17,17 @@
 # breaks the agreement instead of producing plausible output.
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-. "$(dirname "$0")/ddb-common.sh"	# count, wait_for, ask (#428)
+. "$(dirname "$0")/ddb-common.sh"	# boot_iso, end_boot, count, wait_for, ask (#428, #1120)
 LOG=${1:-$HOME/uros-tests/ddb-objects.log}
-iso_for_entry "stay up, debugger armed" || exit 1
-IN=$(mktemp -u /tmp/ddb-obj.XXXXXX); mkfifo "$IN"; : > "$LOG"
-qemu-system-x86_64 -cpu max -smp 4 -cdrom "$REPO/uros/build-x86_64/uros-x86_64.iso" \
-	-nographic -serial mon:stdio -no-reboot < "$IN" > "$LOG" 2>&1 &
-Q=$!; exec 3>"$IN"
-w() { i=0; while [ $i -lt 900 ]; do grep -aq "$1" "$LOG" && return 0
-	kill -0 "$Q" 2>/dev/null || return 1; sleep 0.1; i=$((i+1)); done; return 1; }
-fail() { echo "FAILED: $1"; kill $Q 2>/dev/null; rm -f "$IN"; exit 1; }
+iso_for_entry "stay up, debugger armed" || exit 2
+boot_iso
+fail() { echo "FAILED: $1"; exit 1; }
 
-w 'staying up on request' || fail "the kernel did not stay up"
-sleep 2; printf '\034' >&3; w 'ddb> ' || fail "could not get in"
+wait_for 'staying up on request' || fail "the kernel did not stay up"
+sleep 2; printf '\034' >&3; wait_for 'ddb> ' || fail "could not get in"
 ask l || true; ask k || true; ask z || true
 printf 'c\n' >&3; sleep 1
-kill $Q 2>/dev/null || true; wait $Q 2>/dev/null || true; exec 3>&-; rm -f "$IN"
+end_boot
 
 # The scheduler's view: the count the set declares, and the rows actually walked.
 DECLARED=$(grep -a 'threads in the default set' "$LOG" | head -1 | awk '{print $1}')

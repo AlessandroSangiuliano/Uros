@@ -1,9 +1,72 @@
-# Shared mechanics for the ddb harnesses (#428).  Sourced, not run.
+# Shared mechanics for the ddb harnesses (#428).  Sourced, not run, once REPO
+# is set.
 #
-# The callers set LOG (the file QEMU's console is being written to), Q (the
-# QEMU process id) and file descriptor 3 (the write end of its input fifo)
-# before using anything here.
+# The callers set LOG (the file QEMU's console is being written to), then
+# iso_for_entry() makes the image and boot_iso() starts it: Q is the QEMU
+# process id and file descriptor 3 the write end of its input fifo.
 #
+# ── One build, and one machine at a time (#1120) ──────────────────────────
+#
+# Every harness here had a qemu line of its own.  The image was made in
+# uros/build-x86_64 and ddb-user-address.sh booted UROS_BUILD_DIR's, which
+# nothing had made for the entry it asks; the others knew of no other build.
+# And none took the lock that every x86-64 run shares, so that one of them and
+# a run-x86_64.sh measured each other.  So the build is said here, once;
+# iso_for_entry() takes the lock before it makes anything, and the machine, its
+# fifo and the lock are given back by end_boot(), which the harness calls when
+# it has asked all it had to, and which its end calls however it comes.
+BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
+. "$(dirname "$0")/run-lock.sh"
+Q=
+IN=
+
+# boot_iso [QEMU OPTION...]: the image that iso_for_entry() made, its console
+# in $LOG, what is written to fd 3 typed at it.
+boot_iso() {
+	IN=$(mktemp -u /tmp/uros-ddb-in.XXXXXX)
+	mkfifo "$IN"
+	: > "$LOG"
+	qemu-system-x86_64 "$@" -cpu max -smp 4 -cdrom "$BUILD/uros-x86_64.iso" \
+		-nographic -serial mon:stdio -no-reboot < "$IN" > "$LOG" 2>&1 &
+	Q=$!
+	exec 3>"$IN"
+}
+
+end_boot() {
+	if [ -n "$Q" ]; then
+		kill "$Q" 2>/dev/null || true
+		wait "$Q" 2>/dev/null || true
+	fi
+	Q=
+	if [ -n "$IN" ]; then
+		exec 3>&-
+		rm -f "$IN"
+	fi
+	IN=
+	run_lock_give_back
+}
+
+# Whether the machine still runs.  One that has gone and has not been waited
+# for is a zombie, which kill -0 finds under a shell that does not reap it.
+alive() {
+	[ -n "$Q" ] || return 1
+	_l_st=$(cat "/proc/$Q/stat" 2>/dev/null) || return 1
+	_l_st=${_l_st##*) }
+	[ "${_l_st%% *}" != Z ]
+}
+
+# The machine has gone.  A guest that ends it makes qemu exit 0; any other
+# status is qemu's own, one that did not start above all, and says nothing of
+# the kernel: the run ends there, 2.
+gone() {
+	_g_rc=0
+	wait "$Q" 2>/dev/null || _g_rc=$?
+	Q=
+	[ $_g_rc = 0 ] && return 0
+	echo "$(basename "$0" .sh): qemu ended by itself, exit $_g_rc, and nothing was asked: $(tr -d '\r' < "$LOG" | head -n 1)"
+	exit 2
+}
+
 # ── Why count() exists ────────────────────────────────────────────────────
 #
 # 🔥 `grep -c' EXITS 1 WHEN THE COUNT IS ZERO, and prints the zero anyway.
@@ -50,7 +113,7 @@ wait_for() {
 	_w_max=${2:-900}
 	while [ "$_w_i" -lt "$_w_max" ]; do
 		grep -aq "$1" "$LOG" && return 0
-		kill -0 "$Q" 2>/dev/null || return 1
+		alive || { [ -z "$Q" ] || gone; return 1; }
 		sleep 0.1
 		_w_i=$((_w_i + 1))
 	done
@@ -91,6 +154,8 @@ ask() {
 #
 # $1 the title inside "UrMach x86-64 (...)", whole.
 iso_for_entry() {
+	run_lock_ends_with end_boot
+	run_lock_take "$(basename "$0" .sh)" || return 1
 	_e_n=$(awk -v want="menuentry \"UrMach x86-64 ($1)\" {" '
 		/^menuentry / { if ($0 == want) { print n; exit } n++ }' \
 		"$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
@@ -98,7 +163,7 @@ iso_for_entry() {
 		echo "FAILED: grub.cfg has no entry titled \"UrMach x86-64 ($1)\""
 		return 1
 	fi
-	if ! UROS_X86_64_BOOT_ENTRY=$_e_n ninja -C "$REPO/uros/build-x86_64" uros_iso >/dev/null; then
+	if ! UROS_X86_64_BOOT_ENTRY=$_e_n ninja -C "$BUILD" uros_iso >/dev/null; then
 		echo "FAILED: the image for entry $_e_n would not build"
 		return 1
 	fi
