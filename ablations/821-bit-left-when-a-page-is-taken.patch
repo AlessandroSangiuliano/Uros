@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #821
+Takes out: that a page which leaves the free list has its bit cleared: the map goes on saying that it is free, and a request for pages side by side is given it with whoever has it.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[map\] before: [0-9]+ pages, 0 not in the order of their addresses or not found by them, [1-9][0-9]* free with no bit or not free with one
+Expect: vm_page_find_contiguous: page 0x[0-9a-f]+ is not free, and its bit says that it is \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..fc7a9dcc4 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -1518,7 +1518,6 @@ vm_page_free_list_remove(
+ 	vm_page_t	mem)
+ {
+ 	queue_remove(&vm_page_queue_free, mem, vm_page_t, pageq);
+-	free_map_clear(vm_page_free_map, mem - vm_page_array);
+ 	vm_page_free_count_lowmem--;
+ }
+ 

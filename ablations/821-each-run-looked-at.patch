@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #821
+Takes out: that a word of the map is looked at twice at most: the search goes from each run of free pages to the next, and where every other page is free there are half as many of those as pages.  Nothing is wrong in what it answers, and a request at such a moment takes as long as a walk of the free list.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[quick\] and one for 2, where every other page is free, [0-9]+ -- WRONG: it looks at each of them \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/free_map.h b/uros/src/mach_kernel/vm/free_map.h
+index 69165d840..daf078649 100644
+--- a/uros/src/mach_kernel/vm/free_map.h
++++ b/uros/src/mach_kernel/vm/free_map.h
+@@ -86,6 +86,14 @@ free_map_run(
+ 	unsigned int	w, have, step, begin, end;
+ 	unsigned long	bits, next, from;
+ 
++	while ((i = free_map_next(map, i, n, TRUE)) < n) {
++		end = free_map_next(map, i, n, FALSE);
++		if (end - i >= run)
++			return i;
++		i = end;
++	}
++	return n;
++
+ 	if (run > FREE_MAP_BITS) {
+ 		/*
+ 		 * It goes past the end of the word that it begins in: from the

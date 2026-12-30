@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #821
+Takes out: that a page which goes on the free list has its bit set.  No page has one then, and every request for pages side by side is refused, with the whole memory free.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[map\] before: [0-9]+ pages, 0 not in the order of their addresses or not found by them, [1-9][0-9]* free with no bit or not free with one
+Expect: cpm_test: \[ask\] [0-9]+ pages: refused, kr=[0-9]+, and the longest run is of [0-9]+ -- WRONG \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..35bc29228 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -1509,7 +1509,7 @@ vm_page_free_list_enter(
+ 		      (unsigned long) mem->phys_addr, mem);
+ 
+ 	queue_enter_first(&vm_page_queue_free, mem, vm_page_t, pageq);
+-	free_map_set(vm_page_free_map, i);
++	(void) i;
+ 	vm_page_free_count_lowmem++;
+ }
+ 
