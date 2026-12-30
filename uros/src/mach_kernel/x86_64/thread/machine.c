@@ -31,9 +31,6 @@
 #include <kern/thread.h>
 #include <kern/syscall_profile.h>	/* #411 */
 #include <time/clock_event.h>	/* #459: start this processor's clock */
-#include <boot/bootarg.h>		/* #459: boot_flag */
-#include <cpu/smp.h>			/* #461: real_ncpus */
-#include <time/preempt_test.h>		/* #459/#461: the -P boot */
 #include <kern/thread_act.h>
 #include <kern/task.h>
 #include <kern/sched_prim.h>
@@ -47,7 +44,6 @@
 #include <cpu/desc.h>		/* #422: rsp0 follows the thread */
 #include <cpu/percpu.h>
 #include <kern/cpu_number.h>	/* #663: tss[] by processor number */
-#include <kern/cpu_time.h>		/* #788: cpu_time_switch */
 #include <cpu/regs.h>		/* #422: cpu_apic_id */
 #include <sync/atomic.h>		/* #749: the stacks taken and given back */
 #include <ddb/ksym.h>			/* #771: a first function that returns, named */
@@ -1032,50 +1028,6 @@ load_context(thread_t thread)
 	 * outgoing thread, so it gets a local -- which becomes unreachable
 	 * the moment the switch takes effect, which is exactly right.
 	 */
-	/*
-	 * -P: prove the clock actually preempts, before handing the processor
-	 * to the first thread (#459).
-	 *
-	 * Here because this is the first point at which threads can be created
-	 * -- task_init() and thread_init() have run, which they had not when
-	 * machine_init() was called -- and because the test needs the processor
-	 * for a second, which the ordinary boot does not have to give: it stops
-	 * at bootstrap_create (#422) within a few milliseconds.
-	 *
-	 * The three threads it creates are bound to this processor and simply
-	 * become runnable; the switch below still goes to `thread', and the
-	 * scheduler reaches them the moment it takes the processor back -- which
-	 * is exactly the property under test.
-	 */
-	/*
-	 * ⚠️ Only on a machine with one processor, and only on the boot
-	 * processor (#461).
-	 *
-	 * Every processor entering the scheduler comes through here, so
-	 * unguarded this would start four copies of the test, each creating
-	 * three threads and each displacing the first thread its processor was
-	 * given.  And on a machine with application processors the interesting
-	 * question is not this one: the test that matters runs the three
-	 * threads on a processor that is NOT the one the firmware started, from
-	 * machine_processors_ready(), once they are in the scheduler to run
-	 * them.
-	 */
-	if (boot_flag('P') && real_ncpus == 1 && cpu_number() == master_cpu) {
-		thread_t reporter = preempt_test_run();
-
-		if (reporter != THREAD_NULL) {
-			/*
-			 * The first thread is being charged already, by
-			 * cpu_launch_first_thread(), and is not to run now: the
-			 * processor's time is the reporter's from here (#788).
-			 */
-			cpu_time_switch(thread, reporter);
-			thread = reporter;
-			thread_machine_set_current(thread);
-			act_machine_switch_pcb(thread);
-		}
-	}
-
 	context_switch(&discard, &thread->mact.pcb->ctx);
 
 	panic("load_context: returned");

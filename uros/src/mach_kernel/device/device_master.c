@@ -1697,6 +1697,15 @@ ds_master_device_intr_register(
 	/* Spawn the bottom-half kthread on first registration. */
 	irq_forward_thread_start();
 
+	/*
+	 * #1212: the entry's reference on its owner, before the lock and not
+	 * under it: a task's lock is one to sleep on.  Held by another, by who
+	 * ends the task for one, it put this thread to sleep with
+	 * irq_forward_lock taken and interrupts off, and on the processor that
+	 * it woke up on it gave back what it had taken on this one.
+	 */
+	task_reference(me);
+
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
 	/*
@@ -1707,6 +1716,7 @@ ds_master_device_intr_register(
 	if (irq_forward_table[irq].active) {
 		simple_unlock(&irq_forward_lock);
 		splx(s);
+		task_deallocate(me);
 		return KERN_RESOURCE_SHORTAGE;	/* already registered */
 	}
 	/*
@@ -1718,6 +1728,7 @@ ds_master_device_intr_register(
 	    && !claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_IRQ)) {
 		simple_unlock(&irq_forward_lock);
 		splx(s);
+		task_deallocate(me);
 		return KERN_NO_ACCESS;
 	}
 
@@ -1731,7 +1742,6 @@ ds_master_device_intr_register(
 	irq_forward_table[irq].active = 1;
 	irq_forward_table[irq].owner = me;
 	irq_forward_table[irq].bdf = bdf;		/* #745 */
-	task_reference(me);
 
 	if (!device_md_irq_register(irq, irq_forward_handler)) {
 		/*
@@ -1821,8 +1831,10 @@ ds_master_device_msi_register(
 	/*
 	 * Under irq_forward_lock from the allocation on (#599): the machine's
 	 * slot counter (x86-64's msi_next) is a read and an increment, and two
-	 * processors allocating at once took the same slot.
+	 * processors allocating at once took the same slot.  #1212: and the
+	 * entry's reference before it, as for a line.
 	 */
+	task_reference(me);
 	s = splhigh();
 	simple_lock(&irq_forward_lock);
 
@@ -1831,6 +1843,7 @@ ds_master_device_msi_register(
 				 (unsigned int)CAP_OP_PCI_IRQ)) {
 		simple_unlock(&irq_forward_lock);
 		splx(s);
+		task_deallocate(me);
 		return KERN_NO_ACCESS;
 	}
 
@@ -1846,6 +1859,7 @@ ds_master_device_msi_register(
 	if (kr != KERN_SUCCESS) {
 		simple_unlock(&irq_forward_lock);
 		splx(s);
+		task_deallocate(me);
 		return kr;
 	}
 
@@ -1859,6 +1873,7 @@ ds_master_device_msi_register(
 		device_md_msi_unregister(slot);
 		simple_unlock(&irq_forward_lock);
 		splx(s);
+		task_deallocate(me);
 		return KERN_FAILURE;
 	}
 
@@ -1878,7 +1893,6 @@ ds_master_device_msi_register(
 	irq_forward_table[slot].owner = me;
 	irq_forward_table[slot].bdf =			/* #745 */
 	    (natural_t)((bus << 8) | (dev << 3) | func);
-	task_reference(me);
 
 	simple_unlock(&irq_forward_lock);
 	splx(s);

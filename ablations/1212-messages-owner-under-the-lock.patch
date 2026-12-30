@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1212
+Takes out: ds_master_device_msi_register() taking its reference on the caller before irq_forward_lock -- it takes it under that lock, as it did; the kernel stops at the first message-signalled interrupt that is registered
+Run: --iommu intel --entry 16 600 -smp 4
+Expect: asks for a mutex, which it may sleep on, at preemption level [1-9]
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1562,9 +1562,9 @@ ds_master_device_msi_register(
+ 	 * processors allocating at once took the same slot.  #1212: and the
+ 	 * entry's reference before it, as for a line.
+ 	 */
+-	task_reference(me);
+ 	s = splhigh();
+ 	simple_lock(&irq_forward_lock);
++	task_reference(me);
+ 
+ 	/* #610: the claim again, as for a line (ds_master_device_intr_register). */
+ 	if (!claim_still_carries((natural_t)((bus << 8) | (dev << 3) | func),

@@ -109,15 +109,11 @@ subsystem_t
 convert_port_to_subsystem(
 	ipc_port_t	port)
 {
-	boolean_t		r = FALSE;
-	subsystem_t		subsystem = SUBSYSTEM_NULL;
+	if (!IP_VALID(port))
+		return (SUBSYSTEM_NULL);
 
-	while (!r && IP_VALID(port)) {
-		ip_lock(port);
-		r = ref_subsystem_port_locked(port, &subsystem);
-		/* port unlocked */
-	}
-	return (subsystem);
+	ip_lock(port);
+	return (ref_subsystem_port_locked(port));	/* and unlocked */
 }
 
 
@@ -130,48 +126,23 @@ convert_port_to_subsystem(
  *	Conditions:
  *		The port is locked.  On return it is unlocked either way.
  *	Returns:
- *		TRUE with *psubsystem set -- possibly to SUBSYSTEM_NULL, if
- *		the port is dead or names something else.
- *		FALSE if the lock order made it retry; the caller relocks the
- *		port and asks again.
+ *		The subsystem, or SUBSYSTEM_NULL if the port is dead or names
+ *		something else.
  */
-boolean_t
+subsystem_t
 ref_subsystem_port_locked(
-	ipc_port_t	port,
-	subsystem_t	*psubsystem)
+	ipc_port_t	port)
 {
 	subsystem_t	subsystem = SUBSYSTEM_NULL;
-	spl_t		s;
 
 	if (ip_active(port) &&
 	    (ip_kotype(port) == IKOT_SUBSYSTEM)) {
 		subsystem = (subsystem_t) port->ip_kobject;
 		assert(subsystem != SUBSYSTEM_NULL);
-
-		/*
-		 * Backwards, and knowingly: kern/subsystem.h puts
-		 * subsystem_lock() before ip_lock(), because
-		 * subsystem_deallocate() holds the subsystem across
-		 * ipc_subsystem_disable() and that locks the port.  Taking
-		 * the two in this order can only be a try, so
-		 * subsystem_reference() is inlined here to accommodate it --
-		 * the same accommodation, for the same reason, that
-		 * ref_task_port_locked() makes for task_reference().
-		 */
-		s = splsched();
-		if (!subsystem_lock_try(subsystem)) {
-			splx(s);
-			ip_unlock(port);
-			mutex_pause();
-			return (FALSE);
-		}
-		subsystem->ref_count++;
-		subsystem_unlock(subsystem);
-		splx(s);
+		subsystem_reference(subsystem);
 	}
-	*psubsystem = subsystem;
 	ip_unlock(port);
-	return (TRUE);
+	return (subsystem);
 }
 
 

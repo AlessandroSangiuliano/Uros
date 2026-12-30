@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1212
+Takes out: ds_master_device_intr_register() taking its reference on the caller before irq_forward_lock -- it takes it under that lock, as it did, so that a driver whose task's lock is held sleeps with a simple lock taken; the kernel stops at the first line that is registered
+Run: --entry 14 600 -smp 4
+Expect: asks for a mutex, which it may sleep on, at preemption level [1-9]
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1432,10 +1432,9 @@ ds_master_device_intr_register(
+ 	 * irq_forward_lock taken and interrupts off, and on the processor that
+ 	 * it woke up on it gave back what it had taken on this one.
+ 	 */
+-	task_reference(me);
+-
+ 	s = splhigh();
+ 	simple_lock(&irq_forward_lock);
++	task_reference(me);
+ 	/*
+ 	 * Inside the section and not before it (#538): read outside, two
+ 	 * registrations for one line could both find it free, and both would

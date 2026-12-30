@@ -5,12 +5,12 @@ Run: --entry 22 1200 -smp 4
 Premise: none -- its hold runs at every mutex_lock_assert_safe() once the TSC is calibrated; a preemption and a move inside it is what the ablated boot meets, and the fixed tree, with one load, has no window a line could show met
 
 diff --git a/uros/src/mach_kernel/kern/lock.c b/uros/src/mach_kernel/kern/lock.c
-index 55921885..6915ae91 100644
+index b5e7cb172..ac1c738da 100644
 --- a/uros/src/mach_kernel/kern/lock.c
 +++ b/uros/src/mach_kernel/kern/lock.c
-@@ -2158,11 +2158,49 @@ etap_mutex_unlock(
-  * thread, as the two loads of #646 could.  The passing path reads the thread,
-  * its event and its state once each.
+@@ -2188,11 +2188,49 @@ etap_mutex_unlock(
+  * which is the machine that counts the level (kern/cpu_data.h).  The spl is
+  * not asked: thread_block() gives a thread its own back.
   */
 +#if	MACH_ASSERT
 +/*

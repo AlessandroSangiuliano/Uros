@@ -893,8 +893,8 @@ ipc_port_destroy(
 	 * It goes here because every way a receive right is destroyed ends
 	 * here, and only here is the port known to die: with a backup it
 	 * left above, alive and on the same subsystem.  The release comes
-	 * after the unlock, since the subsystem's lock comes before the
-	 * port's.
+	 * after the unlock, since the last one asks for the lock of the
+	 * subsystem's own port.
 	 */
 	if (port->ip_subsystem != RPC_SUBSYSTEM_NULL) {
 		subsystem = port->ip_subsystem->subsystem;

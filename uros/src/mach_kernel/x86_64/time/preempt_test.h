@@ -8,24 +8,20 @@
  * the interesting one now.
  *
  * ⚠️ Declared in a header rather than as an `extern' at the call site, which
- * is how x86_64/thread/machine.c reached preempt_test_run() until #461.  A
- * declaration that matches its caller and nothing else is invisible to the
- * compiler and to the linker both (#448).
+ * is how preempt_test_run() was reached until #461.  A declaration that
+ * matches its caller and nothing else is invisible to the compiler and to the
+ * linker both (#448).
  */
 
 #ifndef _X86_64_TIME_PREEMPT_TEST_H_
 #define _X86_64_TIME_PREEMPT_TEST_H_
 
-#include <kern/thread.h>
-
 /*
- * The uniprocessor form.  Creates the three threads on THIS processor and
- * answers with the reporter, for load_context() to start in place of the
- * first thread -- the boot has to be given to the test, because the ordinary
- * first thread reaches bootstrap_create() and panics there (#422) in less
- * time than the test needs.
+ * The uniprocessor form: the three threads on THIS processor.  Called from a
+ * thread, which gives the processor up to them for good: the reporter ends the
+ * run.
  */
-thread_t	preempt_test_run(void);
+void		preempt_test_run(void);
 
 /*
  * The form that matters on a machine with more than one processor: the three
