@@ -85,7 +85,15 @@
  *  [20] nor when its owner dies;
  *  [21] a page whose capability was withdrawn is out of its reach, and in it again
  *       by another;
- *  [22] a driver that is not trusted with what nothing confines may not say it.
+ *  [22] a driver that is not trusted with what nothing confines may not say it;
+ *  [25] and [24] is asked of it, too.
+ *
+ * And of a buffer lent as a whole, for a driver that keeps where it is (#965):
+ *
+ *  [23] its pages are said all at once, in order, each where asking for it alone
+ *       says that it is;
+ *  [24] and one freed after that, none of whose pages was asked for alone, is
+ *       nobody's until this task has said that the device is done with it.
  *
  * But for [11] this task looks for the page among those the kernel gives out,
  * while the device writes in it and again when it may be had, and it has to be
@@ -161,6 +169,7 @@
 #define COMES_BACK_MS		1000	/* a page that nobody is waited for */
 #define MORE_THAN_A_SHARE	40	/* of the 64 slots the table has */
 #define LIST_PAGES		8	/* [14]'s, a list no longer than a run is likely */
+#define WHOLE_PAGES		3	/* [23]'s and [24]'s */
 
 /* What a page holds, by whose it is: no two alike in more than a few bytes. */
 enum { DEVICES = 0x5A, MINE = 0xC3, AGAIN = 0x17 };
@@ -180,7 +189,8 @@ struct order {
 	mach_msg_header_t	head;
 	uint32_t		what;
 	uint32_t		pad;
-	uint64_t		page;	/* where the lent page is */
+	uint64_t		page;	/* where the lent page is; with LEND, how many
+					 * pages to lend, 0 for one */
 	struct uros_cap		tok;	/* and the leave to write it */
 	char			trailer[64];
 };
@@ -503,7 +513,9 @@ lend(int number)
 		t.step = 1;
 		switch (o.what) {
 		case LEND:
-			t.kr = pages_for(DEVICE_DMA_NO_BDF, 1, &b, NULL);
+			t.kr = pages_for(DEVICE_DMA_NO_BDF,
+					 o.page != 0 ? (unsigned)o.page : 1, &b,
+					 NULL);
 			if (t.kr != KERN_SUCCESS)
 				break;
 			fill(b.va, MINE);
@@ -1160,7 +1172,7 @@ answer_for(uint64_t region, mach_port_t bell)
 static mach_port_t	lender, lenders_death;
 
 static int
-tell_the_lender(uint32_t what, struct told *t)
+tell_the_lender_of(uint32_t what, unsigned int pages, struct told *t)
 {
 	struct order	o;
 
@@ -1170,7 +1182,64 @@ tell_the_lender(uint32_t what, struct told *t)
 				       &lenders_death);
 	memset(&o, 0, sizeof(o));
 	o.what = what;
+	o.page = pages;
 	return lender != MACH_PORT_NULL && send_order(lender, &o, t);
+}
+
+static int
+tell_the_lender(uint32_t what, struct told *t)
+{
+	return tell_the_lender_of(what, 0, t);
+}
+
+/* A buffer that was lent, asked for as a whole (#965). */
+struct whole {
+	natural_t		isolated, identity, ops;
+	vm_address_t		base, *pages;
+	mach_msg_type_number_t	n;
+};
+
+static kern_return_t
+the_whole_of(const struct told *lent, struct whole *w)
+{
+	memset(w, 0, sizeof(*w));
+	return device_dma_map_foreign_region(master, edu, (char *)&lent->tok,
+					     sizeof(lent->tok), &w->isolated,
+					     &w->identity, &w->base, &w->ops,
+					     &w->pages, &w->n);
+}
+
+static void
+let_go_of_the_list(struct whole *w)
+{
+	if (w->pages != NULL)
+		(void) vm_deallocate(mach_task_self(), (vm_address_t)w->pages,
+				     w->n * sizeof(vm_address_t));
+	w->pages = NULL;
+}
+
+/* Where the device is to be told that the first page of `lent' is: by asking for
+ * that page, or, `as_a_whole', for the buffer. */
+static int	as_a_whole;
+
+static kern_return_t
+told_where(const struct told *lent, vm_address_t *at)
+{
+	struct whole	w;
+	kern_return_t	kr;
+
+	if (!as_a_whole)
+		return device_dma_map_foreign_op(master, edu, lent->own,
+						 CAP_OP_DMA_DEVICE_WRITE,
+						 (char *)&lent->tok,
+						 sizeof(lent->tok), at);
+	kr = the_whole_of(lent, &w);
+	if (kr == KERN_SUCCESS && (w.n != WHOLE_PAGES || w.pages[0] != lent->own))
+		kr = KERN_FAILURE;
+	if (kr == KERN_SUCCESS)
+		*at = w.isolated ? w.base : w.pages[0];
+	let_go_of_the_list(&w);
+	return kr;
 }
 
 /* What became of a page that was lent, once its owner had let it go. */
@@ -1205,15 +1274,12 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 	let_it_go();
 	while (rung(bell, 0))
 		;		/* of a page before this one */
-	if (!tell_the_lender(LEND, &page))
+	if (!tell_the_lender_of(LEND, as_a_whole ? WHOLE_PAGES : 0, &page))
 		return w;
 	w.kr = take_it_loaded(&tok, &b, given == AT_FIRST ? bell
 			      : MACH_PORT_NULL);
 	if (w.kr == KERN_SUCCESS)
-		w.kr = device_dma_map_foreign_op(master, edu, page.own,
-						 CAP_OP_DMA_DEVICE_WRITE,
-						 (char *)&page.tok,
-						 sizeof(page.tok), &target);
+		w.kr = told_where(&page, &target);
 	if (w.kr != KERN_SUCCESS)
 		return w;
 	began = now_ms();
@@ -1257,7 +1323,7 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 }
 
 /*
- * [8] to [10], [12], [13] and [18] to [20].  Begun again with another page when it was known
+ * [8] to [10], [12], [13], [18] to [20], [24] and [25].  Begun again with another page when it was known
  * too late that this one had been let go, or it was had too late, for the
  * device's 100 ms; and when it was not had at all, which happens to one that
  * the kernel takes for itself -- three times over it does not, and where nobody
@@ -1374,6 +1440,54 @@ a_share_that_waits(natural_t confined, mach_port_t bell)
 	       : "was refused", ok ? "" : " -- WRONG");
 }
 
+/*
+ * [23]: the buffer as a whole, and then each of its pages alone, which is what the
+ * list has to agree with.
+ */
+static void
+lent_as_a_whole(natural_t confined, mach_port_t bell)
+{
+	struct uros_cap	tok;
+	struct buffer	b = { NULL, 0, 0, 0 };
+	struct told	page, t;
+	struct whole	w;
+	vm_address_t	alone = 0;
+	kern_return_t	kr;
+	unsigned int	i, as_said = 0;
+	int		apart = confined != DEVICE_DMA_UNCONFINED, ok;
+
+	memset(&w, 0, sizeof(w));
+	kr = take_it_loaded(&tok, &b, bell);
+	if (!tell_the_lender_of(LEND, WHOLE_PAGES, &page))
+		kr = page.kr != KERN_SUCCESS ? (kern_return_t)page.kr
+					     : KERN_FAILURE;
+	if (kr == KERN_SUCCESS)
+		kr = the_whole_of(&page, &w);
+	for (i = 0; kr == KERN_SUCCESS && i < w.n; i++) {
+		kr = device_dma_map_foreign_op(master, edu, w.pages[i],
+					       CAP_OP_DMA_DEVICE_WRITE,
+					       (char *)&page.tok,
+					       sizeof(page.tok), &alone);
+		as_said += alone == (w.isolated ? w.base + i * PAGE
+						: w.pages[i]);
+	}
+	ok = kr == KERN_SUCCESS && w.n == WHOLE_PAGES && as_said == WHOLE_PAGES
+	     && w.pages[0] == page.own && w.isolated == (natural_t)apart
+	     && w.identity == (natural_t)!apart
+	     && w.ops == CAP_OP_DMA_DEVICE_WRITE;
+	arm(ok);
+	printf("dma_stop_test: [23] a buffer of %u pages lent to the device and asked "
+	       "for as a whole (0x%x): %u pages, %u of them where each is said to "
+	       "be alone, %s, for the device to %s%s\n", WHOLE_PAGES, kr,
+	       (unsigned)w.n, as_said, w.isolated ? "one after the other in its "
+	       "domain" : "each at its own address", w.ops
+	       == CAP_OP_DMA_DEVICE_WRITE ? "write" : "do what was not asked",
+	       ok ? "" : " -- WRONG");
+	let_go_of_the_list(&w);
+	let_go_of_it(&tok, &b);
+	(void) tell_the_lender(FREE, &t);
+}
+
 static void
 lent_pages(natural_t confined)
 {
@@ -1390,6 +1504,11 @@ lent_pages(natural_t confined)
 	lent_page_goes(10, WITHDRAW_AND_FREE, confined, bell, AT_FIRST);
 	a_share_that_waits(confined, bell);
 	lent_page_goes(12, FREE, confined, bell, WHEN_IT_WAITS);
+	lent_as_a_whole(confined, bell);
+	as_a_whole = 1;
+	lent_page_goes(24, FREE, confined, bell, AT_FIRST);
+	as_a_whole = 0;
+	/* The last, for its lender goes with it. */
 	lent_page_goes(13, DIE, confined, bell, AT_FIRST);
 	let_it_go();
 	(void) mach_port_mod_refs(mach_task_self(), bell,
@@ -1530,6 +1649,9 @@ at_physical_addresses(natural_t confined)
 	ends_stopped();
 	lent_page_goes(18, FREE, confined, bell, AT_FIRST);
 	lent_page_goes(19, WITHDRAW_AND_FREE, confined, bell, AT_FIRST);
+	as_a_whole = 1;
+	lent_page_goes(25, FREE, confined, bell, AT_FIRST);
+	as_a_whole = 0;
 	lent_page_goes(20, DIE, confined, bell, AT_FIRST);
 	let_it_go();
 	lent_by_another();
@@ -1837,7 +1959,7 @@ main(int argc, char **argv)
 	    || master == MACH_PORT_NULL) {
 		printf("dma_stop_test: no master device port -- WRONG\n");
 		if (!drives && !lends)
-			printf("dma_stop_test: 0 of 22 arms passed -- WRONG\n");
+			printf("dma_stop_test: 0 of 25 arms passed -- WRONG\n");
 		return 0;
 	}
 	for (digit = drives || lends ? argv[2] : ""; *digit != '\0'; digit++)

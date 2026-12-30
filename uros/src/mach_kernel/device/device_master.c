@@ -6281,7 +6281,7 @@ ds_master_device_dma_map_foreign_region(
 	struct uros_cap		cap;
 	unsigned int		i, npages = 0;
 	unsigned long		b = 0;
-	int			reads, writes, id = 0, granted = 0;
+	int			reads, writes, id = 0, granted = 0, policed;
 	int			u_reads = 0, u_writes = 0;
 	vm_offset_t		list = 0;
 	vm_size_t		list_bytes, list_size;
@@ -6295,7 +6295,7 @@ ds_master_device_dma_map_foreign_region(
 	*pages = 0;
 	*pagesCnt = 0;
 
-	kr = check_master_port(master_port);
+	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	if (bdf == DEVICE_DMA_NO_BDF || tokenCnt != sizeof(struct uros_cap))
@@ -6325,9 +6325,20 @@ ds_master_device_dma_map_foreign_region(
 	if (r == 0)
 		return KERN_INVALID_ADDRESS;
 
-	/* Nothing to keep where nothing would refuse a stale translation. */
-	if (!device_policed(bdf))
-		return KERN_SUCCESS;
+	/*
+	 * #965: where no engine polices the device there is nothing to grant: it is
+	 * given each page where the page is, and written down with the buffer, whose
+	 * free then waits for the driver (#1196).
+	 */
+	policed = device_policed(bdf);
+	if (!policed) {
+		kr = dma_lent_note(r, rid, bdf, cap.cap_id);
+		if (kr != KERN_SUCCESS)
+			return kr;
+		id = 1;
+		u_reads = reads;
+		u_writes = writes;
+	}
 
 	list_bytes = npages * sizeof(vm_address_t);
 	list_size = round_page(list_bytes);
@@ -6346,7 +6357,7 @@ ds_master_device_dma_map_foreign_region(
 		kr = KERN_INVALID_ADDRESS;
 	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 		kr = KERN_NO_ACCESS;		/* #610: as for one page's ask */
-	else
+	else if (policed)
 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &b, &id,
 				      &granted, &u_reads, &u_writes);
 	if (kr == KERN_SUCCESS)
@@ -6376,26 +6387,20 @@ ds_master_device_dma_map_foreign_region(
 		return kr;
 	}
 
-	/*
-	 * 🔴 AN IDENTITY DOMAIN CONFINES NOTHING.  A device the IOMMU passes
-	 * through -- legacy virtio, whose DMA QEMU never translates (#591) --
-	 * reaches every physical page whatever this grant says, so a kept
-	 * translation would outlive a free exactly as it would with no IOMMU at
-	 * all.  "Isolated" is the device's answer, not the machine's: nothing to
-	 * keep here, and the server asks per transfer.
-	 */
-	if (id) {
-		kmem_free(ipc_kernel_map, list, list_size);
-		return KERN_SUCCESS;
-	}
-
 	kr = vm_map_copyin(ipc_kernel_map, list, list_bytes, TRUE, &list_copy);
 	if (kr != KERN_SUCCESS) {
 		kmem_free(ipc_kernel_map, list, list_size);
 		return kr;
 	}
 
-	*isolated = 1;
+	/*
+	 * 🔴 AN IDENTITY DOMAIN CONFINES NOTHING.  A device the IOMMU passes
+	 * through -- legacy virtio, whose DMA QEMU never translates (#591) --
+	 * reaches every physical page whatever this grant says, as with no IOMMU at
+	 * all.  "Isolated" is the device's answer, not the machine's: what is kept
+	 * here is not taken back from the device by anybody but its driver.
+	 */
+	*isolated = !id;
 	*identity = (natural_t)id;
 	*base = (vm_address_t)b;
 	*ops = (u_reads ? CAP_OP_DMA_DEVICE_READ : 0) |

@@ -1544,7 +1544,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# a NOT ASKED passes the harness.  #1196: [9] and [11] among them, a
 	# page that was lent and freed, and it is nobody's while the device
 	# writes in it, or the device is kept from it.  #1216: and [17] and [18],
-	# where the test did not find that nothing isolates the device.
+	# where the test did not find that nothing isolates the device.  #965: and
+	# [23], a buffer that was lent as a whole.
 	dmastop) harness_ended "$h" &&
 		{ grep -aqF 'dma_stop_test: [17] to [22] NOT ASKED -- nothing isolates a device here' "$f" ||
 		  { grep -aqE 'dma_stop_test: \[17\] said to take physical addresses \(0x0\), of a page at 0x[0-9a-f]+ 4096 bytes came, and its claim over its bus mastering was off' "$f" &&
@@ -1554,6 +1555,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'dma_stop_test: \[11\] [0-9]+ pages lent to the device and let go of, ' "$f" &&
 		grep -aqE 'dma_stop_test: \[14\] a list of [0-9]+ pages for a device that reaches 0x[0-9a-f]+: 0x0, and 0 of them lie past it' "$f" &&
 		grep -aqE 'dma_stop_test: \[15\] a page lent to a device that reaches 0x[0-9a-f]+, past it: carried for the device both ways, and ([0-9]+) of \1 asks answered as they should be' "$f" &&
+		grep -aqE 'dma_stop_test: \[23\] a buffer of ([0-9]+) pages lent to the device and asked for as a whole \(0x0\): \1 pages, \1 of them where each is said to be alone' "$f" &&
 		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
 		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
 		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | tr '\n' ' ')
