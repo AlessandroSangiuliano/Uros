@@ -661,32 +661,33 @@ ast_vector_check(void)
  * processor had in service by then -- the tick's did, until #748, and the
  * boot's own tests could not see it: the one that counts acknowledgements
  * runs before the clock does.  So, with the clock running and in thread
- * context, on every boot: hold the level until something has been held --
- * at a hundred ticks a second, the tick within ten milliseconds -- then
- * lower it with interrupts off, so that the replay is all that runs, and
- * see that the replay added no acknowledgement.
+ * context, on every boot: hold the level until a tick has been held -- at a
+ * hundred a second, within ten milliseconds -- then lower it with interrupts
+ * off, so that the replay is all that runs, and see that the replay added no
+ * acknowledgement.
+ *
+ * #1027: a tick, and not the first thing to come: another processor's message
+ * can come before it, and a tick that acknowledged again was not asked about.
+ * Where no tick comes to be held, whatever has been is looked at.
  */
 static void
 replay_ack_check(void)
 {
 	uint64_t	hz = tsc_hz(), t0, held0, acks, replays, spins;
-	int		had = interrupts_enabled(), held = 0;
+	int		had = interrupts_enabled(), held;
 	spl_t		old;
 
 	old = splhigh();
 	held0 = spl_deferred_count();
 	t0 = rdtsc_ordered();
-	for (spins = 0; ; spins++) {
-		if (spl_deferred_count() != held0) {
-			held = 1;
-			break;
-		}
+	for (spins = 0; spl_pending_ticks() == 0; spins++) {
 		if (hz != 0 ? rdtsc_ordered() - t0 > hz / 10
 			    : spins > 400000000ULL)
 			break;
 		cpu_pause();
 	}
 	interrupts_disable();
+	held = spl_deferred_count() != held0;
 	acks = lapic_ack_count();
 	replays = spl_replayed_count();
 	splx(old);
