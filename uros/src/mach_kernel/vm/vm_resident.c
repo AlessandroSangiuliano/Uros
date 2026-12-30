@@ -2560,6 +2560,13 @@ vm_page_find_contiguous(
 	vm_page_free_count -= npages;
 	if (vm_page_free_count < vm_page_free_count_minimum)
 		vm_page_free_count_minimum = vm_page_free_count;
+	/*
+	 *	A gobbled page counts as wired, as in vm_page_gobble():
+	 *	who wires it, or frees it, takes it that it does.  These
+	 *	were not counted, and each request that was given back
+	 *	left the count of the wired pages too low by its own.
+	 */
+	vm_page_wire_count += npages;
 	vm_page_gobble_count += npages;
 	cpm_counter(++vpfc_satisfied);
 	assert(vm_page_verify_contiguous(list, npages));
@@ -2657,7 +2664,6 @@ cpm_allocate_below(
 			assert(m->gobbled);
 			m->gobbled = FALSE;
 			m->wire_count++;
-			++vm_page_wire_count;
 			--vm_page_gobble_count;
 		}
 	vm_page_unlock_queues();
