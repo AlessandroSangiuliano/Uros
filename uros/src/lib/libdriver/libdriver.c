@@ -24,6 +24,8 @@
 
 #include <mach.h>
 #include <mach/bootstrap.h>		/* bootstrap_ports() */
+#include <mach/clock.h>			/* driver_now_ms() (#1227) */
+#include <mach/clock_types.h>		/* URMACH_CAP_CLOCK, time since boot */
 #include <device/device.h>		/* device_open(), the check (#964) */
 #include <device/pci.h>
 #include <mach/mach_interface.h>	/* urmach_task_set_name() */
@@ -192,6 +194,30 @@ ask_the_hal(struct driver *d)
 	d->vendor_device = vendor_device;
 	d->class_rev = class_rev;
 	return 0;
+}
+
+/* A clock asks for no privilege.  Two threads that come here first ask for the port
+ * twice, and are given the same one. */
+int64_t
+driver_now_ms(void)
+{
+	static mach_port_t	clk = MACH_PORT_NULL;
+	mach_port_t		it = __atomic_load_n(&clk, __ATOMIC_RELAXED);
+	tvalspec_t		t;
+
+	if (it == MACH_PORT_NULL) {
+		mach_port_t	host = mach_host_self();
+		kern_return_t	kr = host_get_clock_service(host, URMACH_CAP_CLOCK,
+							    &it);
+
+		(void)mach_port_deallocate(mach_task_self(), host);
+		if (kr != KERN_SUCCESS)
+			return -1;
+		__atomic_store_n(&clk, it, __ATOMIC_RELAXED);
+	}
+	if (clock_get_time(it, &t) != KERN_SUCCESS)
+		return -1;
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 int

@@ -99,6 +99,12 @@ struct driver {
  */
 int		driver_open(struct driver *d, const char *module, natural_t bdf);
 
+/*
+ * Milliseconds since the machine started, by a clock that is never set and never goes
+ * back (#1227): what a wait is measured by.  -1 where it does not answer.
+ */
+int64_t		driver_now_ms(void);
+
 /* A line under the task's name: "module@bb:dd.f: ...". */
 void		driver_log(const struct driver *d, const char *fmt, ...)
 			__attribute__((format(printf, 2, 3)));
@@ -194,8 +200,27 @@ void		driver_interrupt_end(struct driver *d);
  * and that its interrupt never came is said.  One that is not is the device's
  * still.  It may write in that command's memory whenever it likes, so the slot
  * is given to nobody again, and the caller keeps the memory.
+ *
+ * 🔑 OR NOBODY SLEEPS FOR IT (#965), and one thread has as many under way as the
+ * device holds:
+ *
+ *	number = driver_command_send(q, slot, over, its);
+ *
+ * in place of give(), wait() and end().  over(its, slot, kr, beside) is called when
+ * the command is over, once, by the thread that saw it, which is the interrupt's in
+ * nearly every case: it reads what the device left of the command, ends the slot, and
+ * sleeps for nothing.  The deadline is the sender's to look after, with
+ * driver_command_late().
  */
 #define DRIVER_COMMANDS_MAX	64
+
+/*
+ * `kr' as driver_command_wait() answers.  `beside': how many others failed in the same
+ * look, any of which may be the one that this one failed for: after some errors a device
+ * carries out none of what it had.
+ */
+typedef void driver_command_over_t(void *its, unsigned int slot, kern_return_t kr,
+				   unsigned int beside);
 
 struct driver_commands_ops {
 	/* Tell the device of the command written under `slot'. */
@@ -226,7 +251,15 @@ struct driver_commands {
 	uint64_t				given;	/* the device's, a bit each */
 	uint64_t				lost;	/* its for good */
 	unsigned int				taken;	/* slots that are not free */
+	int					alone;	/* one is, or waits to be, */
+	unsigned int				only;	/* its slot and 1, once it is */
 	unsigned int				state[DRIVER_COMMANDS_MAX];
+	struct {
+		driver_command_over_t	*over;	/* NULL: somebody sleeps for it */
+		void			*its;
+		uint32_t		number;
+	}					sent[DRIVER_COMMANDS_MAX];
+	uint32_t				number;	/* the last one's */
 	unsigned int				freed;	/* slept on for a slot */
 	struct driver_commands_count		count;
 };
@@ -254,6 +287,19 @@ int		driver_command_begin(struct driver_commands *q);
 void		driver_command_give(struct driver_commands *q, unsigned int slot);
 
 /*
+ * #965: the same for whoever has sent some, whose deadlines nobody else looks after while
+ * it sleeps here: slept for `ms' at the most, and DRIVER_COMMAND_NOT_YET then.  With
+ * `alone' it is a slot to give one command from with nothing else under way, and nothing
+ * given until its driver_command_end(); what is lost is not waited for.  *kept, 0 before
+ * the first call, says between one and the next that the others are held back already: it
+ * is called until it answers otherwise.
+ */
+#define DRIVER_COMMAND_NOT_YET	(-2)
+
+int		driver_command_begin_within(struct driver_commands *q, int alone,
+					    unsigned int ms, int *kept);
+
+/*
  * Sleep until the command in `slot' is over, `ms' at the most.  KERN_SUCCESS:
  * carried out.  KERN_FAILURE: over, and the device says that it was not.
  * KERN_OPERATION_TIMED_OUT: the device is not done with it.
@@ -262,7 +308,21 @@ kern_return_t	driver_command_wait(struct driver_commands *q, unsigned int slot,
 				    unsigned int ms);
 void		driver_command_end(struct driver_commands *q, unsigned int slot);
 
-/* From the interrupt's handler: whose commands are over are woken. */
+/* #965: give it, and have over() called when it is over.  Its number, which no other
+ * command has. */
+uint32_t	driver_command_send(struct driver_commands *q, unsigned int slot,
+				    driver_command_over_t *over, void *its);
+
+/*
+ * The one that was sent from `slot' under `number' has had its time: the device is asked
+ * once more, and over() is called for what is over by now, that one among them; or for
+ * that one alone, with KERN_OPERATION_TIMED_OUT, and its slot and its memory are the
+ * device's for good.  Nothing where it was over already.
+ */
+void		driver_command_late(struct driver_commands *q, unsigned int slot,
+				    uint32_t number);
+
+/* From the interrupt's handler: whose commands are over are woken, or told. */
 void		driver_commands_look(struct driver_commands *q);
 
 /*
