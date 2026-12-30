@@ -1,5 +1,11 @@
 # FLIPC v2 — Design Document
 
+> This is the design that the library was begun from, and it stays as it was: its
+> header, its fences and its Mach semaphores are those of version 1 of the format.
+> What two programs share today -- version 2, its offsets, what orders one side for
+> the other, and the futex that they sleep on -- is in
+> [flipc2.md](flipc2.md) (#324, #430).
+
 ## 1. Objective
 
 High-performance IPC channel for hot-path communication between trusted

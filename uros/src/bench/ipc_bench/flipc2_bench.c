@@ -14,7 +14,24 @@
  */
 
 #include "flipc2_bench.h"
+#include <mach.h>
+#include <mach/host_info.h>
+#include <mach/mach_host.h>
+#include <mach/mach_traps.h>
 #include <stdio.h>
+
+/* Two threads that wait for each other awake need a processor each. */
+static int
+flipc2_bench_processors(void)
+{
+    struct host_basic_info  hi;
+    mach_msg_type_number_t  count = HOST_BASIC_INFO_COUNT;
+
+    if (host_info(mach_host_self(), HOST_BASIC_INFO, (host_info_t)&hi, &count)
+        != KERN_SUCCESS)
+        return 1;
+    return hi.avail_cpus;
+}
 
 void
 bench_flipc2_run(mach_port_t clock_port, mach_port_t host_priv)
@@ -40,6 +57,14 @@ bench_flipc2_run(mach_port_t clock_port, mach_port_t host_priv)
                                 FLIPC2_BENCH_ITERS);
     bench_flipc2_data_throughput("4096B produce+consume", 4096,
                                 FLIPC2_BENCH_ITERS);
+
+    /* --- Between two processors (#430) --- */
+    if (flipc2_bench_processors() >= 2) {
+        printf("\n--- FLIPC2 between two processors, neither asleep ---\n");
+        bench_flipc2_stream("null desc (flat)", FLIPC2_CREATE_FLAT, 1000000);
+        bench_flipc2_stream("null desc (isolated)", FLIPC2_CREATE_ISOLATED,
+                            1000000);
+    }
 
     /* --- Intra-task RPC (semaphore path) --- */
     printf("\n--- FLIPC2 intra-task RPC (semaphore path) ---\n");
@@ -91,6 +116,10 @@ bench_flipc2_run(mach_port_t clock_port, mach_port_t host_priv)
     bench_flipc2_endpoint_setup();
     bench_flipc2_endpoint_rpc("null RPC (endpoint)",    0, FLIPC2_BENCH_ITERS);
     bench_flipc2_endpoint_rpc("128B RPC (endpoint)",  128, FLIPC2_BENCH_ITERS);
+
+    /* --- The looks before a sleep (#125) --- */
+    printf("\n--- FLIPC2 inter-task RPC, by the looks before a sleep ---\n");
+    bench_flipc2_looks(FLIPC2_BENCH_ITERS);
 
     /* --- Buffer group benchmarks --- */
     printf("\n--- FLIPC2 buffer group benchmarks ---\n");

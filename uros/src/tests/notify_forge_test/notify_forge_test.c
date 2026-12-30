@@ -317,7 +317,7 @@ static void
 arm_pipe(void)
 {
 	mach_port_t		service = MACH_PORT_NULL, entry = MACH_PORT_NULL;
-	mach_port_t		pipe = MACH_PORT_NULL, sem = MACH_PORT_NULL;
+	mach_port_t		pipe = MACH_PORT_NULL;
 	mach_port_t		tok[2] = { MACH_PORT_NULL, MACH_PORT_NULL };
 	mach_port_type_t	type = 0;
 	flipc2_channel_t	ch = 0;
@@ -334,7 +334,7 @@ arm_pipe(void)
 	}
 	/* A pipe of this task's, as pipe() registers one (posix_pipe.c). */
 	if (flipc2_channel_create_ex(PIPE_CHANNEL_SIZE, PIPE_SLOTS,
-				     FLIPC2_CREATE_FLAT, &ch, &sem)
+				     FLIPC2_CREATE_FLAT, &ch)
 	    != FLIPC2_SUCCESS ||
 	    flipc2_channel_make_entry(ch, PIPE_CHANNEL_SIZE,
 				      FLIPC2_ROLE_PRODUCER, &entry)

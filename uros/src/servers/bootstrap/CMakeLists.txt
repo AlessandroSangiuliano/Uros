@@ -914,6 +914,22 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_NET_CONF ${CMAKE_CURRENT_BINARY_DIR}/net.conf)
   file(GENERATE OUTPUT ${_NET_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x01 --leave 0x00ff --leave 0x03\n")
+  # #430: FLIPC v2's own, which GRUB entry 86 reads: the root and what serves it,
+  # for flipc_bench's file to go by the fast path and by Mach -- proc_server because
+  # it is a program of musl, which waits for that one on its way to main() -- and
+  # flipc_test last, whose last line ends the run once flipc_bench's has come too.
+  if(UROS_BUILD_MUSL)
+    set(_FLIPC_BENCH_LINES "cap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\nflipc_bench flipc_bench -k\n")
+    set(_FLIPC_BENCH_FILE "flipc_bench:${_SBIN}/flipc_bench")
+    set(_FLIPC_BENCH_DEP flipc_bench_bin)
+  else()
+    set(_FLIPC_BENCH_LINES "")
+    set(_FLIPC_BENCH_FILE "")
+    set(_FLIPC_BENCH_DEP "")
+  endif()
+  set(_FLIPC_CONF ${CMAKE_CURRENT_BINARY_DIR}/flipc.conf)
+  file(GENERATE OUTPUT ${_FLIPC_CONF}
+       CONTENT "name_server name_server\n${_FLIPC_BENCH_LINES}flipc_test flipc_test\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
@@ -931,6 +947,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             stop.conf:${_STOP_CONF}
             disks.conf:${_DISKS_CONF}
             net.conf:${_NET_CONF}
+            flipc.conf:${_FLIPC_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -1017,6 +1034,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # #981: after the HAL and pipe_server, both of which it sends a
             # forged notification; it waits for their names itself.
             notify_forge_test:${_SBIN}/notify_forge_test
+            # #430: in a list of its own.
+            flipc_test:${_SBIN}/flipc_test
+            ${_FLIPC_BENCH_FILE}
             taskpanic_load:${_SBIN}/taskpanic_load
             # ⚠️ BOTH drivers now, and ahci.so is here for #432 rather than
             # for its own sake.  It was left out under #520 because
@@ -1100,7 +1120,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             ${_CHAR_DEP}
             ${_MUSL_DEP}
             exec_server_bin proc_server_bin pipe_server_bin sig_test_bin
-            notify_forge_test_bin
+            notify_forge_test_bin flipc_test_bin ${_FLIPC_BENCH_DEP}
             pci_function_test_bin
             pci_apart_test_bin
             pci_group_test_bin
@@ -1121,7 +1141,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             modload_test_only_a modload_test_only_b
             edu_probe_module crash_probe_module edu_next_module ahci_probe_module
             virtio_blk_probe_module virtio_net_probe_module
-            ${_DISKS_CONF} ${_NET_CONF}
+            ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin

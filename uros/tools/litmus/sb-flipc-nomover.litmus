@@ -1,0 +1,27 @@
+X86 SB+flipc-nomover
+(*
+ * #933, #430 - before #933: the side that moves its index stores with a plain
+ * MOV, and the other side's order is no help by itself.
+ *
+ * P0 moves its index (`head': a consumer that lets go of a slot, or `tail' for a
+ * producer that commits) and looks whether the other side sleeps.  P1 says that it
+ * is about to sleep, looks at the index once more, and calls the futex, which takes
+ * a lock (an XCHG is as good as any) and compares the index again.
+ *
+ * The bad outcome: P0 saw nobody asleep, and wakes nobody; and the futex found the
+ * index where it was, and P1 sleeps, on a slot that is free.
+ *
+ * Expected verdict: Sometimes -> the sleeper sleeps for good.
+ * => the order on the side that moves the index is NECESSARY.
+ *
+ * See README.md, "The wake of a FLIPC ring".
+ *)
+{ index=0; sleeps=0; bucket=0; }
+ P0               | P1                ;
+ MOV [index],$1   | MOV EAX,$1        ;
+ MOV EBX,[sleeps] | XCHG [sleeps],EAX ;
+                  | MOV EBX,[index]   ;
+                  | MOV ECX,$1        ;
+                  | XCHG [bucket],ECX ;
+                  | MOV EDX,[index]   ;
+exists (0:EBX=0 /\ 1:EDX=0)

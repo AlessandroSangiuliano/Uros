@@ -1,15 +1,15 @@
 Kind: ablation
 Issue: #904
-Takes out: the event counts -- a reader sleeps on FLIPC's prod_tail and a writer on cons_head, as before them, where pipe_server's wake for an end gone does not reach: [44]'s reader of a writer killed asleep sleeps for good, and the watch ends it
+Takes out: the event counts -- a reader sleeps on FLIPC's tail and a writer on its head, as before them, where pipe_server's wake for an end gone does not reach: [44]'s reader of a writer killed asleep sleeps for good, and the watch ends it
 Accel: tcg,kvm
 Run: --entry 14 600 -smp 4
 Expect: musl_test: \[44\] WRONG -- the reader of a pipe whose writer was killed asleep ended -1
 
 diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uros/posix_pipe.c
-index fc47e263..05f08198 100644
+index 964a19367..471caf3b2 100644
 --- a/uros/src/lib/libposix-uros/posix_pipe.c
 +++ b/uros/src/lib/libposix-uros/posix_pipe.c
-@@ -202,21 +202,33 @@ head_pos(flipc2_channel_t ch, uint32_t tail)
+@@ -198,21 +198,37 @@ head_pos(flipc2_channel_t ch, uint32_t tail)
  static void
  wait_for_room(struct uros_pipe_shared *sh, uint32_t ev)
  {
@@ -18,17 +18,19 @@ index fc47e263..05f08198 100644
 -		(void)urmach_futex((unsigned int *)&sh->ev_room,
 -				   URMACH_FUTEX_WAIT, ev, 0, (unsigned int *)0);
 -	__atomic_store_n(&sh->writer_sleeps, 0, __ATOMIC_RELAXED);
-+	/* 904-gone-slept-through: on FLIPC's cons_head, as before them */
-+	struct flipc2_channel_header *hdr = (struct flipc2_channel_header *)
-+		((uint8_t *)sh - PIPE_DATA_OFFSET);
-+	uint32_t seen = hdr->cons_head;
++	/* 904-gone-slept-through: on FLIPC's head, as before them */
++	uint8_t			*ch = (uint8_t *)sh - PIPE_DATA_OFFSET;
++	struct flipc2_producer	*prod = (struct flipc2_producer *)
++					(ch + FLIPC2_FLAT_PROD_OFFSET);
++	struct flipc2_consumer	*cons = (struct flipc2_consumer *)
++					(ch + FLIPC2_FLAT_CONS_OFFSET);
++	uint32_t		seen = cons->head;
 +
 +	(void)ev;
-+	hdr->prod_sleeping = 1;
-+	FLIPC2_FULL_FENCE();
-+	if (hdr->cons_head == seen && !sh->readers_gone)
-+		(void)FLIPC2_FUTEX_WAIT(&hdr->cons_head, seen, 0);
-+	hdr->prod_sleeping = 0;
++	if (flipc2_about_to_sleep(&prod->sleepers, &cons->head) == seen &&
++	    !sh->readers_gone)
++		(void)FLIPC2_FUTEX_WAIT(&cons->head, seen, 0);
++	flipc2_awake(&prod->sleepers);
  }
  
  static void
@@ -39,17 +41,19 @@ index fc47e263..05f08198 100644
 -		(void)urmach_futex((unsigned int *)&sh->ev_data,
 -				   URMACH_FUTEX_WAIT, ev, 0, (unsigned int *)0);
 -	__atomic_store_n(&sh->reader_sleeps, 0, __ATOMIC_RELAXED);
-+	/* 904-gone-slept-through: on FLIPC's prod_tail, as before them */
-+	struct flipc2_channel_header *hdr = (struct flipc2_channel_header *)
-+		((uint8_t *)sh - PIPE_DATA_OFFSET);
-+	uint32_t head = hdr->cons_head;
++	/* 904-gone-slept-through: on FLIPC's tail, as before them */
++	uint8_t			*ch = (uint8_t *)sh - PIPE_DATA_OFFSET;
++	struct flipc2_producer	*prod = (struct flipc2_producer *)
++					(ch + FLIPC2_FLAT_PROD_OFFSET);
++	struct flipc2_consumer	*cons = (struct flipc2_consumer *)
++					(ch + FLIPC2_FLAT_CONS_OFFSET);
++	uint32_t		head = cons->head;
 +
 +	(void)ev;
-+	hdr->cons_sleeping = 1;
-+	FLIPC2_FULL_FENCE();
-+	if (hdr->prod_tail == head && !sh->writers_gone)
-+		(void)FLIPC2_FUTEX_WAIT(&hdr->prod_tail, head, 0);
-+	hdr->cons_sleeping = 0;
++	if (flipc2_about_to_sleep(&cons->sleepers, &prod->tail) == head &&
++	    !sh->writers_gone)
++		(void)FLIPC2_FUTEX_WAIT(&prod->tail, head, 0);
++	flipc2_awake(&cons->sleepers);
  }
  
  /* A reader released a descriptor: room for a writer that waits for it. */

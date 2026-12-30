@@ -54,6 +54,20 @@ vfs_flipc_set_enabled(int on)
     vfs_flipc_enabled = on ? 1 : 0;
 }
 
+/* Requests that went by a channel, on all of them (#430): the fast path falls back
+ * to Mach without a word, and this is how whoever measures it knows that it did
+ * not.  Read at rest. */
+unsigned long long
+vfs_flipc_requests(void)
+{
+    unsigned long long n = 0;
+    int i;
+
+    for (i = 0; i < VFS_FLIPC_MAX_CONN; i++)
+        n += vfs_flipc_conns[i].seq;
+    return n;
+}
+
 /*
  * Find (or lazily connect) the FLIPC channel for 'fs_port'.  Returns a
  * connected conn, or NULL when the server has no fast-path / connect

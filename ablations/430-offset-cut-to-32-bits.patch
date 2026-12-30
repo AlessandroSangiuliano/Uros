@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #430
+Takes out: the upper half of an offset in a buffer group as it is measured -- one of 4 GiB and 8 bytes is found to be 8, and the pointer is 4 GiB past the pool
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[4\] a pool of 39 slots .* 2 of 7 places outside a slot taken for one, .* -- WRONG
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..4cb02e78d 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -1015,7 +1015,7 @@ flipc2_bufgroup_data(flipc2_bufgroup_t bg, uint64_t offset)
+ static inline void *
+ flipc2_bufgroup_data_safe(flipc2_bufgroup_t bg, uint64_t offset, uint64_t length)
+ {
+-    if (offset >= bg->data_size || length > bg->slot_size ||
++    if ((uint32_t)offset >= bg->data_size || length > bg->slot_size ||
+         (uint32_t)offset % bg->slot_stride > bg->slot_size - (uint32_t)length)
+         return (void *)0;
+     return (void *)(bg->data + offset);

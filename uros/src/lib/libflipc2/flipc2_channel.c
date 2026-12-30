@@ -24,15 +24,15 @@
  * Channel setup (slow path): create, accept, destroy.
  *
  * Sharing model:
- *   - channel_create() allocates and initializes the shared region + semaphore
+ *   - channel_create() allocates and initializes the shared region
  *   - For intra-task (threads): both producer and consumer call
  *     flipc2_channel_attach() with the same base address
  *   - For inter-task (parent/child): the child inherits the VM mapping
  *     and attaches with the inherited address
- *   - For inter-task (unrelated): the creator sends the base address and
- *     channel size via Mach IPC, the peer uses vm_read/vm_remap
- *   - The semaphore port is stored in the header and usable by any task
- *     that has the mapping
+ *   - For inter-task (unrelated): the creator makes a memory entry for the
+ *     peer's role, and the peer maps it (#911)
+ *   - Who waits sleeps on the index that the other moves (#324): there is no
+ *     port to share
  */
 
 #include <flipc2.h>
@@ -40,6 +40,7 @@
 #include <mach/mach_traps.h>
 #include <mach/mach_port.h>
 #include <mach/mach_host.h>	/* urmach_make_memory_entry() (#911) */
+#include <mach/host_info.h>
 #include <mach_init.h>		/* vm_page_size (#911) */
 #include <string.h>
 
@@ -49,117 +50,107 @@ is_power_of_2(uint32_t n)
     return n != 0 && (n & (n - 1)) == 0;
 }
 
-static void
-flipc2_init_header(struct flipc2_channel_header *hdr,
-                   uint32_t channel_size,
-                   uint32_t ring_entries,
-                   uint32_t flags)
+/* The offset of the ring, by layout. */
+static uint32_t
+flipc2_ring_offset(uint32_t layout)
 {
-    uint32_t ring_offset;
-    uint32_t ring_size = ring_entries * FLIPC2_DESC_SIZE;
-    uint32_t data_offset;
-    uint32_t data_size;
-    uint32_t layout;
-
-    memset(hdr, 0, channel_size);
-
-    if (flags & FLIPC2_CREATE_ISOLATED) {
-        layout      = FLIPC2_LAYOUT_ISOLATED;
-        ring_offset = FLIPC2_ISO_RING_OFFSET;
-    } else {
-        layout      = FLIPC2_LAYOUT_FLAT;
-        ring_offset = FLIPC2_HEADER_SIZE;
-    }
-    data_offset = ring_offset + ring_size;
-    data_size   = channel_size - data_offset;
-
-    hdr->magic        = FLIPC2_MAGIC;
-    hdr->version      = FLIPC2_VERSION;
-    hdr->channel_size = channel_size;
-    hdr->ring_offset  = ring_offset;
-    hdr->ring_entries = ring_entries;
-    hdr->ring_mask    = ring_entries - 1;
-    hdr->data_offset  = data_offset;
-    hdr->data_size    = data_size;
-    hdr->desc_size    = FLIPC2_DESC_SIZE;
-    hdr->layout_flags = layout;
-
-    if (layout == FLIPC2_LAYOUT_ISOLATED) {
-        /*
-         * Volatile fields live on separate pages.
-         * Producer page at offset 4096, consumer page at 8192.
-         */
-        uint8_t *base = (uint8_t *)hdr;
-        volatile uint32_t *pp = (volatile uint32_t *)(base + FLIPC2_ISO_PROD_OFFSET);
-        volatile uint32_t *cp = (volatile uint32_t *)(base + FLIPC2_ISO_CONS_OFFSET);
-        pp[0] = 0;  /* prod_tail */
-        pp[1] = 0;  /* prod_sleeping */
-        pp[6] = 1;  /* #124 wakeup_thresh — default = wake on every commit */
-        pp[7] = 0;  /* #126 prod_reserved (MPSC slot allocator)            */
-        cp[0] = 0;  /* cons_head */
-        cp[1] = 0;  /* cons_sleeping */
-    } else {
-        hdr->prod_tail     = 0;
-        hdr->prod_sleeping = 0;
-        hdr->wakeup_thresh = 1;  /* #124 default */
-        hdr->cons_head     = 0;
-        hdr->cons_sleeping = 0;
-        hdr->prod_total    = 0;
-        hdr->cons_total    = 0;
-        hdr->wakeups       = 0;
-        hdr->prod_reserved = 0;  /* #126 MPSC slot allocator */
-    }
+    return layout == FLIPC2_LAYOUT_ISOLATED ? FLIPC2_ISO_RING_OFFSET
+                                            : FLIPC2_HEADER_SIZE;
 }
 
-static void
-flipc2_init_handle(struct flipc2_channel *ch,
-                   struct flipc2_channel_header *hdr)
+/*
+ * Whether a header, read into this task's own memory, says a channel that can be.
+ * `mapped' is how much of it is mapped, or 0 where the caller cannot say.
+ */
+static flipc2_return_t
+flipc2_header_check(const struct flipc2_channel_header *h, uint32_t mapped)
 {
-    uint8_t *base = (uint8_t *)hdr;
+    if (h->magic != FLIPC2_MAGIC || h->version != FLIPC2_VERSION)
+        return FLIPC2_ERR_NOT_CONNECTED;
+    if (h->layout_flags != FLIPC2_LAYOUT_FLAT &&
+        h->layout_flags != FLIPC2_LAYOUT_ISOLATED)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    if (h->desc_size != FLIPC2_DESC_SIZE ||
+        !is_power_of_2(h->ring_entries) ||
+        h->ring_entries < FLIPC2_RING_ENTRIES_MIN ||
+        h->ring_entries > FLIPC2_RING_ENTRIES_MAX ||
+        h->ring_mask != h->ring_entries - 1)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    if (h->channel_size < FLIPC2_CHANNEL_SIZE_MIN ||
+        h->channel_size > FLIPC2_CHANNEL_SIZE_MAX ||
+        (mapped != 0 && h->channel_size > mapped))
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    if (h->ring_offset != flipc2_ring_offset(h->layout_flags) ||
+        h->data_offset != h->ring_offset + h->ring_entries * FLIPC2_DESC_SIZE ||
+        h->data_offset > h->channel_size ||
+        h->data_size != h->channel_size - h->data_offset ||
+        (h->layout_flags == FLIPC2_LAYOUT_ISOLATED &&
+         h->channel_size < FLIPC2_CHANNEL_SIZE_MIN_ISOLATED))
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    return FLIPC2_SUCCESS;
+}
 
-    ch->hdr  = hdr;
-    ch->ring = (struct flipc2_desc *)(base + hdr->ring_offset);
-    ch->data = base + hdr->data_offset;
-    ch->mem_port = MACH_PORT_NULL;
-    ch->conn_token = MACH_PORT_NULL;
+/*
+ * What flipc2_looks() holds a wait to: as many looks as it is given, or none where
+ * there is one processor, as libpthreads' locks do.  Asked of the kernel once; two
+ * threads that ask at once hear the same.
+ */
+static uint32_t
+flipc2_most_looks(void)
+{
+    static uint32_t processors;
+    host_basic_info_data_t hi;
+    mach_msg_type_number_t count = HOST_BASIC_INFO_COUNT;
+    mach_port_t host;
 
-    /* Cache constants from header */
-    ch->ring_entries = hdr->ring_entries;
-    ch->ring_mask    = hdr->ring_mask;
-    ch->data_size    = hdr->data_size;		/* #715: the peer's to change after */
-
-    /* Set up direct pointers based on layout */
-    if (hdr->layout_flags & FLIPC2_LAYOUT_ISOLATED) {
-        uint8_t *pp = base + FLIPC2_ISO_PROD_OFFSET;
-        uint8_t *cp = base + FLIPC2_ISO_CONS_OFFSET;
-        ch->prod_tail     = (volatile uint32_t *)(pp + 0);
-        ch->prod_sleeping = (volatile uint32_t *)(pp + 4);
-        ch->prod_total    = (volatile uint64_t *)(pp + 8);
-        ch->wakeups       = (volatile uint64_t *)(pp + 16);
-        ch->wakeup_thresh = (volatile uint32_t *)(pp + 24);  /* #124 */
-        ch->prod_reserved = (volatile uint32_t *)(pp + 28);  /* #126 */
-        ch->cons_head     = (volatile uint32_t *)(cp + 0);
-        ch->cons_sleeping = (volatile uint32_t *)(cp + 4);
-        ch->cons_total    = (volatile uint64_t *)(cp + 8);
-    } else {
-        ch->prod_tail     = &hdr->prod_tail;
-        ch->prod_sleeping = &hdr->prod_sleeping;
-        ch->prod_total    = &hdr->prod_total;
-        ch->wakeups       = &hdr->wakeups;
-        ch->wakeup_thresh = &hdr->wakeup_thresh;             /* #124 */
-        ch->prod_reserved = &hdr->prod_reserved;             /* #126 */
-        ch->cons_head     = &hdr->cons_head;
-        ch->cons_sleeping = &hdr->cons_sleeping;
-        ch->cons_total    = &hdr->cons_total;
+    if (processors == 0) {
+        host = mach_host_self();
+        processors = host_info(host, HOST_BASIC_INFO, (host_info_t)&hi, &count)
+                     == KERN_SUCCESS && hi.avail_cpus > 1 ? 2 : 1;
+        (void)mach_port_deallocate(mach_task_self(), host);
     }
+    return processors > 1 ? (uint32_t)-1 : 0;
+}
 
-    ch->cached_cons_head = 0;
-    ch->cached_prod_tail = 0;
-    ch->mapped_size = 0;
+/*
+ * A handle for the channel at `base', whose header `h' is, read and checked.  NULL
+ * for no memory.
+ */
+static struct flipc2_channel *
+flipc2_handle(uint8_t *base, const struct flipc2_channel_header *h)
+{
+    struct flipc2_channel *ch;
+
+    if (vm_allocate(mach_task_self(), (vm_address_t *)&ch,
+                    sizeof(struct flipc2_channel), TRUE) != KERN_SUCCESS)
+        return (struct flipc2_channel *)0;
+
+    ch->hdr  = (struct flipc2_channel_header *)base;
+    ch->ring = (struct flipc2_desc *)(base + h->ring_offset);
+    ch->data = base + h->data_offset;
+    if (h->layout_flags == FLIPC2_LAYOUT_ISOLATED) {
+        ch->prod = (struct flipc2_producer *)(base + FLIPC2_ISO_PROD_OFFSET);
+        ch->cons = (struct flipc2_consumer *)(base + FLIPC2_ISO_CONS_OFFSET);
+    } else {
+        ch->prod = (struct flipc2_producer *)(base + FLIPC2_FLAT_PROD_OFFSET);
+        ch->cons = (struct flipc2_consumer *)(base + FLIPC2_FLAT_CONS_OFFSET);
+    }
+    ch->channel_size = h->channel_size;
+    ch->ring_entries = h->ring_entries;
+    ch->ring_mask    = h->ring_mask;
+    ch->data_size    = h->data_size;
+    /* A full ring to the one and an empty one to the other, whatever this handle
+     * is for, so that it looks before it says anything (#430).  They began at 0,
+     * and where the channel's indices had just come round 2^32, or were about to,
+     * there was room that was not and descriptors that nobody had written. */
+    ch->cached_cons_head = ch->prod->tail - h->ring_entries;
+    ch->cached_prod_tail = ch->cons->head;
     ch->spurious_wakeups = 0;
-    ch->sem_port = hdr->wakeup_sem;
-    ch->sem_port_prod = hdr->wakeup_sem_prod;
-    ch->bufgroup = (void *)0;
+    ch->most_looks  = flipc2_most_looks();
+    ch->mapped_size = 0;
+    ch->conn_token  = MACH_PORT_NULL;
+    ch->bufgroup    = (struct flipc2_bufgroup *)0;
+    return ch;
 }
 
 /*
@@ -173,19 +164,13 @@ flipc2_channel_create_ex(
     uint32_t            channel_size,
     uint32_t            ring_entries,
     uint32_t            flags,
-    flipc2_channel_t   *channel,
-    mach_port_t        *sem_port)
+    flipc2_channel_t   *channel)
 {
-    kern_return_t       kr;
-    vm_address_t        addr;
-    mach_port_t         sem;
+    struct flipc2_channel_header h;
     struct flipc2_channel *ch;
-    struct flipc2_channel_header *hdr;
-    uint32_t            ring_size;
-    uint32_t            ring_offset;
-    uint32_t            min_size;
+    vm_address_t        addr = 0;
 
-    if (!channel || !sem_port)
+    if (!channel)
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
     if (channel_size < FLIPC2_CHANNEL_SIZE_MIN ||
@@ -197,79 +182,89 @@ flipc2_channel_create_ex(
         ring_entries > FLIPC2_RING_ENTRIES_MAX)
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
-    ring_size = ring_entries * FLIPC2_DESC_SIZE;
-
-    if (flags & FLIPC2_CREATE_ISOLATED) {
-        ring_offset = FLIPC2_ISO_RING_OFFSET;
-        if (channel_size < FLIPC2_CHANNEL_SIZE_MIN_ISOLATED)
-            return FLIPC2_ERR_SIZE_ALIGNMENT;
-    } else {
-        ring_offset = FLIPC2_HEADER_SIZE;
-    }
-
-    min_size = ring_offset + ring_size;
-    if (channel_size < min_size)
+    memset(&h, 0, sizeof h);
+    h.magic        = FLIPC2_MAGIC;
+    h.version      = FLIPC2_VERSION;
+    h.layout_flags = (flags & FLIPC2_CREATE_ISOLATED) ? FLIPC2_LAYOUT_ISOLATED
+                                                      : FLIPC2_LAYOUT_FLAT;
+    h.channel_size = channel_size;
+    h.ring_offset  = flipc2_ring_offset(h.layout_flags);
+    h.ring_entries = ring_entries;
+    h.ring_mask    = ring_entries - 1;
+    h.data_offset  = h.ring_offset + ring_entries * FLIPC2_DESC_SIZE;
+    h.desc_size    = FLIPC2_DESC_SIZE;
+    if (channel_size < h.data_offset ||
+        (h.layout_flags == FLIPC2_LAYOUT_ISOLATED &&
+         channel_size < FLIPC2_CHANNEL_SIZE_MIN_ISOLATED))
         return FLIPC2_ERR_SIZE_ALIGNMENT;
+    h.data_size    = channel_size - h.data_offset;
 
-    /* Allocate shared memory region */
-    addr = 0;
-    kr = vm_allocate(mach_task_self(), &addr, channel_size, TRUE);
-    if (kr != KERN_SUCCESS)
+    /* The shared region, which comes zeroed: both indices at 0, nobody asleep. */
+    if (vm_allocate(mach_task_self(), &addr, channel_size, TRUE)
+        != KERN_SUCCESS)
         return FLIPC2_ERR_RESOURCE_SHORTAGE;
-
-    /* Wire the memory so it won't be paged out (best-effort) */
-    (void)vm_wire(mach_host_self(), mach_task_self(), addr, channel_size,
-                  VM_PROT_READ | VM_PROT_WRITE);
-
-    /* #324: the per-channel adaptive-wakeup block/wake is now a futex on
-     * the shared ring counters (see flipc2.h), so no Mach semaphore is
-     * allocated here.  The sem_port out-param and the header's wakeup_sem*
-     * fields are kept for ABI stability and read MACH_PORT_NULL.  (The
-     * pollset's cross-task multi-channel wait is also a futex since #325 —
-     * urmach_futex_waitv on every channel's prod_tail — so no doorbell
-     * semaphore is needed there either.) */
-    sem = MACH_PORT_NULL;
-
-    /* Initialize header */
-    hdr = (struct flipc2_channel_header *)addr;
-    flipc2_init_header(hdr, channel_size, ring_entries, flags);
-    hdr->wakeup_sem = MACH_PORT_NULL;
-    hdr->wakeup_sem_prod = MACH_PORT_NULL;
-
-    /* Allocate the handle */
-    kr = vm_allocate(mach_task_self(), (vm_address_t *)&ch,
-                     sizeof(struct flipc2_channel), TRUE);
-    if (kr != KERN_SUCCESS) {
-        vm_deallocate(mach_task_self(), addr, channel_size);
+    ch = flipc2_handle((uint8_t *)addr, &h);
+    if (!ch) {
+        (void)vm_deallocate(mach_task_self(), addr, channel_size);
         return FLIPC2_ERR_RESOURCE_SHORTAGE;
     }
+    *ch->hdr = h;
+    ch->cons->wakeup_thresh = 1;        /* #124: woken by any descriptor */
 
-    flipc2_init_handle(ch, hdr);
-
-    *channel  = ch;
-    *sem_port = sem;
-
+    *channel = ch;
     return FLIPC2_SUCCESS;
 }
 
 /*
  * flipc2_channel_create — Allocate and initialize a new channel.
  *
- * Default is isolated layout (page-aligned sections, better cache behavior).
+ * Default is isolated layout (page-aligned sections).
  * Use flipc2_channel_create_ex with FLIPC2_CREATE_FLAT for flat layout.
  */
 flipc2_return_t
 flipc2_channel_create(
     uint32_t            channel_size,
     uint32_t            ring_entries,
-    flipc2_channel_t   *channel,
-    mach_port_t        *sem_port)
+    flipc2_channel_t   *channel)
 {
     if (channel_size < FLIPC2_CHANNEL_SIZE_MIN_ISOLATED)
         channel_size = FLIPC2_CHANNEL_SIZE_MIN_ISOLATED;
     return flipc2_channel_create_ex(channel_size, ring_entries,
-                                    FLIPC2_CREATE_ISOLATED,
-                                    channel, sem_port);
+                                    FLIPC2_CREATE_ISOLATED, channel);
+}
+
+/*
+ * The header at `base' read once, checked as it was read, and made a handle of
+ * (#928): the peer may write it all the while, and what it says after that is
+ * nothing to this handle.
+ */
+static flipc2_return_t
+flipc2_attach(
+    vm_address_t        base,
+    uint32_t            mapped,
+    flipc2_channel_t   *channel)
+{
+    struct flipc2_channel_header h;
+    const volatile uint32_t *from = (const volatile uint32_t *)base;
+    uint32_t            words[sizeof h / sizeof(uint32_t)];
+    flipc2_return_t     ret;
+    unsigned int        i;
+
+    if (!base || !channel)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+
+    for (i = 0; i < sizeof words / sizeof words[0]; i++)
+        words[i] = from[i];
+    memcpy(&h, words, sizeof h);
+    ret = flipc2_header_check(&h, mapped);
+    if (ret != FLIPC2_SUCCESS)
+        return ret;
+
+    *channel = flipc2_handle((uint8_t *)base, &h);
+    if (!*channel)
+        return FLIPC2_ERR_RESOURCE_SHORTAGE;
+    (*channel)->mapped_size = mapped;
+    return FLIPC2_SUCCESS;
 }
 
 /*
@@ -278,97 +273,36 @@ flipc2_channel_create(
  * Used by:
  *   - Intra-task: another thread in the same task
  *   - Inter-task: child task that inherited the VM mapping
- *   - Inter-task: peer that received the address + mapped via vm_remap
  */
 flipc2_return_t
 flipc2_channel_attach(
     vm_address_t        base_addr,
     flipc2_channel_t   *channel)
 {
-    kern_return_t       kr;
-    struct flipc2_channel *ch;
-    struct flipc2_channel_header *hdr;
-
-    if (!base_addr || !channel)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    hdr = (struct flipc2_channel_header *)base_addr;
-
-    /* Validate the header */
-    if (hdr->magic != FLIPC2_MAGIC || hdr->version != FLIPC2_VERSION)
-        return FLIPC2_ERR_NOT_CONNECTED;
-
-    /* Validate header field consistency */
-    if (!is_power_of_2(hdr->ring_entries) ||
-        hdr->ring_entries < FLIPC2_RING_ENTRIES_MIN ||
-        hdr->ring_entries > FLIPC2_RING_ENTRIES_MAX)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    if (hdr->ring_mask != hdr->ring_entries - 1)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    /* Validate offsets based on layout */
-    if (hdr->layout_flags & FLIPC2_LAYOUT_ISOLATED) {
-        if (hdr->ring_offset != FLIPC2_ISO_RING_OFFSET)
-            return FLIPC2_ERR_INVALID_ARGUMENT;
-        if (hdr->data_offset != FLIPC2_ISO_RING_OFFSET +
-            hdr->ring_entries * FLIPC2_DESC_SIZE)
-            return FLIPC2_ERR_INVALID_ARGUMENT;
-        if (hdr->channel_size < FLIPC2_CHANNEL_SIZE_MIN_ISOLATED)
-            return FLIPC2_ERR_INVALID_ARGUMENT;
-    } else {
-        if (hdr->ring_offset != FLIPC2_HEADER_SIZE)
-            return FLIPC2_ERR_INVALID_ARGUMENT;
-        if (hdr->data_offset != FLIPC2_HEADER_SIZE +
-            hdr->ring_entries * FLIPC2_DESC_SIZE)
-            return FLIPC2_ERR_INVALID_ARGUMENT;
-    }
-
-    if (hdr->channel_size < hdr->data_offset)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    /* Allocate the handle */
-    kr = vm_allocate(mach_task_self(), (vm_address_t *)&ch,
-                     sizeof(struct flipc2_channel), TRUE);
-    if (kr != KERN_SUCCESS)
-        return FLIPC2_ERR_RESOURCE_SHORTAGE;
-
-    flipc2_init_handle(ch, hdr);
-
-    *channel = ch;
-
-    return FLIPC2_SUCCESS;
+    return flipc2_attach(base_addr, 0, channel);
 }
 
 /*
  * flipc2_channel_destroy — Tear down channel and release resources.
  *
- * Only the creator should call this (it destroys the semaphore and
- * deallocates the shared memory).  Peers should call
+ * Only the creator should call this.  Peers should call
  * flipc2_channel_detach() instead.
  */
 flipc2_return_t
 flipc2_channel_destroy(
     flipc2_channel_t    channel)
 {
-    struct flipc2_channel_header *hdr;
-    uint32_t size;
-
     if (!channel || !channel->hdr)
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
-    hdr  = channel->hdr;
-    size = hdr->channel_size;
+    /* Invalidate magic so that nobody attaches to a dead channel */
+    __atomic_store_n(&channel->hdr->magic, 0, __ATOMIC_RELEASE);
 
-    /* Invalidate magic so stale handles detect a dead channel */
-    hdr->magic = 0;
-    FLIPC2_WRITE_FENCE();
-
-    /* #324: no per-channel semaphores to destroy (block/wake is a futex
-     * on the shared ring counters). */
-
-    /* Unmap shared memory */
-    vm_deallocate(mach_task_self(), (vm_address_t)hdr, size);
+    /* 🔴 Unmap as much as was made, by this handle (#430).  The size was read
+     * from the header, which the peer of a flat channel writes: it could have
+     * this task unmap what lies past the channel. */
+    vm_deallocate(mach_task_self(), (vm_address_t)channel->hdr,
+                  channel->channel_size);
 
     /* Free the handle */
     vm_deallocate(mach_task_self(), (vm_address_t)channel,
@@ -408,9 +342,9 @@ flipc2_channel_detach(
 /*
  * flipc2_channel_attach_remote — Attach for inter-task peers with owned mapping.
  *
- * Like flipc2_channel_attach, but records mapped_size so that
- * flipc2_channel_detach() will vm_deallocate the shared memory.
- * Use this when the peer has its own vm_remap'd mapping.
+ * Like flipc2_channel_attach, for a peer that has a mapping of its own of
+ * mapped_size bytes: flipc2_channel_detach() will vm_deallocate it, and a header
+ * that says that the channel is larger is refused (#928).
  */
 flipc2_return_t
 flipc2_channel_attach_remote(
@@ -418,14 +352,9 @@ flipc2_channel_attach_remote(
     uint32_t            mapped_size,
     flipc2_channel_t   *channel)
 {
-    flipc2_return_t ret;
-
-    ret = flipc2_channel_attach(base_addr, channel);
-    if (ret != FLIPC2_SUCCESS)
-        return ret;
-
-    (*channel)->mapped_size = mapped_size;
-    return FLIPC2_SUCCESS;
+    if (mapped_size == 0)
+        return FLIPC2_ERR_INVALID_ARGUMENT;
+    return flipc2_attach(base_addr, mapped_size, channel);
 }
 
 /*
@@ -476,7 +405,7 @@ flipc2_channel_share(
     target_addr = 0;
     kr = vm_remap(target_task,
                   &target_addr,
-                  channel->hdr->channel_size,
+                  channel->channel_size,
                   0,             /* mask */
                   TRUE,          /* anywhere */
                   mach_task_self(),
@@ -490,13 +419,20 @@ flipc2_channel_share(
 
     /* Verify the mapping has the protections we need */
     if (!(cur_prot & VM_PROT_READ) || !(cur_prot & VM_PROT_WRITE)) {
-        vm_deallocate(target_task, target_addr,
-                      channel->hdr->channel_size);
+        vm_deallocate(target_task, target_addr, channel->channel_size);
         return FLIPC2_ERR_MAP_FAILED;
     }
 
     *out_addr = target_addr;
     return FLIPC2_SUCCESS;
+}
+
+/* By where this handle has the producer's part, and not by the header. */
+static int
+flipc2_is_isolated(const struct flipc2_channel *channel)
+{
+    return (uint8_t *)channel->prod ==
+           (uint8_t *)channel->hdr + FLIPC2_ISO_PROD_OFFSET;
 }
 
 /*
@@ -552,7 +488,7 @@ flipc2_channel_share_isolated(
     if (!channel || !channel->hdr || !out_addr)
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
-    if (!(channel->hdr->layout_flags & FLIPC2_LAYOUT_ISOLATED))
+    if (!flipc2_is_isolated(channel))
         return FLIPC2_ERR_INVALID_ARGUMENT;
 
     if (target_role != FLIPC2_ROLE_PRODUCER &&
@@ -564,7 +500,7 @@ flipc2_channel_share_isolated(
     if (ret != FLIPC2_SUCCESS)
         return ret;
 
-    cs = channel->hdr->channel_size;
+    cs = channel->channel_size;
 
     /* Determine protections based on role */
     flipc2_role_protections(target_role, &prod_prot, &cons_prot, &ring_prot);
@@ -649,7 +585,7 @@ flipc2_channel_make_entry(
         ends[i] = 0;
         prots[i] = VM_PROT_NONE;
     }
-    if (channel->hdr->layout_flags & FLIPC2_LAYOUT_ISOLATED) {
+    if (flipc2_is_isolated(channel)) {
         if (span <= FLIPC2_ISO_RING_OFFSET)
             return FLIPC2_ERR_INVALID_ARGUMENT;
         flipc2_role_protections(role, &prod_prot, &cons_prot, &ring_prot);
@@ -671,56 +607,6 @@ flipc2_channel_make_entry(
 }
 
 /*
- * flipc2_semaphore_share — Insert a semaphore port into another task.
- *
- * Gives the target task a send right to the semaphore under the
- * specified port name.  Used during inter-task channel setup so
- * the child task can call semaphore_signal/semaphore_wait.
- */
-flipc2_return_t
-flipc2_semaphore_share(
-    mach_port_t         sem,
-    mach_port_t         target_task,
-    mach_port_t         target_name)
-{
-    kern_return_t   kr;
-
-    /* #324: a NULL wakeup port is the normal case now — block/wake is a
-     * futex on the shared ring memory, so there is no port to hand to the
-     * peer.  Nothing to share, succeed. */
-    if (sem == MACH_PORT_NULL)
-        return FLIPC2_SUCCESS;
-    if (target_task == MACH_PORT_NULL)
-        return FLIPC2_ERR_INVALID_ARGUMENT;
-
-    kr = mach_port_insert_right(target_task,
-                                target_name,
-                                sem,
-                                MACH_MSG_TYPE_COPY_SEND);
-    if (kr != KERN_SUCCESS)
-        return FLIPC2_ERR_KERNEL;
-
-    return FLIPC2_SUCCESS;
-}
-
-/*
- * flipc2_channel_set_semaphores — Override per-handle semaphore port names.
- *
- * For inter-task peers: after flipc2_channel_attach_remote(), call
- * this to set the correct local IPC-space port names.  The inline
- * fast-path functions use these port names for semaphore_signal/wait.
- */
-void
-flipc2_channel_set_semaphores(
-    flipc2_channel_t    ch,
-    mach_port_t         sem,
-    mach_port_t         sem_prod)
-{
-    ch->sem_port      = sem;
-    ch->sem_port_prod = sem_prod;
-}
-
-/*
  * flipc2_channel_set_wakeup_threshold (#124) — configure how many
  * pending descriptors the producer must accumulate before signalling
  * a sleeping consumer.  Default is 1 (current behaviour, wake on
@@ -730,13 +616,13 @@ flipc2_channel_set_semaphores(
  * flipc2_consume_wait_timed so the consumer eventually drains a
  * short tail-batch the threshold suppresses.
  *
- * thresh = 0 is treated as 1.  Stored in the shared header so both
- * peers see the same value; safe to call from either side.
+ * thresh = 0 is treated as 1.  It is among what the consumer writes, and is the
+ * consumer's to call: the producer of an isolated channel cannot write there.
  */
 void
 flipc2_channel_set_wakeup_threshold(flipc2_channel_t ch, uint32_t thresh)
 {
     if (thresh == 0)
         thresh = 1;
-    *ch->wakeup_thresh = thresh;
+    ch->cons->wakeup_thresh = thresh;
 }

@@ -36,44 +36,20 @@
 #define FLIPC2_WARMUP_ITERS     100
 #define FLIPC2_BENCH_ITERS      10000
 /*
- * Spin count before the adaptive wait falls back to the Mach semaphore.
- *
- * Kept at 0 so the RPC benchmarks deterministically exercise the kernel's
- * semaphore sleep/wakeup + context-switch path (~8 us/wakeup on the SMP
- * build) — the worst case.  (The old "cthreads are cooperative: spin is
- * useless" rationale is stale: userland has run preemptive 1:1 pthreads
- * since #82, so spinning is no longer inherently pointless.)
- *
- * Real drivers use FLIPC2_SPIN_DEFAULT: when both peers spin AND the
- * scheduler places them on separate CPUs, the reply is caught in userspace
- * with no trap (measured ~216 ns for 128B intra RPC — FLIPC's hand-rolled
- * futex fast-path).  But a blanket spin here is net-negative: on a single
- * CPU, and against the non-spinning inter-task child echo, it only burns
- * cycles before the inevitable sleep (UP intra-null jumps to ~100 us).  So
- * the spin-vs-sleep recovery is a scheduler/placement matter (#319), not a
- * benchmark knob — the floor itself lives in the kernel semaphore path.
+ * How many looks a wait makes at the ring before it sleeps on the futex: none, so
+ * that the RPC benchmarks measure a sleep, a wake and the switch between them, the
+ * worst case, and the same one every time.  Drivers and libvfs give
+ * FLIPC2_SPIN_DEFAULT, and catch the answer of a peer that runs on another
+ * processor with no trap; what those 4096 looks are when it does not come is 72 us
+ * on a Ryzen 5 4600H, 133 and 62 on the P and the E cores of an i9-13900K and 210 on
+ * an i7-7700HQ, on the metal, and 37 in a KVM guest of the last (#430), against 2 for
+ * the sleep.  On one processor a wait makes none (flipc2_looks()); on more, how many
+ * is #125's.
  */
 #define FLIPC2_BENCH_SPIN       0
 #define FLIPC2_BENCH_CHAN_SIZE  (64 * 1024)
 #define FLIPC2_BENCH_RING_ENTRIES 256
 #define FLIPC2_CHILD_STACK_SIZE (64 * 1024)
-
-/* Well-known child port names (must not collide with ipc_bench's) */
-/*
- * 🔴 Same defect as ipc_bench.c's pair, same fix (#552): 0x2503 and 0x2603 are
- * indices 37 and 38 where the generation is eight bits wide and index 9 TWICE
- * where it is ten.  Built from indices, and the assertion is what keeps it
- * true on a target whose field is a third width.
- */
-#define FLIPC2_CHILD_SEM_FWD_INDEX  0x25
-#define FLIPC2_CHILD_SEM_REV_INDEX  0x26
-#define FLIPC2_CHILD_SEM_FWD   ((mach_port_t) MACH_PORT_MAKE(FLIPC2_CHILD_SEM_FWD_INDEX, 0))
-#define FLIPC2_CHILD_SEM_REV   ((mach_port_t) MACH_PORT_MAKE(FLIPC2_CHILD_SEM_REV_INDEX, 0))
-
-_Static_assert(MACH_PORT_INDEX(FLIPC2_CHILD_SEM_FWD)
-	    != MACH_PORT_INDEX(FLIPC2_CHILD_SEM_REV),
-	"the two child semaphore names land on one entry: this target's "
-	"generation field swallows the difference between the indices");
 
 /* Game simulation constants */
 #define GAME_DRAW_CMDS_PER_FRAME  60
@@ -112,8 +88,6 @@ struct flipc2_pair {
     flipc2_channel_t    rev_ch;
     flipc2_channel_t    fwd_peer;
     flipc2_channel_t    rev_peer;
-    mach_port_t         fwd_sem;
-    mach_port_t         rev_sem;
 };
 
 int  flipc2_pair_create(struct flipc2_pair *p, const char *label);
@@ -137,29 +111,20 @@ void  flipc2_stop_echo(struct flipc2_echo_args *args, flipc2_channel_t fwd_ch,
 /*  Inter-task helpers (flipc2_bench_inter.c)                          */
 /* ------------------------------------------------------------------ */
 
-/* Args struct for child echo task (shared via inherited memory) */
+/* What a child echo task is told: where it has the channels, and the pool. */
 struct flipc2_child_args {
     vm_address_t    fwd_base;
     vm_address_t    rev_base;
-    uint32_t        ring_offset;
-    uint32_t        ring_mask;
-    uint32_t        data_offset;
-    uint32_t        ring_entries;
-    mach_port_t     fwd_sem;
-    mach_port_t     rev_sem;
+    vm_address_t    bg_base;            /* flipc2_child_bg_echo_entry's */
     int             data_size;
-    /* Volatile field offsets (flat vs isolated layout) */
-    uint32_t        prod_tail_off;      /* offset from base to prod_tail */
-    uint32_t        cons_head_off;      /* offset from base to cons_head */
-    /* Buffer group fields (used by flipc2_child_bg_echo_entry) */
-    vm_address_t    bg_base;
-    uint32_t        bg_data_offset;
-    uint32_t        bg_slot_stride;
-    uint32_t        bg_slot_count;
-    uint32_t        bg_next_offset;
+    uint32_t        looks;              /* before it sleeps for a request */
 };
 
 extern volatile struct flipc2_child_args flipc2_child_args_storage;
+
+/* The looks that the next child made is given: FLIPC2_BENCH_SPIN, but for
+ * bench_flipc2_looks(). */
+extern uint32_t flipc2_child_looks;
 
 /* Child entry points (noreturn, used from inter-task setup) */
 void flipc2_child_echo_entry(void);
@@ -168,7 +133,7 @@ void flipc2_child_batch_echo_entry(void);
 void flipc2_child_bg_echo_entry(void);
 
 int  flipc2_inter_setup(flipc2_channel_t fwd_ch, flipc2_channel_t rev_ch,
-                         mach_port_t fwd_sem, mach_port_t rev_sem,
+                         flipc2_bufgroup_t bg, int by_role,
                          int data_size, void (*child_entry)(void),
                          const char *label,
                          mach_port_t *out_task, mach_port_t *out_thread);
@@ -179,9 +144,13 @@ void flipc2_inter_cleanup(mach_port_t child_task, mach_port_t child_thread,
 /*  Benchmark functions                                                */
 /* ------------------------------------------------------------------ */
 
+/* What the looks before a sleep are worth (flipc2_bench_inter.c, #125, #430) */
+void bench_flipc2_looks(int iters);
+
 /* Throughput (flipc2_bench_throughput.c) */
 void bench_flipc2_throughput(const char *label, int batch_size, int iters);
 void bench_flipc2_data_throughput(const char *label, int data_size, int iters);
+void bench_flipc2_stream(const char *label, uint32_t flags, int iters);
 
 /* Intra-task RPC (flipc2_bench_rpc.c) */
 void bench_flipc2_rpc(const char *label, int data_size, int iters);

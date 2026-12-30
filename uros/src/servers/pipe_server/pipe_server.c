@@ -45,11 +45,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* flipc2.h's flipc2_ring_count() never reads its `hdr'. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include <flipc2.h>
-#pragma GCC diagnostic pop
 
 #include "pipe_server.h"	/* MIG: pipe.defs */
 #include "notify_server.h"	/* MIG: notify.defs */

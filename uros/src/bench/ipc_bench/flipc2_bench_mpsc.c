@@ -11,7 +11,7 @@
  *   - exactly N*M descriptors are delivered
  *   - every (producer_id, seq) pair appears exactly once
  *
- * This validates the two-counter discipline (prod_reserved + prod_tail)
+ * This validates the two-counter discipline (reserved + tail)
  * under genuine concurrent producers.
  */
 
@@ -58,11 +58,11 @@ void
 bench_flipc2_mpsc(void)
 {
 	flipc2_channel_t ch = (flipc2_channel_t)0;
-	mach_port_t sem;
 	pthread_t producers[MPSC_PRODUCERS];
 	struct mpsc_arg args[MPSC_PRODUCERS];
 	/* Bit i in seen[p] tracks whether (p, i) was received. */
 	uint8_t seen[MPSC_PRODUCERS][MPSC_ITERS_PER_PROD];
+	tvalspec_t t0, t1;
 	int got = 0;
 	int dup = 0;
 	int ok = 1;
@@ -71,13 +71,14 @@ bench_flipc2_mpsc(void)
 	printf("\n--- FLIPC2 MPSC smoke test (#126) ---\n");
 
 	if (flipc2_channel_create_ex(MPSC_CHANNEL_SIZE, MPSC_RING,
-				     FLIPC2_CREATE_MPSC, &ch, &sem)
+				     FLIPC2_CREATE_MPSC, &ch)
 	    != FLIPC2_SUCCESS) {
 		printf("  mpsc: channel_create_ex(MPSC) failed\n");
 		return;
 	}
 
 	memset(seen, 0, sizeof(seen));
+	flipc2_get_time(&t0);
 
 	for (i = 0; i < MPSC_PRODUCERS; i++) {
 		args[i].ch          = ch;
@@ -118,6 +119,7 @@ bench_flipc2_mpsc(void)
 
 	for (i = 0; i < MPSC_PRODUCERS; i++)
 		pthread_join(producers[i], NULL);
+	flipc2_get_time(&t1);
 
 	/* Coverage check. */
 	{
@@ -138,9 +140,10 @@ bench_flipc2_mpsc(void)
 		ok = 0;
 	}
 
-	printf("  mpsc: %d producers x %d iters -> %d msgs delivered: %s\n",
-	       MPSC_PRODUCERS, MPSC_ITERS_PER_PROD, got,
-	       ok ? "PASS" : "FAIL");
+	/* How long, for the boot in which this took eleven minutes (#1086). */
+	printf("  mpsc: %d producers x %d iters -> %d msgs delivered in %llu us: "
+	       "%s\n", MPSC_PRODUCERS, MPSC_ITERS_PER_PROD, got,
+	       flipc2_elapsed_ns(&t0, &t1) / 1000, ok ? "PASS" : "FAIL");
 
 	flipc2_channel_destroy(ch);
 }

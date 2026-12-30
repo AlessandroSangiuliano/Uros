@@ -5,10 +5,10 @@ Run: --entry 14 1200 -smp 1
 Expect: mount_test: \[30\] WRONG — `mount_test die' made 2 connection\(s\), 1 seen to end
 
 diff --git a/uros/src/lib/libflipc2/flipc2_endpoint.c b/uros/src/lib/libflipc2/flipc2_endpoint.c
-index 761e0167..281878f4 100644
+index 9f0016902..dea3cfe99 100644
 --- a/uros/src/lib/libflipc2/flipc2_endpoint.c
 +++ b/uros/src/lib/libflipc2/flipc2_endpoint.c
-@@ -358,8 +358,7 @@ ds_flipc2_endpoint_connect_rpc(
+@@ -374,8 +374,7 @@ ds_flipc2_endpoint_connect_rpc(
      slot = -1;
      for (i = 0; i < ep->max_clients; i++) {
          if (ep->conns[i].active) {
@@ -18,7 +18,7 @@ index 761e0167..281878f4 100644
          } else if (slot < 0) {
              slot = (int)i;
          }
-@@ -776,18 +775,21 @@ flipc2_endpoint_connect_port(
+@@ -798,18 +797,21 @@ flipc2_endpoint_connect_port(
  
      /* The connection's token: this task keeps the receive right, and the
       * server gets a send right made from it in transit (#911). */
@@ -46,7 +46,7 @@ index 761e0167..281878f4 100644
          if (kr == KERN_RESOURCE_SHORTAGE)
              return FLIPC2_ERR_MAX_CLIENTS;
          return FLIPC2_ERR_KERNEL;
-@@ -820,8 +822,6 @@ flipc2_endpoint_connect_port(
+@@ -842,12 +844,9 @@ flipc2_endpoint_connect_port(
              flipc2_channel_detach(fwd_ch);
          else if (fwd_addr)
              (void)vm_deallocate(mach_task_self(), fwd_addr, size_out);
@@ -54,10 +54,6 @@ index 761e0167..281878f4 100644
 -                                 MACH_PORT_RIGHT_RECEIVE, -1);
          return ret;
      }
- 
-@@ -832,7 +832,6 @@ flipc2_endpoint_connect_port(
-     flipc2_channel_set_semaphores(fwd_ch, MACH_PORT_NULL, MACH_PORT_NULL);
-     flipc2_channel_set_semaphores(rev_ch, MACH_PORT_NULL, MACH_PORT_NULL);
  
 -    fwd_ch->conn_token = token;
      *fwd_ch_out = fwd_ch;

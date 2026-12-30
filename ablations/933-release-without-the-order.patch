@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #933
+Takes out: that a consumer which lets go of a slot has its index seen before it looks who sleeps -- the store is a plain one, as it was, and the look may be done first, so that a producer about to sleep and this one miss each other
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[5\] .*: neither saw the other in 0 of [0-9]+ rounds of a commit, and in [1-9][0-9]* of [0-9]+ of a release \(#299, #933\) -- WRONG
+Accel: kvm
+Note: only a processor does it, and two have to be at it: under TCG each guest instruction is several of the host's, and the two are seldom that near.
+
+diff --git a/uros/src/mach_services/include/flipc2.h b/uros/src/mach_services/include/flipc2.h
+index 86869850c..de67af839 100644
+--- a/uros/src/mach_services/include/flipc2.h
++++ b/uros/src/mach_services/include/flipc2.h
+@@ -681,8 +681,8 @@ flipc2_consume_peek(flipc2_channel_t ch)
+ static inline void
+ flipc2_consume_release_n(flipc2_channel_t ch, uint32_t n)
+ {
+-    if (flipc2_moved(&ch->cons->head, ch->cons->head + n,
+-                     &ch->prod->sleepers)) {
++    __atomic_store_n(&ch->cons->head, ch->cons->head + n, __ATOMIC_RELEASE);
++    if (__atomic_load_n(&ch->prod->sleepers, __ATOMIC_RELAXED)) {
+         (void)FLIPC2_FUTEX_WAKE(&ch->cons->head, FLIPC2_ALL);
+         ch->cons->wakeups++;
+     }

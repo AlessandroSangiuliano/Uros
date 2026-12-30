@@ -6,19 +6,19 @@ Run: --entry 14 600 -smp 4
 Expect: musl_test: \[33\] WRONG -- 
 
 diff --git a/uros/src/lib/libposix-uros/posix_pipe.c b/uros/src/lib/libposix-uros/posix_pipe.c
-index 08e180a0..ebe9b120 100644
+index 579cadd2d..94dc5cf1a 100644
 --- a/uros/src/lib/libposix-uros/posix_pipe.c
 +++ b/uros/src/lib/libposix-uros/posix_pipe.c
-@@ -319,7 +319,7 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+@@ -315,7 +315,7 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
  	if (total == 0)
  		return 0;
  
 -	pipe_lock(&sh->wlock);
 +	/* 904-no-writers-lock: writers no longer take turns */
- 	/* Another task's writer moved cons_head on since this handle looked. */
- 	ch->cached_cons_head = *ch->cons_head;
+ 	/* Another task's writer moved the head on since this handle looked. */
+ 	ch->cached_cons_head = flipc2_seen(&ch->cons->head);
  	while (done < total) {
-@@ -386,7 +386,6 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
+@@ -382,7 +382,6 @@ __uros_pipe_write(struct uros_pipe *p, const struct uros_pipe_iov *iov,
  		data_made(sh);
  		done += chunk;
  	}

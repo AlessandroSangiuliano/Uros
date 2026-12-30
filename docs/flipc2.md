@@ -1,6 +1,12 @@
 # FLIPC v2 — High-Performance IPC for Uros
 
-**Library version: 0.1.0**
+**Library version: 0.2.0**, and version 2 of the format
+
+> **0.2.0** (#430) — version 2 of the format, with every offset in §2.1; a release is
+> ordered as a commit is (#933); a handle has its own sizes, checked once (#928); a
+> producer whose turn has not come sleeps (#1086); nobody looks at the ring where there
+> is one processor (#125); batches whose descriptors have a slot each. The semaphores are
+> gone, and with them the ports in the shared memory.
 
 > **0.1.0 highlights** — multi-producer (MPSC) channels (#126), multi-channel
 > wait via pollset (#122), bounded `consume_wait_timed` (#123), producer-side
@@ -31,10 +37,10 @@ speed for trusted server-to-server and driver-to-server communication.
 
 - **Zero kernel traps** on the fast path (produce/consume)
 - **Lock-free** SPSC ring buffer protocol; opt-in MPSC mode for fan-in workloads
-- **Adaptive wakeup**: spin-poll first, fall back to Mach semaphore (with optional
+- **Adaptive wakeup**: spin-poll first, then sleep on a futex (with optional
   bounded `consume_wait_timed` and producer-side doorbell coalescing)
-- **Multi-channel wait**: a single `flipc2_poll()` call drains N channels via a
-  shared semaphore (pollset)
+- **Multi-channel wait**: a single `flipc2_poll()` call waits for N channels at once
+  (pollset)
 - **Cache-line aligned** structures to eliminate false sharing
 - **Corruption detection** and DoS defense (spurious wakeup limit)
 - **Named endpoint discovery** via the Mach name server
@@ -65,16 +71,55 @@ A channel consists of a single shared memory region containing:
 Offset 0                                              Offset channel_size
 ┌───────────────────┬─────────────────┬──────────────────────┐
 │  Channel Header   │  Descriptor     │    Inline Data       │
-│  (256 bytes)      │  Ring           │    Region            │
-│  4 cache lines    │  (N × 64 B)    │                      │
+│  (384 bytes)      │  Ring           │    Region            │
+│  6 cache lines    │  (N × 64 B)     │                      │
 └───────────────────┴─────────────────┴──────────────────────┘
 ```
 
-- **Channel Header** (256 bytes): magic, version, layout offsets, producer/consumer
-  pointers on separate cache lines, semaphore ports, statistics.
+- **Channel Header** (384 bytes): the constants, what the producer writes and what the
+  consumer writes, in lines of their own.
 - **Descriptor Ring**: circular array of 64-byte descriptors (one cache line each).
   Power-of-2 sizing enables fast modulo via bitmask.
 - **Inline Data Region**: bulk payload area referenced by descriptors via offset+length.
+
+#### The format (version 2, #430)
+
+The channel is a **wire format**: two programs that were built apart read and write it,
+and one that has a field in another place reads the wrong one and nothing fails. All
+fields are little-endian, of the width in the table, and none is a port name, a pointer
+or another type of the machine's. `flipc2.h` checks each offset as it is compiled,
+`flipc_test` [1] writes and reads a channel by the numbers below, and
+`flipc2_channel_attach()` refuses a channel of another `version`.
+
+| part | in a flat channel at | in an isolated one at | written by |
+|---|---|---|---|
+| constants | 0 | 0 | whoever makes the channel, once |
+| producer's | 64 | 4096 | the producer, or producers |
+| consumer's | 256 | 8192 | the consumer |
+| ring | 384 | 12288 | the producer |
+| data region | after `ring_entries` × 64 bytes of ring | the same | the producer |
+
+| constants | | producer's | | consumer's | |
+|---|---|---|---|---|---|
+| `magic` | 0 | `tail` | 0 | `head` | 0 |
+| `version` | 4 | `wakeups` | 4 | `wakeups` | 4 |
+| `channel_size` | 8 | `sleepers` | 64 | `sleepers` | 64 |
+| `ring_offset` | 12 | `reserved` | 128 | `wakeup_thresh` | 68 |
+| `ring_entries` | 16 | `in_line` | 132 | | |
+| `ring_mask` | 20 | | | | |
+| `data_offset` | 24 | | | | |
+| `data_size` | 28 | | | | |
+| `desc_size` | 32 | | | | |
+| `layout_flags` | 36 | | | | |
+
+All of them are 32 bits. A **descriptor** has `opcode` at 0 and `flags` at 4, 32 bits
+each; `cookie` at 8, `data_offset` at 16, `data_length` at 24 and three `param` at 32,
+40 and 48, 64 bits each; and `status` at 56, 32 bits.
+
+Every cache line has one side that writes it, and what is written with every descriptor
+(`tail`, `head`) is never on a line that the other side reads with every descriptor
+(`sleepers`). In version 1 it was, and a flat channel had the two sides' statistics
+side by side: a descriptor from one processor to another cost up to three times as much.
 
 For bidirectional communication (RPC pattern), create **two channels**: one for
 requests (forward), one for replies (reverse).
@@ -110,50 +155,69 @@ Data location is indicated by `flags`:
 
 ### 2.3 Lock-Free Protocol
 
-The ring uses monotonically increasing 32-bit counters (`prod_tail`, `cons_head`)
-that wrap naturally. No full/empty ambiguity — the ring is:
+The ring uses monotonically increasing 32-bit counters (the producer's `tail`, the
+consumer's `head`) that wrap naturally. No full/empty ambiguity — the ring is:
 
-- **Empty** when `prod_tail == cons_head`
-- **Full** when `prod_tail - cons_head == ring_entries`
+- **Empty** when `tail == head`
+- **Full** when `tail - head == ring_entries`
 
-The protocol requires only compiler barriers on x86 (hardware guarantees store
-and load ordering). On other architectures, full memory fences are used.
+They come round 2^32 after some minutes at full speed, and nothing marks it: a handle may
+be made at any moment, and looks at both before it says what is there (`flipc_test` [12]).
 
 ```
 PRODUCER                                CONSUMER
     │                                       │
     │ d = produce_reserve()                 │
     │ fill d->opcode, data_offset, ...      │
-    │ WRITE_FENCE()                         │
     │ produce_commit()  ──────────────────► peek()  → sees new descriptor
-    │   └─ advance prod_tail                │   └─ read data via data_offset
-    │   └─ if cons_sleeping:                │   consume_release()
-    │        semaphore_signal()             │     └─ advance cons_head
-    │                                       │
+    │   └─ advance tail                     │   └─ read data via data_offset
+    │   └─ if the consumer sleeps:          │   consume_release()
+    │        futex wake on tail             │     └─ advance head
+    │                                       │     └─ if a producer sleeps:
+    │                                       │          futex wake on head
 ```
+
+**What orders what.** The two indices are all that the sides tell each other. A `tail`
+says that the descriptors before it are written, a `head` that those before it have been
+read and may be written over. So an index is stored after what it speaks of (release) and
+loaded before what it allows (acquire). x86 keeps both by itself; the code says them all
+the same, as C11 atomics, for the compiler and for a processor that would not.
+
+One order x86 does not keep. A side that has moved its index looks whether the other
+sleeps, and a side about to sleep says so and looks at the index again: each stores one
+word and loads the other's, and a load may be done before one's own store is seen. When
+both do, nobody is woken and one of them sleeps. The four accesses are sequentially
+consistent, which on x86 makes the store an `xchg`. `uros/tools/litmus` has it proved,
+and `flipc_test` [5] asks it of the processor (#299, #933).
 
 ### 2.4 Adaptive Wakeup
 
-The consumer uses a three-phase wait strategy:
+A side that waits:
 
-1. **Spin**: poll `prod_tail` for N iterations (default 4096), using `PAUSE`
-   instruction to save power and avoid pipeline flushes.
-2. **Set sleeping flag**: write `cons_sleeping = 1`, issue a write fence, then
-   re-check the ring. This avoids the lost-wakeup race: the producer checks
-   `cons_sleeping` *after* advancing `prod_tail`.
-3. **Block**: `semaphore_wait()` — single kernel trap. The producer will
-   `semaphore_signal()` on the next produce_commit.
+1. **Looks** at the other's index as many times as the call says (`FLIPC2_SPIN_DEFAULT`
+   is 4096), with a `PAUSE` after each: an answer that comes in the meantime costs no
+   trap. Where the task has one processor it does not look at all, whatever the call
+   says, since the peer cannot be running (#430). How many looks are right where there
+   are more is #125's: 4096 are 60 to 210 µs by the processor, and a sleep and a wake
+   are 2.
+2. **Says that it sleeps**: adds one to its `sleepers`, and looks at the index again, so
+   that the other has either moved it already or will see somebody to wake.
+3. **Sleeps** on that index with the futex (#324), which does not sleep if the index has
+   moved: one kernel trap, and one for who wakes it.
 
-The same protocol works symmetrically for **producer backpressure** (producer
-blocks when the ring is full, consumer signals on release).
+A producer waits for room this way on a full ring, and a consumer for data on an empty
+one. `flipc2_poll()` waits for data on many channels at once.
 
 ### 2.5 Corruption Detection and DoS Defense
 
-- **Ring corruption**: if `prod_tail - cons_head > ring_entries`, the ring is
+- **Ring corruption**: if `tail - head > ring_entries`, the ring is
   declared corrupt. All operations return NULL/error.
-- **Spurious wakeup limit**: if the consumer wakes from `semaphore_wait` but no
+- **Spurious wakeup limit**: if the consumer is woken and no
   data is available 64 consecutive times, the channel is declared dead (protects
-  against semaphore flooding DoS).
+  against a peer that only wakes).
+- **The header is read once** (#928): each field is read, checked and kept in the handle
+  when the channel is attached to. What the peer writes there later moves no bound and no
+  size, not even that of what is unmapped at the end.
 
 ### 2.6 Endpoint Registry
 
@@ -213,6 +277,13 @@ of fixed-size buffer slots.
 **Allocation** is lock-free: a CAS-based LIFO free list with 64-bit tagged
 pointers (ABA-safe, uses `cmpxchg8b` on i686). Alloc/free costs ~23 ns.
 
+Its header is a wire format as a channel's is, checked the same way and read once when
+the group is attached to: `magic` at 0, `version` 4, `pool_size` 8, `slot_size` 12,
+`slot_count` 16, `next_offset` 20, `data_offset` 24 and `slot_stride` 28, of 32 bits
+each, and the list's head at 32, of 64: the slot in the lower half, a version that each
+change adds one to in the upper. An offset that a peer gives is measured whole, in 64
+bits (`flipc2_bufgroup_data_safe()`, `flipc2_bufgroup_free()`, #430).
+
 Use buffer groups when:
 - Multiple channels transfer similar-sized data (avoid per-channel data region waste)
 - You need dynamic allocation (channels' inline regions use bump allocation)
@@ -234,12 +305,12 @@ Flat layout (default):                 Isolated layout:
 │  (contiguous, RW both)       │       │  magic, version, offsets     │
 └──────────────────────────────┘       ├──────────────────────────────┤
                                        │  Page 1: Producer (4 KB)     │ RW producer
-                                       │  prod_tail, prod_sleeping,   │ RO consumer
-                                       │  prod_total, wakeups         │
+                                       │  tail, sleepers, reserved    │ RO consumer
+                                       │                              │
                                        ├──────────────────────────────┤
                                        │  Page 2: Consumer (4 KB)     │ RO producer
-                                       │  cons_head, cons_sleeping,   │ RW consumer
-                                       │  cons_total                  │
+                                       │  head, sleepers,             │ RW consumer
+                                       │  wakeup_thresh               │
                                        ├──────────────────────────────┤
                                        │  Page 3+: Ring + Data        │ RW producer
                                        │  descriptor ring + inline    │ RO consumer
@@ -248,12 +319,12 @@ Flat layout (default):                 Isolated layout:
 ```
 
 **Key properties:**
-- **Zero fast-path overhead**: the handle stores direct pointers to volatile
-  fields (`ch->prod_tail`, `ch->cons_head`), so inline functions work identically
+- **Zero fast-path overhead**: the handle has a pointer to each side's part
+  (`ch->prod`, `ch->cons`), so inline functions work identically
   for both flat and isolated layouts — no extra indirection.
 - **Default since v0.0.3**: `flipc2_channel_create()` creates isolated channels
   automatically. Use `flipc2_channel_create_ex()` with `FLIPC2_CREATE_FLAT` to
-  force flat layout (not recommended — flat has worse cache behavior).
+  force flat layout, which has the same lines and fewer pages.
 - **Minimum size**: 16 KB (3 metadata pages + 1+ ring/data page). The flat
   layout minimum remains 4 KB.
 - **Auto-detected on attach**: `flipc2_channel_attach` reads `layout_flags`
@@ -356,7 +427,7 @@ All API functions return `flipc2_return_t` (typedef for `int`):
 |------|-------|---------|
 | `FLIPC2_SUCCESS` | 0 | Operation succeeded |
 | `FLIPC2_ERR_INVALID_ARGUMENT` | -1 | NULL pointer or out-of-range parameter |
-| `FLIPC2_ERR_RESOURCE_SHORTAGE` | -2 | `vm_allocate` or `semaphore_create` failed |
+| `FLIPC2_ERR_RESOURCE_SHORTAGE` | -2 | `vm_allocate` failed |
 | `FLIPC2_ERR_CHANNEL_FULL` | -3 | Ring is full |
 | `FLIPC2_ERR_CHANNEL_EMPTY` | -4 | Ring is empty |
 | `FLIPC2_ERR_NOT_CONNECTED` | -5 | Invalid header (magic/version mismatch) |
@@ -386,7 +457,7 @@ All API functions return `flipc2_return_t` (typedef for `int`):
 #define FLIPC2_RING_ENTRIES_DEFAULT  256
 
 /* Structure sizes */
-#define FLIPC2_HEADER_SIZE           256    /* channel header, 4 cache lines */
+#define FLIPC2_HEADER_SIZE           384    /* channel header, 6 cache lines */
 #define FLIPC2_DESC_SIZE             64     /* descriptor, 1 cache line */
 
 /* Wakeup tuning */
@@ -419,24 +490,19 @@ All API functions return `flipc2_return_t` (typedef for `int`):
 flipc2_return_t
 flipc2_channel_create(uint32_t channel_size,
                       uint32_t ring_entries,
-                      flipc2_channel_t *channel,
-                      mach_port_t *sem_port);
+                      flipc2_channel_t *channel);
 ```
 
-Allocates shared memory, creates two Mach semaphores (consumer wakeup + producer
-backpressure), initializes the channel header. Uses **isolated layout by default**
+Allocates shared memory and initializes the channel header. Uses **isolated layout by default**
 (minimum 16 KB, auto-adjusted). `ring_entries` must be a power of 2 in `[16, 16384]`.
-
-Returns the channel handle and consumer semaphore port. The creator is the
-**producer** of this channel.
+Which side the creator is on is its own choice.
 
 ```c
 flipc2_return_t
 flipc2_channel_create_ex(uint32_t channel_size,
                           uint32_t ring_entries,
                           uint32_t flags,
-                          flipc2_channel_t *channel,
-                          mach_port_t *sem_port);
+                          flipc2_channel_t *channel);
 ```
 
 Extended version with explicit flags. Pass `FLIPC2_CREATE_ISOLATED` for
@@ -447,7 +513,7 @@ Pass 0 for flat layout (backward compatible).
 flipc2_return_t flipc2_channel_destroy(flipc2_channel_t channel);
 ```
 
-Zeroes the magic (peers detect a dead channel), destroys semaphores, deallocates
+Zeroes the magic, so that nobody attaches any more, and deallocates the
 shared memory. Only the creator calls this.
 
 #### Attach (Peer Side)
@@ -458,8 +524,10 @@ flipc2_channel_attach(vm_address_t base_addr,
                       flipc2_channel_t *channel);
 ```
 
-Creates a handle for an existing channel at `base_addr`. Validates the header
-(magic, version, ring parameters). Used for intra-task peers or after `vm_remap`.
+Creates a handle for an existing channel at `base_addr`. Reads each field of the
+header once and keeps what it checked (#928): `FLIPC2_ERR_NOT_CONNECTED` for what is no
+channel or one of another version of the format, `FLIPC2_ERR_INVALID_ARGUMENT` for one
+whose fields do not go together. Used for intra-task peers or an inherited mapping.
 
 ```c
 flipc2_return_t
@@ -469,14 +537,15 @@ flipc2_channel_attach_remote(vm_address_t base_addr,
 ```
 
 Same as `attach`, but records `mapped_size` so that `detach` will `vm_deallocate`
-the mapping. Use for inter-task peers.
+the mapping, and refuses a header that says that the channel is larger than that. Use for
+inter-task peers.
 
 ```c
 flipc2_return_t flipc2_channel_detach(flipc2_channel_t channel);
 ```
 
 Frees the handle. If `mapped_size > 0`, deallocates the `vm_remap`'d region.
-Does NOT destroy semaphores. Peers (non-creators) call this.
+Peers (non-creators) call this.
 
 #### Inter-Task Sharing
 
@@ -503,26 +572,7 @@ Same as `flipc2_channel_share`, but applies per-role page protections via
 `vm_protect`. `target_role` is `FLIPC2_ROLE_PRODUCER` or `FLIPC2_ROLE_CONSUMER`.
 Only works on channels created with `FLIPC2_CREATE_ISOLATED`.
 
-```c
-flipc2_return_t
-flipc2_semaphore_share(mach_port_t sem,
-                       mach_port_t target_task,
-                       mach_port_t target_name);
-```
-
-Inserts a send right for semaphore `sem` into `target_task`'s IPC space with
-name `target_name`. Uses `mach_port_insert_right(MACH_MSG_TYPE_COPY_SEND)`.
-
 #### Configuration
-
-```c
-void flipc2_channel_set_semaphores(flipc2_channel_t ch,
-                                   mach_port_t sem,
-                                   mach_port_t sem_prod);
-```
-
-Overrides the semaphore port names in the handle. Used by inter-task peers after
-`attach_remote` to set local IPC-space port names.
 
 ```c
 void flipc2_channel_set_bufgroup(flipc2_channel_t ch,
@@ -544,7 +594,8 @@ ring (or via `flipc2_produce_flush()`).
 - `thresh > 1` — bulk mode; **pair with `flipc2_consume_wait_timed`** on the
   consumer side so a delayed flush cannot stall it indefinitely
 
-Stored in the shared header; either peer may call it.
+The consumer's to call: it is the one that waits, and the word is among those that it
+writes, which the producer of an isolated channel cannot (#430).
 
 #### Pollset (multi-channel wait, #122)
 
@@ -565,15 +616,11 @@ int flipc2_poll(flipc2_pollset_t ps,
                 uint32_t timeout_ms);
 ```
 
-A pollset owns a shared Mach semaphore; added channels have their consumer
-wakeup redirected to it, so a single `flipc2_poll()` drains N channels at once.
-`timeout_ms = 0` is non-blocking; `(uint32_t)-1` is infinite. Returns the number
-of events filled, or a negative `flipc2_return_t` on error.
-
-> **Inter-task constraint**: add the channel to the pollset *before* the remote
-> peer attaches. The peer reads the wakeup-semaphore name from the shared
-> header at attach time; redirecting it after the fact would leave the producer
-> still signalling the original semaphore.
+`flipc2_poll()` sleeps on every channel's `tail` at once (`urmach_futex_waitv`, #325), so
+a producer's ordinary wake reaches it. `timeout_ms = 0` is non-blocking;
+`FLIPC2_FOREVER` is infinite. Returns the number of events filled, or a negative
+`flipc2_return_t` on error; 0 before the time is up is possible, and the caller polls
+again.
 
 ### 4.5 Producer Fast Path (inline)
 
@@ -581,26 +628,34 @@ of events filled, or a negative `flipc2_return_t` on error.
 static inline struct flipc2_desc *
 flipc2_produce_reserve(flipc2_channel_t ch);
 ```
-Returns a pointer to the next writable ring slot, or `NULL` if full/corrupt.
-Non-blocking. Uses a cached copy of `cons_head` to avoid false sharing.
+Returns a pointer to the next writable ring slot, or `NULL` if full/corrupt. It is the same
+slot until it is committed.
+Non-blocking. Uses a cached copy of the consumer's `head`, read again only when it leaves no room.
+
+```c
+static inline struct flipc2_desc *
+flipc2_produce_reserve_at(flipc2_channel_t ch, uint32_t ahead);
+```
+The slot `ahead` of that one, for a batch that `commit_n` publishes at once (#430).
 
 ```c
 static inline void
 flipc2_produce_commit(flipc2_channel_t ch);
 ```
-Commits one descriptor: advances `prod_tail`, wakes consumer if sleeping.
+Commits one descriptor: advances `tail`, wakes consumer if sleeping.
 
 ```c
 static inline void
 flipc2_produce_commit_n(flipc2_channel_t ch, uint32_t n);
 ```
-Batch commit of N descriptors. One fence, one wakeup check.
+Batch commit of N descriptors. One ordered store, one wakeup check.
 
 ```c
 static inline struct flipc2_desc *
 flipc2_produce_wait(flipc2_channel_t ch, uint32_t spin_count);
 ```
-Blocking reserve: spin-poll, then block on producer backpressure semaphore.
+Blocking reserve: `spin_count` looks at the consumer's index, or none where there is one
+processor (§2.4), then sleep until the consumer lets go of a slot.
 Returns `NULL` only on ring corruption.
 
 ```c
@@ -614,8 +669,10 @@ just committed the final descriptor of a logical group.
 #### Producer Fast Path — MPSC (#126)
 
 For channels created with `FLIPC2_CREATE_MPSC`. Concurrent producers use a
-two-counter discipline (`prod_reserved` for atomic claim, `prod_tail` for
-in-order publish) so the consumer always sees a gap-free sequence.
+two-counter discipline (`reserved` for atomic claim, `tail` for
+in-order publish) so the consumer always sees a gap-free sequence. A producer whose
+turn to publish has not come looks a few times and then sleeps, so that the one before it
+can have the processor (#430).
 
 ```c
 static inline struct flipc2_desc *
@@ -634,25 +691,32 @@ static inline struct flipc2_desc *
 flipc2_consume_peek(flipc2_channel_t ch);
 ```
 Returns a pointer to the next available descriptor, or `NULL` if empty/corrupt.
-Non-blocking. Does NOT advance `cons_head`.
+Non-blocking. Does NOT advance `head`.
+
+```c
+static inline struct flipc2_desc *
+flipc2_consume_peek_at(flipc2_channel_t ch, uint32_t ahead);
+```
+The descriptor `ahead` of that one, for a batch that `release_n` lets go of at once (#430).
 
 ```c
 static inline void
 flipc2_consume_release(flipc2_channel_t ch);
 ```
-Releases one descriptor: advances `cons_head`, wakes producer if sleeping.
+Releases one descriptor: advances `head`, wakes every producer that sleeps.
 
 ```c
 static inline void
 flipc2_consume_release_n(flipc2_channel_t ch, uint32_t n);
 ```
-Batch release of N descriptors.
+Batch release of N descriptors. The store is an ordered one, some 7 ns, once a batch.
 
 ```c
 static inline struct flipc2_desc *
 flipc2_consume_wait(flipc2_channel_t ch, uint32_t spin_count);
 ```
-Blocking wait with adaptive wakeup (spin → semaphore). Returns `NULL` on
+Blocking wait: `spin_count` looks at the ring, or none where there is one processor
+(§2.4), then a sleep on the futex. Returns `NULL` on
 corruption or DoS (64 consecutive spurious wakeups).
 
 ```c
@@ -665,21 +729,13 @@ flipc2_consume_wait_timed(flipc2_channel_t ch,
 **(#123)** Bounded variant of `consume_wait` that distinguishes timeout from
 ring corruption and DoS:
 - `FLIPC2_SUCCESS` — `*out_desc` is a ready descriptor
-- `FLIPC2_ERR_TIMEOUT` — deadline elapsed (or non-blocking with `timeout_ms == 0`)
+- `FLIPC2_ERR_TIMEOUT` — deadline elapsed (or non-blocking with `timeout_ms == 0`), or
+  the wait was ended by something else than data
 - `FLIPC2_ERR_RING_CORRUPT`, `FLIPC2_ERR_PEER_DEAD`, `FLIPC2_ERR_KERNEL`
 
 Required when the producer side enables doorbell coalescing
 (`flipc2_channel_set_wakeup_threshold` > 1) so the consumer doesn't block
 forever waiting for a wake the coalescer suppressed.
-
-```c
-static inline struct flipc2_desc *
-flipc2_consume_timedwait(flipc2_channel_t ch,
-                         uint32_t spin_count,
-                         uint32_t timeout_ms);
-```
-Pointer-returning wrapper kept for parity with `consume_wait`. Returns `NULL`
-on any non-success — new code should prefer `consume_wait_timed`.
 
 ```c
 static inline uint32_t
@@ -703,9 +759,8 @@ Bounds-checked version. Returns `NULL` when `offset + length` passes the data
 region, compared so that no sum can wrap. The region's size is the handle's own
 copy (`ch->data_size`), taken once when the handle is set up, and never the
 shared header's, which the peer writes: a check against that one would be the
-peer's to pass (#715). On the side that creates the channel the copy is its
-own; on the side that attaches it is still the creator's word, unchecked
-against the mapping, which is #928.
+peer's to pass (#715). On the side that attaches it was checked against the rest of the
+header and, with `flipc2_channel_attach_remote()`, against what is mapped (#928).
 
 ```c
 static inline void *
@@ -789,8 +844,7 @@ flipc2_return_t
 flipc2_endpoint_disconnect(flipc2_channel_t fwd_ch,
                            flipc2_channel_t rev_ch);
 ```
-Deallocates semaphore send rights, detaches both channels, and destroys the
-connection's token, whose dead name tells the endpoint the connection is over
+Detaches both channels, and destroys the connection's token, whose dead name tells the endpoint the connection is over
 (#911).  Before #911 the endpoint was never told and kept the slot until the
 client died.
 
@@ -937,14 +991,12 @@ void consumer(flipc2_channel_t ch) {
 
 int main(void) {
     flipc2_channel_t ch;
-    mach_port_t sem;
 
     /* Create a 64 KB channel with 64 ring entries */
     flipc2_return_t rc = flipc2_channel_create(
         64 * 1024,   /* channel_size */
         64,          /* ring_entries */
-        &ch,
-        &sem
+        &ch
     );
     if (rc != FLIPC2_SUCCESS) return 1;
 
@@ -965,19 +1017,23 @@ Batching amortizes the wakeup cost over multiple descriptors.
 #define BATCH_SIZE 16
 
 void producer_batch(flipc2_channel_t ch) {
-    for (int i = 0; i < BATCH_SIZE; i++) {
-        struct flipc2_desc *d = flipc2_produce_reserve(ch);
-        if (!d) break;
+    uint32_t n;
+
+    for (n = 0; n < BATCH_SIZE; n++) {
+        /* The n-th slot from here: flipc2_produce_reserve() is always the first */
+        struct flipc2_desc *d = flipc2_produce_reserve_at(ch, n);
+        if (!d) break;          /* no room for more */
 
         d->opcode = MY_OP_DRAW_CMD;
         d->flags  = FLIPC2_FLAG_DATA_INLINE;
-        if (i < BATCH_SIZE - 1)
+        if (n < BATCH_SIZE - 1)
             d->flags |= FLIPC2_FLAG_BATCH; /* hint: more coming */
-        d->param[0] = i;  /* draw command index */
+        d->param[0] = n;  /* draw command index */
     }
 
-    /* Single commit + single wakeup for all 16 descriptors */
-    flipc2_produce_commit_n(ch, BATCH_SIZE);
+    /* Single commit + single wakeup for all of them */
+    if (n > 0)
+        flipc2_produce_commit_n(ch, n);
 }
 
 void consumer_batch(flipc2_channel_t ch) {
@@ -985,14 +1041,13 @@ void consumer_batch(flipc2_channel_t ch) {
     struct flipc2_desc *d = flipc2_consume_wait(ch, FLIPC2_SPIN_DEFAULT);
     if (!d) return;
 
-    /* Process all available descriptors */
+    /* Process all available descriptors, and let go of them at once */
     uint32_t count = flipc2_available(ch);
     for (uint32_t i = 0; i < count; i++) {
-        d = flipc2_consume_peek(ch);
-        if (!d) break;
+        d = flipc2_consume_peek_at(ch, i);
         /* ... process d ... */
-        flipc2_consume_release(ch);
     }
+    flipc2_consume_release_n(ch, count);
 }
 ```
 
@@ -1108,7 +1163,6 @@ Buffer groups let multiple channels share a common memory pool.
 void bufgroup_example(mach_port_t driver_task, mach_port_t host_priv) {
     flipc2_bufgroup_t bg;
     flipc2_channel_t cmd_ch, reply_ch;
-    mach_port_t cmd_sem, reply_sem;
 
     /* Create a buffer pool: 64 KB total, 256-byte slots, wired.
      * host_priv comes from bootstrap_ports; pass MACH_PORT_NULL to
@@ -1116,8 +1170,8 @@ void bufgroup_example(mach_port_t driver_task, mach_port_t host_priv) {
     flipc2_bufgroup_create(host_priv, 64 * 1024, 256, &bg);
 
     /* Create channels */
-    flipc2_channel_create(64 * 1024, 256, &cmd_ch, &cmd_sem);
-    flipc2_channel_create(64 * 1024, 256, &reply_ch, &reply_sem);
+    flipc2_channel_create(64 * 1024, 256, &cmd_ch);
+    flipc2_channel_create(64 * 1024, 256, &reply_ch);
 
     /* Associate buffer group with channel */
     flipc2_channel_set_bufgroup(cmd_ch, bg);
@@ -1127,7 +1181,6 @@ void bufgroup_example(mach_port_t driver_task, mach_port_t host_priv) {
     flipc2_bufgroup_share(bg, driver_task, &bg_addr);
     flipc2_channel_share(cmd_ch, driver_task, &cmd_addr);
     flipc2_channel_share(reply_ch, driver_task, &reply_addr);
-    /* ... also share semaphores ... */
 
     /* Send a command using buffer group */
     uint64_t slot_offset = flipc2_bufgroup_alloc(bg);
@@ -1170,7 +1223,8 @@ channels. However, if you need fine-grained control (e.g., custom channel sizes
 per direction, or integration with an existing protocol), you can use the
 low-level sharing primitives directly.
 
-Under the hood, `flipc2_endpoint_accept` performs these steps automatically:
+`flipc2_endpoint_accept` does the same, but for step 2: there the client maps the channels
+itself, from memory entries, and nobody holds its task port (#911).
 
 ```c
 /*
@@ -1179,26 +1233,17 @@ Under the hood, `flipc2_endpoint_accept` performs these steps automatically:
  */
 void manual_inter_task_setup(mach_port_t client_task) {
     flipc2_channel_t fwd_ch, rev_ch;
-    mach_port_t fwd_sem, rev_sem;
 
     /* 1. Create channels */
-    flipc2_channel_create(256 * 1024, 256, &fwd_ch, &fwd_sem);
-    flipc2_channel_create(256 * 1024, 256, &rev_ch, &rev_sem);
+    flipc2_channel_create(256 * 1024, 256, &fwd_ch);
+    flipc2_channel_create(256 * 1024, 256, &rev_ch);
 
     /* 2. Map shared memory into client task (vm_remap) */
     vm_address_t fwd_addr, rev_addr;
     flipc2_channel_share(fwd_ch, client_task, &fwd_addr);
     flipc2_channel_share(rev_ch, client_task, &rev_addr);
 
-    /* 3. Share all 4 semaphore send rights with client */
-    flipc2_semaphore_share(fwd_sem, client_task, fwd_sem);
-    flipc2_semaphore_share(fwd_ch->hdr->wakeup_sem_prod,
-                           client_task, fwd_ch->hdr->wakeup_sem_prod);
-    flipc2_semaphore_share(rev_sem, client_task, rev_sem);
-    flipc2_semaphore_share(rev_ch->hdr->wakeup_sem_prod,
-                           client_task, rev_ch->hdr->wakeup_sem_prod);
-
-    /* 4. Communicate fwd_addr, rev_addr, channel_size to client
+    /* 3. Communicate fwd_addr, rev_addr, channel_size to client
      *    (via Mach IPC message, MIG RPC, or inherited memory) */
 }
 
@@ -1209,13 +1254,10 @@ void manual_client_attach(vm_address_t fwd_addr, uint32_t size,
                           vm_address_t rev_addr) {
     flipc2_channel_t fwd_ch, rev_ch;
 
-    /* Attach with mapped_size so detach will vm_deallocate */
+    /* Attach with mapped_size so detach will vm_deallocate, and a header
+     * that says more than was mapped is refused: look at the answer. */
     flipc2_channel_attach_remote(fwd_addr, size, &fwd_ch);
     flipc2_channel_attach_remote(rev_addr, size, &rev_ch);
-
-    /* Semaphore port names are read from the header automatically.
-     * Override with set_semaphores() if the names differ in this
-     * task's IPC space. */
 }
 ```
 
@@ -1228,11 +1270,10 @@ time. The consumer side is unchanged.
 ```c
 void mpsc_example(void) {
     flipc2_channel_t ch;
-    mach_port_t sem;
 
     /* Opt into MPSC at create time. */
     flipc2_channel_create_ex(64 * 1024, 64,
-                             FLIPC2_CREATE_MPSC, &ch, &sem);
+                             FLIPC2_CREATE_MPSC, &ch);
 
     /* In each producer thread: */
     uint32_t idx;
@@ -1248,13 +1289,13 @@ void mpsc_example(void) {
 ```
 
 The consumer always sees a gap-free in-order sequence: `commit_mpsc` waits for
-the predecessor's slot to publish before advancing `prod_tail`, so partial
+the predecessor's slot to publish before advancing the `tail`, so partial
 writes are never observed.
 
 ### 5.7 Multi-Channel Wait (Pollset, #122)
 
-A pollset lets one consumer thread wait on many channels via a single
-semaphore — equivalent to `epoll`/`kqueue` for FLIPC v2.
+A pollset lets one consumer thread wait on many channels in one
+sleep — equivalent to `epoll`/`kqueue` for FLIPC v2.
 
 ```c
 void pollset_example(flipc2_channel_t *channels, int n) {
@@ -1263,7 +1304,7 @@ void pollset_example(flipc2_channel_t *channels, int n) {
 
     flipc2_pollset_create(&ps);
     for (int i = 0; i < n; i++)
-        flipc2_pollset_add(ps, channels[i]);  /* before peer attaches */
+        flipc2_pollset_add(ps, channels[i]);
 
     for (;;) {
         int got = flipc2_poll(ps, events, 16, /*timeout_ms=*/100);
@@ -1279,18 +1320,48 @@ void pollset_example(flipc2_channel_t *channels, int n) {
 }
 ```
 
-> **Inter-task constraint**: call `flipc2_pollset_add()` **before** the remote
-> peer attaches to the channel. The pollset rewrites the channel's wakeup
-> semaphore in the shared header, and the peer reads that name once at attach
-> time — adding it after the fact would leave the producer signalling the
-> original semaphore.
-
 ---
 
 ## 6. Performance
 
-All measurements: best of 3 runs, KVM (QEMU/KVM on Linux host), single vCPU,
-i686 target. Measured with `ipc_bench` on Uros.
+### 6.0 On x86-64, and what version 2 of the format changed (#430)
+
+`ipc_bench flipc2` under KVM, four processors, the machine doing nothing else: the median
+of 8 boots of each version, taken in turns.
+
+| What | Ryzen 5 4600H, version 1 | version 2 | i7-7700HQ, version 1 | version 2 |
+|------|---------|---------|---------|---------|
+| a descriptor from one processor to another, flat | 214 ns | 66 ns | 89 ns | 42 ns |
+| the same, isolated | 232 ns | 67 ns | 70 ns | 47 ns |
+| produced and consumed by one thread, one at a time | 29 ns | 11 ns | 27 ns | 24 ns |
+| the same with 128 bytes | 32 ns | 12 ns | 32 ns | 24 ns |
+| the same with 4096 bytes | 97 ns | 78 ns | 106 ns | 97 ns |
+| between two tasks in batches of 16, each | 428 ns | 284 ns | 224 ns | 182 ns |
+| between two tasks in batches of 64, each | 88 ns | 68 ns | 70 ns | 53 ns |
+| null RPC between two threads | 3.49 µs | 3.20 µs | 2.45 µs | 2.44 µs |
+| null RPC between two tasks, by the futex's hand-off | 1.63 µs | 1.66 µs | 1.14 µs | 1.19 µs |
+| a buffer allocated and freed | 8 ns | 9 ns | | |
+
+A release is ordered now as a commit was (§2.3), and pays for it: some 7 ns on the i7 when
+each descriptor is released by itself. `flipc2_consume_release_n()` pays once.
+
+**The looks before a sleep** (§2.4), version 2 on the Ryzen: a client that asks again as
+soon as it is answered, a server that only answers, and as many looks for both. The median
+of 8 boots, and the wakes that 10,000 round trips took, both ways together.
+
+| looks at most | a null round trip | wakes |
+|------|---------|---------|
+| 0 | 3.19 µs | 20,000 |
+| 16 | 0.29 µs | 10 to 3,454 |
+| 64 | 0.25 µs | 3 to 9 |
+| 256 | 0.27 µs | 1 to 6 |
+| 1024 | 0.32 µs | 0 to 2 |
+| 4096 | 0.35 µs | 0 |
+
+64 are worth as much as 4096 to whoever is answered at once, and 4096 cost 60 to 210 µs to
+whoever is not. The default is still 4096, and what it should be is #125's.
+
+The tables below are of version 1 on i686, one vCPU, the best of 3 runs.
 
 ### 6.1 FLIPC v2 Throughput (unidirectional, no kernel)
 
@@ -1354,8 +1425,7 @@ fields on separate pages eliminate false sharing on cache lines.
 
 These features ship with correctness smoke tests in `ipc_bench` rather than
 microbenchmarks — the cost on the steady-state hot path is one extra atomic
-fetch-add per produce (MPSC) or zero (pollset, which only redirects the wakeup
-semaphore at setup).
+fetch-add per produce (MPSC) or zero (pollset).  `flipc_test` asks more of both.
 
 | Test | Result |
 |------|--------|

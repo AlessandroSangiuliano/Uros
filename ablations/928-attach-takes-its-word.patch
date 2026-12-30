@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #928
+Takes out: that the sizes a header says are held to each other and to what is mapped -- a handle is made with a data region, a descriptor and a channel of whatever size the peer wrote there
+Run: --entry 86 200 -smp 4
+Expect: flipc_test: \[2\] [1-9][0-9]* of 24 headers that cannot be were attached to, .* -- WRONG
+
+diff --git a/uros/src/lib/libflipc2/flipc2_channel.c b/uros/src/lib/libflipc2/flipc2_channel.c
+index 2ae659a36..a778d9c09 100644
+--- a/uros/src/lib/libflipc2/flipc2_channel.c
++++ b/uros/src/lib/libflipc2/flipc2_channel.c
+@@ -70,20 +70,18 @@ flipc2_header_check(const struct flipc2_channel_header *h, uint32_t mapped)
+     if (h->layout_flags != FLIPC2_LAYOUT_FLAT &&
+         h->layout_flags != FLIPC2_LAYOUT_ISOLATED)
+         return FLIPC2_ERR_INVALID_ARGUMENT;
+-    if (h->desc_size != FLIPC2_DESC_SIZE ||
+-        !is_power_of_2(h->ring_entries) ||
++    if (!is_power_of_2(h->ring_entries) ||
+         h->ring_entries < FLIPC2_RING_ENTRIES_MIN ||
+         h->ring_entries > FLIPC2_RING_ENTRIES_MAX ||
+         h->ring_mask != h->ring_entries - 1)
+         return FLIPC2_ERR_INVALID_ARGUMENT;
+     if (h->channel_size < FLIPC2_CHANNEL_SIZE_MIN ||
+         h->channel_size > FLIPC2_CHANNEL_SIZE_MAX ||
+-        (mapped != 0 && h->channel_size > mapped))
++        (mapped != 0 && mapped < FLIPC2_CHANNEL_SIZE_MIN))
+         return FLIPC2_ERR_INVALID_ARGUMENT;
+     if (h->ring_offset != flipc2_ring_offset(h->layout_flags) ||
+         h->data_offset != h->ring_offset + h->ring_entries * FLIPC2_DESC_SIZE ||
+         h->data_offset > h->channel_size ||
+-        h->data_size != h->channel_size - h->data_offset ||
+         (h->layout_flags == FLIPC2_LAYOUT_ISOLATED &&
+          h->channel_size < FLIPC2_CHANNEL_SIZE_MIN_ISOLATED))
+         return FLIPC2_ERR_INVALID_ARGUMENT;
