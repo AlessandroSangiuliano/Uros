@@ -14,7 +14,12 @@ What it says and shows is in files, named by the environment:
   STANDIN_WIRE     the text put on the serial line as it starts
   STANDIN_ANSWER   the text put there when something is typed; none, no answer
   STANDIN_SCREEN   the rows of its screen, one a line, ASCII
+  STANDIN_NEXT     and those that it has from the second screendump on (#1112)
+  STANDIN_DUMPED   the text put on the serial line once the first is made
   STANDIN_COLS     the columns of its screen (default 40)
+  STANDIN_STOPPED  the file that says how `stop' came (#1112): "first" if
+                   somebody was at the monitor before the wire said anything,
+                   which it waits 3 s for, or "late"; and how many ms after it
 
 A screendump is drawn with the kernel's own font, as fbcons-readback.py's own
 parser reads it, white on black.  Every other command of the monitor's is
@@ -27,10 +32,13 @@ import re
 import socket
 import sys
 import threading
+import time
 
 sys.dont_write_bytecode = True		# nothing is to be left in scripts/
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROWS = 12
+SOMEBODY = threading.Event()		# at the monitor
+WIRE = {}				# its descriptor, and when it spoke
 
 
 def text_of(name):
@@ -43,7 +51,7 @@ def option(argv, name, prefix):
     return value[len(prefix):] if value.startswith(prefix) else None
 
 
-def draw(path):
+def draw(path, screen):
     """The screen as a P6 PPM, the way a screendump is."""
     spec = importlib.util.spec_from_file_location(
         "fbcons_readback", os.path.join(HERE, "fbcons-readback.py"))
@@ -51,7 +59,7 @@ def draw(path):
     spec.loader.exec_module(tool)
     font = tool.load_font(os.path.join(tool.REPO, tool.FONT_H))
     cols = int(os.environ.get("STANDIN_COLS", "40"))
-    rows = text_of("STANDIN_SCREEN").splitlines()[:ROWS]
+    rows = text_of(screen).splitlines()[:ROWS]
     pix = bytearray()
     for r in range(ROWS):
         line = (rows[r] if r < len(rows) else "").ljust(cols)[:cols]
@@ -64,15 +72,30 @@ def draw(path):
         f.write(b"P6\n%d %d\n255\n" % (cols * 8, ROWS * 16) + pix)
 
 
+def stopped(at):
+    path = os.environ.get("STANDIN_STOPPED")
+    if path and not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(f"{WIRE['who']} {(at - WIRE['at']) * 1000:.3f}\n")
+
+
 def monitor(server):
+    screen = "STANDIN_SCREEN"
     while True:
         s, _ = server.accept()
         with s:
             s.sendall(b"a stand-in's monitor\r\n(qemu) ")
+            SOMEBODY.set()
             for line in s.makefile("rb"):
+                if line.strip() == b"stop":
+                    stopped(time.monotonic())
                 m = re.match(rb"screendump (\S+)", line)
                 if m:
-                    draw(m.group(1).decode())
+                    draw(m.group(1).decode(), screen)
+                    if screen == "STANDIN_SCREEN":
+                        os.write(WIRE["fd"], text_of("STANDIN_DUMPED").encode())
+                        if os.environ.get("STANDIN_NEXT"):
+                            screen = "STANDIN_NEXT"
                 try:
                     s.sendall(b"(qemu) ")
                 except OSError:
@@ -89,9 +112,12 @@ def main():
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(mon.split(",")[0])
     server.listen(1)
-    threading.Thread(target=monitor, args=(server,), daemon=True).start()
-    wire = os.open(fifo + ".out", os.O_RDWR)
+    wire = WIRE["fd"] = os.open(fifo + ".out", os.O_RDWR)
     typed = os.open(fifo + ".in", os.O_RDWR)
+    threading.Thread(target=monitor, args=(server,), daemon=True).start()
+    if os.environ.get("STANDIN_STOPPED"):
+        WIRE["who"] = "first" if SOMEBODY.wait(3) else "late"
+    WIRE["at"] = time.monotonic()
     os.write(wire, text_of("STANDIN_WIRE").encode())
     while os.read(typed, 4096):
         os.write(wire, text_of("STANDIN_ANSWER").encode())
