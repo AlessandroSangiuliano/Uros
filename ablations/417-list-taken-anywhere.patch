@@ -3,7 +3,7 @@ Issue: #417
 Takes out: the run below its reach that a device's scatter-gather list is taken from where nothing translates -- the list is made of whatever page is free next, one lies past what the device reaches, and the driver has no buffer
 Run: --edu --entry 82 200 -smp 4
 Expect: device_dma_alloc_sg: [0-9a-f:.]+'s page [0-9]+ lies at 0x[0-9a-f]+, past the 0x[0-9a-f]+ its DMA reaches -- refused
-Expect: dma_stop_test: \[14\] a list of [0-9]+ pages for a device that reaches 0x[0-9a-f]+: 0x6, and 0 of them lie past it -- WRONG
+Expect: dma_stop_test: \[14\] a list of [0-9]+ pages for a device that reaches 0x[0-9a-f]+: 0x6, and 0 of them lie past it; .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 index e2ace2bf3..5a08d558a 100644

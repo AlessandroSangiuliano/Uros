@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1229
+Takes out: the answer that no device has no reach -- memory asked for for none is held to what the claim that had the first free slot of the table declared last, one page here: no run of pages lies so low, and the kernel says that it has no space
+Expect: dma_stop_test: \[14\] a list of .* after a claim that said one page: 0x3 -- WRONG
+Run: --edu --entry 82 200 -smp 4
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index fb0ba9a38..38d6713cf 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1044,8 +1044,7 @@ claim_dma_reach(natural_t bdf)
+ 	vm_address_t	reach = ~(vm_address_t)0;
+ 	unsigned	i, n;
+ 
+-	if (bdf == DEVICE_DMA_NO_BDF)
+-		return reach;
++	/* ablations/1229-reach-outlives-its-claim.patch */
+ 	urmach_rcu_read_lock();
+ 	n = device_nclaims;
+ 	for (i = 0; i < n; i++)
