@@ -2631,9 +2631,14 @@ main(int argc, char **argv)
 	 * server publishes, "label:UROSLOG" for one, and PATH is what follows
 	 * the last colon, starting with '/'.  The first is waited for, as
 	 * ahci0a is; the rest are mounted if they are there.
+	 *
+	 * #965: -P DEVICE:PATH the same, and waited for whichever it is.  What
+	 * chora serves is there when its driver has started, which nothing here
+	 * comes after by itself.
 	 */
 	char		p_dev[MAX_MOUNTS][64];
 	const char	*p_path[MAX_MOUNTS];
+	int		p_wait[MAX_MOUNTS];
 	const char	*p_bad = NULL;
 	int		n_p = 0;
 
@@ -2646,12 +2651,13 @@ main(int argc, char **argv)
 	 */
 	for (i = 1; i < argc; i++) {
 		const char *arg, *colon;
+		const int waits = strcmp(argv[i], "-P") == 0;
 
 		if (strcmp(argv[i], "-v") == 0) {
 			ext2_verbose = 1;
 			continue;
 		}
-		if (strcmp(argv[i], "-p") != 0)
+		if (strcmp(argv[i], "-p") != 0 && !waits)
 			continue;
 		arg = i + 1 < argc ? argv[++i] : "";
 		colon = strrchr(arg, ':');
@@ -2664,6 +2670,7 @@ main(int argc, char **argv)
 		memcpy(p_dev[n_p], arg, (size_t)(colon - arg));
 		p_dev[n_p][colon - arg] = '\0';
 		p_path[n_p] = colon + 1;
+		p_wait[n_p] = waits || n_p == 0;
 		n_p++;
 	}
 
@@ -2779,7 +2786,7 @@ main(int argc, char **argv)
 			else
 				snprintf(svc, sizeof(svc), "ext_server:%d", i);
 			rc = mount_partition(&mounts[i], p_dev[i], svc,
-					     p_path[i], /*blocking=*/ (i == 0));
+					     p_path[i], p_wait[i]);
 			if (rc < 0) {
 				if (i == 0)
 					return 1;	/* mandatory */

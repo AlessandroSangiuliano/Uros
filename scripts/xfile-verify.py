@@ -12,7 +12,8 @@
 #
 #   scripts/xfile-verify.py IMAGE PATH [--writer i386|x86_64]
 #
-# IMAGE is a whole disk with an MBR; its first partition is checked.  PATH is
+# IMAGE is a whole disk: with an MBR its first partition is checked, and without one all of
+# it, which is the file system then (disk_image.py).  PATH is
 # the file inside that filesystem, e.g. /from_x86_64.dat for the file a boot
 # wrote to /mnt/disk2/from_x86_64.dat.
 #
@@ -28,13 +29,15 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True		# nothing left in scripts/
+import disk_image			# noqa: E402
+
 XF_SIZE = 62674
 XF_HDR = 32
 XF_NAME_OFF = 16
 XF_NAME_LEN = 16
 XF_MIX = 0x9E3779B97F4A7C15
 XF_MAGIC = b"UROSXFT1"
-SECTOR = 512
 
 
 def xf_byte(off):
@@ -42,17 +45,6 @@ def xf_byte(off):
     # index, multiplied by an odd constant modulo 2^64.
     v = ((off >> 3) * XF_MIX) & 0xFFFFFFFFFFFFFFFF
     return (v >> ((off & 7) * 8)) & 0xFF
-
-
-def first_partition(image):
-    with open(image, "rb") as f:
-        mbr = f.read(SECTOR)
-    if len(mbr) != SECTOR or mbr[510:512] != b"\x55\xaa":
-        return None
-    start, count = struct.unpack_from("<II", mbr, 446 + 8)
-    if count == 0:
-        return None
-    return start, count
 
 
 def main(argv):
@@ -68,9 +60,9 @@ def main(argv):
         return 2
     image, path = args
 
-    part = first_partition(image)
+    part = disk_image.file_system(image)
     if part is None:
-        print(f"xfile-verify: {image} has no MBR partition to check")
+        print(f"xfile-verify: {image} has no file system to check")
         return 2
     start, count = part
 
@@ -78,9 +70,7 @@ def main(argv):
     with tempfile.TemporaryDirectory(prefix="xfile-verify-") as tmp:
         fs = os.path.join(tmp, "part.img")
         out = os.path.join(tmp, "file.dat")
-        with open(image, "rb") as src, open(fs, "wb") as dst:
-            src.seek(start * SECTOR)
-            dst.write(src.read(count * SECTOR))
+        disk_image.copy_out(image, start, count, fs)
 
         # e2fsck: is the filesystem the writer left one an independent
         # implementation agrees with?  Exit 0 is clean; anything else is a

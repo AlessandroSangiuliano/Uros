@@ -12,10 +12,13 @@
  * with itself.  Only a file that crosses from one target's code to the other's
  * can.
  *
- * ── Two roles, one binary ─────────────────────────────────────────────
+ * ── Three roles, one binary ───────────────────────────────────────────
  *
  *	xfile_test write PATH	create PATH, fill it, sync it, read it back
  *	xfile_test read  PATH	check a file that some OTHER boot wrote
+ *	xfile_test unkept PATH	the same as write's first steps, on a disk that
+ *				does not empty its own cache when it is asked to:
+ *				the sync says so (#965)
  *
  * Both are in both bundles.  On an ordinary boot the reader finds nothing and
  * says NOT ASKED; the crossing is made by booting one target and then the
@@ -1355,6 +1358,53 @@ xf_far_cookie(const char *dir, int arm)
 	}
 }
 
+/*
+ * A sync is as good as what the disk answered to the last thing it asks of it, which is to
+ * write out its own cache (#965).  Here it answers that it did not: the file is there and
+ * reads back, and the sync that says it is kept would be saying what nobody told it.
+ */
+static void
+xf_unkept(const char *path)
+{
+	static const char	what[] = "kept by nobody yet";
+	char			back[sizeof(what)];
+	vfs_fd_t		fd;
+	int			wrote, synced;
+
+	memset(back, 0, sizeof(back));
+	if (vfs_open_rc(path, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, 0644, &fd)
+	    != KERN_SUCCESS) {
+		printf("%s: [1] WRONG — %s could not be created, on a mount that "
+		       "is there\n", tag, path);
+		failed++;
+		return;
+	}
+	wrote = vfs_write(fd, what, sizeof(what)) == (ssize_t)sizeof(what);
+	synced = vfs_sync(fd) == 0;
+	if (vfs_lseek(fd, 0, VFS_SEEK_SET) != 0 ||
+	    vfs_read(fd, back, sizeof(back)) != (ssize_t)sizeof(back))
+		back[0] = '\0';
+	(void)vfs_close(fd);
+	if (wrote && memcmp(back, what, sizeof(what)) == 0) {
+		printf("%s: [1] wrote %u bytes to %s, and read them back\n", tag,
+		       (unsigned)sizeof(what), path);
+		passed++;
+	} else {
+		printf("%s: [1] WRONG — what was written to %s was not read back\n",
+		       tag, path);
+		failed++;
+	}
+	if (!synced) {
+		printf("%s: [2] a sync of a disk that keeps its cache to itself "
+		       "says that it failed\n", tag);
+		passed++;
+	} else {
+		printf("%s: [2] WRONG — a sync said that all was on a disk that had "
+		       "refused to write out its own cache\n", tag);
+		failed++;
+	}
+}
+
 static void
 xf_write(const char *path)
 {
@@ -1475,7 +1525,7 @@ main(int argc, char **argv)
 	mach_port_t	host, device, wired, paged, security;
 	char		dir[sizeof(netname_name_t)];
 	kern_return_t	kr;
-	int		writing;
+	int		writing, unkept;
 
 	kr = bootstrap_ports(bootstrap_port, &host, &device, &wired, &paged,
 			     &security);
@@ -1483,15 +1533,16 @@ main(int argc, char **argv)
 		return 1;
 	printf_init(device);
 
+	writing = argc == 3 && strcmp(argv[1], "write") == 0;
+	unkept = argc == 3 && strcmp(argv[1], "unkept") == 0;
 	if (argc != 3 ||
-	    (strcmp(argv[1], "write") != 0 && strcmp(argv[1], "read") != 0)) {
+	    (!writing && !unkept && strcmp(argv[1], "read") != 0)) {
 		printf("xfile_test: WRONG — started with %d argument(s); the "
-		       "line in bootstrap.conf must say `read PATH' or "
-		       "`write PATH'\n", argc - 1);
+		       "line in bootstrap.conf must say `read PATH', "
+		       "`write PATH' or `unkept PATH'\n", argc - 1);
 		return 1;
 	}
-	writing = strcmp(argv[1], "write") == 0;
-	tag = writing ? "xfile_write" : "xfile_read";
+	tag = writing ? "xfile_write" : unkept ? "xfile_unkept" : "xfile_read";
 
 	printf("%s: started — %s %s, on %s (#498)\n", tag, argv[1], argv[2],
 	       XF_TARGET);
@@ -1508,6 +1559,8 @@ main(int argc, char **argv)
 		return 0;
 	} else if (writing) {
 		xf_write(argv[2]);
+	} else if (unkept) {
+		xf_unkept(argv[2]);
 	} else {
 		xf_read(argv[2]);
 	}
