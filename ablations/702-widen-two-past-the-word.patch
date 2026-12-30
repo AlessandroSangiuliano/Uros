@@ -1,0 +1,61 @@
+Kind: widen
+Issue: #702
+Holds open: the moment between cons_ring_report()'s look at cons_ring_said and its writing of it, a plain word -- a processor that found it not set waits for a second one to have found it so, a second at the longest, as a panic's halting processor and a machine of one processor find it alone -- so that two processors at least say their final copy at one time.
+Note: it holds the first processor alone, and only as long as the second takes to come.  The copy says how many had passed when it began, for the premise of what sits over this.
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons_cost.c b/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
+index b9c0ff078..aa1a20ef3 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
+@@ -50,6 +50,9 @@
+ #include <stdint.h>
+ 
+ #include <kern/misc_protos.h>
++#include <kern/tsc.h>			/* [widen] */
++#include <cpu/regs.h>			/* [widen] */
++#include <sync/atomic.h>		/* [widen] */
+ #include <ddb/cons.h>
+ #include <ddb/fbcons.h>
+ #include <ddb/cons_cost.h>
+@@ -253,6 +256,23 @@ fbcons_replaced_report(void)
+ 			      fbcons_not_utf8());
+ }
+ 
++/*
++ * [widen] Who found the word not set waits for a second who did, a second at
++ * the longest: a panic's processor, or the only one there is, finds it alone.
++ */
++static uint32_t	cons_ring_past;
++
++static void
++cons_ring_two_past(void)
++{
++	uint64_t until = urmach_tsc() + tsc_hz();
++
++	(void) atomic_add32(&cons_ring_past, 1);
++	while (*(volatile uint32_t *) &cons_ring_past < 2 &&
++	       urmach_tsc() < until)
++		cpu_pause();
++}
++
+ void
+ cons_ring_report(void)
+ {
+@@ -260,6 +280,7 @@ cons_ring_report(void)
+ 
+ 	if (cons_ring_said)
+ 		return;
++	cons_ring_two_past();
+ 	cons_ring_said = 1;
+ 
+ 	/*
+@@ -270,6 +291,9 @@ cons_ring_report(void)
+ 	 */
+ 	cons_report_begin();
+ 
++	report_printf("UrMach x86-64: console: [widen] %u processors found the "
++		      "word not set\n", cons_ring_past);
++
+ 	/*
+ 	 * And the other output, beside the wire's figures rather than
+ 	 * anywhere else (#568).  Two outputs with one cost recorded is how a
