@@ -857,6 +857,9 @@ task_create_local(
 	new_task->user_data = 0;
 	/* #963: born with no name -- a fork's child does not take its parent's */
 	bzero(new_task->name, sizeof new_task->name);
+#if	MACH_ASSERT
+	new_task->devices_back = FALSE;		/* #1210 */
+#endif	/* MACH_ASSERT */
 
 	new_task->res_thread_count = 0;	/* used unconditionally */
 #if	TASK_SWAPPER
@@ -1305,10 +1308,14 @@ task_end_locked(
 	 *	cannot reach zero until this call has run: a hook in task_free()
 	 *	would be waiting for an event only the hook itself can cause.
 	 *
-	 *	🔑 And here rather than earlier: the threads are gone, so nothing
-	 *	of this task can be inside a device RPC while its claims are being
-	 *	dropped, and its vm_map is still alive for the buffer mappings to
-	 *	be taken down through.
+	 *	🔑 And here rather than earlier: none of the task's threads is on
+	 *	a processor any more, and its vm_map is still alive for the
+	 *	buffer mappings to be taken down through.  #1210: one can be
+	 *	asleep inside a device RPC, though, and go on with it when it
+	 *	wakes up, after all this -- or another task be inside one that
+	 *	names this.  What such a call would write down for a task that
+	 *	is not active any more is refused (task_has_ended(),
+	 *	device/device_master.c).
 	 *
 	 *	🔑 ABOVE ipc_task_terminate(), AND THAT ORDER IS OBSERVABLE.  The
 	 *	task port becomes a dead name in there, so every dead-name
@@ -2750,26 +2757,17 @@ task_set_ras_pc(
 void
 task_synchronizer_destroy_all(task_t task)
 {
-	semaphore_t	semaphore;
-	lock_set_t	lock_set;
-
 	/*
 	 *  Destroy owned semaphores
 	 */
 
-	while (!queue_empty(&task->semaphore_list)) {
-		semaphore = (semaphore_t) queue_first(&task->semaphore_list);
-		(void) semaphore_destroy(task, semaphore);
-	}
+	semaphore_destroy_all(task);
 
 	/*
 	 *  Destroy owned lock sets
 	 */
 
-	while (!queue_empty(&task->lock_set_list)) {
-		lock_set = (lock_set_t) queue_first(&task->lock_set_list);
-		(void) lock_set_destroy(task, lock_set);
-	}
+	lock_set_destroy_all(task);
 }
 
 

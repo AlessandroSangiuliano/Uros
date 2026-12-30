@@ -6,12 +6,12 @@ Run: --iommu intel --switch --entry 16 600 -smp 1
 Expect: pci_apart_test: \[8\] .* was written: 
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 089690df8..45454bd04 100644
+index 406fe7c28..c3b2e9d08 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1243,7 +1243,9 @@ ds_master_device_pci_config_write(
- 
- 	mutex_lock(&device_table_lock);
+@@ -1401,7 +1401,9 @@ ds_master_device_pci_config_write(
+ 		return KERN_TERMINATED;
+ 	}
  	rights = cfg_rights_locked(bdf);
 -	open = rights != 0 && cfg_register_open(bdf, reg, rights);
 +	if (rights == 0)

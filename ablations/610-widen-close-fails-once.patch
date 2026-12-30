@@ -6,10 +6,10 @@ Premise: 610-widen-close-fails-once: the first claim of 0:0.0 finds no engine to
 Premise: 610-widen-close-fails-once: a device that could not be closed was refused to its claimant
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu.c b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-index 38816f579..6fc3c0537 100644
+index f0efc8b26..68611e0a7 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/iommu.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/iommu.c
-@@ -5522,6 +5522,14 @@ static int domain_rest(struct device_domain *s)
+@@ -5626,6 +5626,14 @@ static int domain_rest(struct device_domain *s)
   */
  enum iommu_closed iommu_device_close(uint16_t bdf)
  {
@@ -25,14 +25,14 @@ index 38816f579..6fc3c0537 100644
  	struct device_domain *s;
  	const uint16_t *ids;
 diff --git a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
-index 6306019ea..605b80e02 100644
+index 72ff5fb46..f69edae48 100644
 --- a/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
 +++ b/uros/src/tests/dma_reclaim_test/dma_reclaim_test.c
-@@ -1621,7 +1621,25 @@ main(int argc, char **argv)
+@@ -1975,7 +1975,25 @@ main(int argc, char **argv)
  		 * program carries on: the buffer arms below do not depend on
  		 * it, and half a fixture is better than a boot that stops.
  		 */
--		if (become_a_driver() && claim_the_bridge()) {
+-		claimed = become_a_driver() && claim_the_bridge();
 +		if (become_a_driver()) {
 +			/* 610-widen-close-fails-once: the first is refused. */
 +			struct uros_cap	tok;
@@ -51,7 +51,7 @@ index 6306019ea..605b80e02 100644
 +			       : "claimed all the same -- WRONG", (int)ckr);
 +			(void) cap_revoke(tok.cap_id);
 +		}
-+		if (hal_port != MACH_PORT_NULL && claim_the_bridge()) {
++		claimed = hal_port != MACH_PORT_NULL && claim_the_bridge();
+ 		if (claimed) {
  			kern_return_t rkr;
  
- 			printf("dma_reclaim: reporting the bind to the HAL\n");

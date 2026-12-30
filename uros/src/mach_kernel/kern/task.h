@@ -202,6 +202,7 @@
 #include <mach/task_name.h>		/* #963: URMACH_TASK_NAME_MAX */
 #include <mach/exception.h>
 #include <mach_prof.h>
+#include <mach_assert.h>
 #include <kern/kern_types.h>
 #include <kern/lock.h>
 #include <kern/queue.h>
@@ -324,6 +325,10 @@ typedef struct task {
 	 * none: task_create_internal empties it, a fork's child included.
 	 */
 	char		name[URMACH_TASK_NAME_MAX];
+#if	MACH_ASSERT
+	boolean_t	devices_back;	/* #1210: it has ended, and what it held
+					 * in device/device_master.c is back */
+#endif	/* MACH_ASSERT */
 	MACHINE_TASK
 } Task;
 

@@ -5,10 +5,10 @@ Run: --edu --entry 82 200 -smp 4
 Premise: device: [0-9a-f]{2}:[0-9a-f]{2}\.[0-7] could not be stopped: its command register keeps the bit
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90ee2428b..35f1ce912 100644
+index a3137a6dc..e730ad9b5 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1228,11 +1228,16 @@ device_rest(void)
+@@ -1254,11 +1254,16 @@ device_rest(void)
   * whose maker wired it so, or a read has no answer still.  One that answers all
   * ones is not there to do anything.  With no lock held: it may sleep.
   */
@@ -25,7 +25,7 @@ index 90ee2428b..35f1ce912 100644
  	if (cmd == ~0u)
  		return 1;
  	device_md_pci_write((unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
-@@ -5728,6 +5733,7 @@ dma_map_foreign_pages(
+@@ -5895,6 +5900,7 @@ dma_map_foreign_pages(
  			return kr;
  		for (k = 0; k < n; k++)
  			dma_addr[k] = paddr[k];
@@ -33,7 +33,7 @@ index 90ee2428b..35f1ce912 100644
  		dma_ask_account(t0, t1, t2, t3, 0, n);
  		return KERN_SUCCESS;
  	}
-@@ -7074,6 +7080,10 @@ device_master_task_terminating(task_t task)
+@@ -7421,6 +7427,10 @@ device_master_task_terminating(task_t task)
  		bdf = device_claim[i].bdf;
  		mutex_unlock(&device_table_lock);
  
@@ -44,11 +44,11 @@ index 90ee2428b..35f1ce912 100644
  		if (mine && device_unpoliced(bdf) && !device_stop(bdf)) {
  			mutex_lock(&device_table_lock);
  			regions_keep_locked(bdf);
-@@ -7163,6 +7173,7 @@ device_master_task_terminating(task_t task)
+@@ -7522,6 +7532,7 @@ device_master_task_terminating(task_t task)
  		(void) mmio_mappings_withdraw(bdf, task);
  
  		claim_end_finish(i, bdf, task);			/* #610 */
 +		widen_619_sticks = 0;
  	}
- }
  
+ #if MACH_ASSERT

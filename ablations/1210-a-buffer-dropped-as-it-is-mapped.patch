@@ -1,0 +1,34 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-buffer-dropped-as-it-is-mapped.patch
+Takes out: a DMA buffer that is being mapped into a task being waited for by who frees it -- its pages go back to the kernel mapped, as they did, and the undoing is left to whoever maps them
+Run: --entry 14 600 -smp 4
+Expect: vm_page_release: page 0x[0-9a-f]+ still mapped
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2650,7 +2650,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 		if (owner != TASK_NULL && r->owner != owner)
+ 			break;			/* and refused, below */
+ 		w1210_asked = r->id;
+-		if (r->task != TASK_NULL && !r->mapped) {
++		if (0 && r->task != TASK_NULL && !r->mapped) {
+ 			mutex_unlock(&device_table_lock);
+ 			device_rest();
+ 			mutex_lock(&device_table_lock);
+@@ -2733,9 +2733,11 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 			 * mapped something else there before freeing -- the
+ 			 * AHCI driver does exactly that -- which then went.
+ 			 */
+-			(void) vm_map_remove_frames(snap.task->map, snap.uva,
+-						    snap.pa, snap.npages,
+-						    VM_MAP_NO_FLAGS);
++			if (snap.mapped)
++				(void) vm_map_remove_frames(snap.task->map,
++							    snap.uva, snap.pa,
++							    snap.npages,
++							    VM_MAP_NO_FLAGS);
+ 			task_deallocate(snap.task);
+ 		}
+ 		if (snap.owner != TASK_NULL)

@@ -1,0 +1,131 @@
+Kind: widen
+Issue: #1210
+Holds open: the time in which a task that ends has given back its interrupts and its DMA buffers and still has its claims -- for tasks of the name "ended as it asks", which irq_claim_test gives itself as two of its threads ask for the card's message-signalled interrupt and for a buffer for the card.  A registration that is about to take the lock, and a buffer that has its record and is about to be granted to the device, wait there until then, asleep; and the end of the task waits for each to come out before it takes the claim
+Run: --iommu intel --entry 16 600 -smp 4
+Premise: device: \[widen\] a message-signalled interrupt asked for by a task that has ended goes on
+Premise: device: \[widen\] the grant of a DMA buffer asked for by a task that has ended goes on
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index a3137a6dc..947130d41 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -501,6 +501,85 @@ task_has_ended(task_t task)
+ 	return !task->active;
+ }
+ 
++/*
++ * 1210-widen-a-driver-asks-as-its-claims-end:
++ * what is about to be recorded for a task of the name that the tests give to
++ * one that ends as it asks waits here, with no lock held, for 300 naps or until
++ * that task has ended and its interrupts and its buffers are back: the end of
++ * the task takes its calls off the table, and each looks at its own place in
++ * it, since other tasks end meanwhile.
++ * The end of the task waits for a call of its own to come out, which its
++ * thread's end says.
++ */
++#define	W1210_CALLS	8
++static thread_t volatile w1210_in[W1210_CALLS];	/* each with a reference */
++
++static void
++w1210_nap(void)
++{
++	assert_wait((event_t) 0, FALSE);
++	thread_set_timeout(hz / 100);
++	thread_block();
++}
++
++static void
++w1210_hold(task_t whose, const char *what)
++{
++	thread_t	self = current_thread();
++	boolean_t	told;
++	int		i, naps;
++
++	if (strcmp(whose->name, "ended as it asks") != 0 || whose->devices_back)
++		return;
++	mutex_lock(&device_table_lock);
++	for (i = 0; i < W1210_CALLS && w1210_in[i] != THREAD_NULL; i++)
++		;
++	if (i < W1210_CALLS) {
++		thread_reference(self);
++		w1210_in[i] = self;
++	}
++	mutex_unlock(&device_table_lock);
++	if (i == W1210_CALLS)
++		return;
++	for (naps = 0; naps < 300 && w1210_in[i] == self; naps++)
++		w1210_nap();
++	mutex_lock(&device_table_lock);
++	told = w1210_in[i] != self;
++	if (!told)
++		w1210_in[i] = THREAD_NULL;
++	mutex_unlock(&device_table_lock);
++	if (told)
++		printf("device: [widen] %s asked for by a task that has ended "
++		       "goes on after %d naps\n", what, naps);
++	else
++		thread_deallocate(self);
++}
++
++/* The calls of `task' that are held go on, and are waited for. */
++static void
++w1210_let_go(task_t task)
++{
++	thread_t	held[W1210_CALLS];
++	int		i, naps, n = 0;
++
++	mutex_lock(&device_table_lock);
++	for (i = 0; i < W1210_CALLS; i++)
++		if (w1210_in[i] != THREAD_NULL && w1210_in[i]->task == task) {
++			held[n++] = w1210_in[i];
++			w1210_in[i] = THREAD_NULL;
++		}
++	mutex_unlock(&device_table_lock);
++	for (i = 0; i < n; i++) {
++		for (naps = 0; naps < 300 && !(held[i]->state & TH_HALTED);
++		     naps++)
++			w1210_nap();
++		if (naps == 300)
++			printf("device: [widen] a call of an ended task is "
++			       "still under way\n");
++		thread_deallocate(held[i]);
++	}
++}
++
+ static boolean_t
+ port_is_driver(ipc_port_t port)
+ {
+@@ -1867,6 +1946,7 @@ ds_master_device_msi_register(
+ 
+ 	irq_forward_thread_start();
+ 
++	w1210_hold(me, "a message-signalled interrupt");
+ 	/*
+ 	 * Under irq_forward_lock from the allocation on (#599): the machine's
+ 	 * slot counter (x86-64's msi_next) is a read and an increment, and two
+@@ -3267,6 +3347,7 @@ ds_master_device_dma_alloc(
+ 	if (device_policed(bdf)) {
+ 		unsigned long iova = 0;
+ 
++		w1210_hold(current_task(), "the grant of a DMA buffer");
+ 		/* #610: the claim again, in the hold that grants, and #1210:
+ 		 * the buffer. */
+ 		mutex_lock(&device_table_lock);
+@@ -3280,6 +3361,9 @@ ds_master_device_dma_alloc(
+ 				(unsigned long)claim_dma_reach_locked(bdf),
+ 				&iova) != DEVICE_MD_DMA_GRANTED)
+ 			kr = KERN_FAILURE;
++		if (kr == KERN_SUCCESS && !dma_region_there_locked(region_id))
++			printf("device: [widen] a device was granted a DMA "
++			       "buffer that had gone, WRONG\n");
+ 		mutex_unlock(&device_table_lock);
+ 		if (kr != KERN_SUCCESS) {
+ 			dma_region_undo(kva, region_id);
+@@ -7488,6 +7572,7 @@ device_master_task_terminating(task_t task)
+ 		dma_regions_reclaimed++;
+ 	}
+ 
++	w1210_let_go(task);
+ 	/*
+ 	 * #745: the records of mappings made in this task go with it -- its
+ 	 * map goes, and a reference kept there would pin its task struct.

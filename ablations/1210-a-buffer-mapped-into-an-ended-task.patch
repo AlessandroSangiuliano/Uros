@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-call-outlives-its-task.patch
+Takes out: the mapping of a DMA buffer being refused to a task that has ended -- the mapping is recorded for it and keeps the task for good, as it was
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[20\] a buffer mapped into a task as it ended \(kr=0\) was freed once the task was gone \(kr=0\) . WRONG
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3243,10 +3243,6 @@ map_pages_into_task(task_t		task,
+ 			       (unsigned long)rsize);
+ 			return KERN_INVALID_ARGUMENT;
+ 		}
+-		if (task_has_ended(task)) {		/* #1210 */
+-			mutex_unlock(&device_table_lock);
+-			return KERN_TERMINATED;
+-		}
+ 		task_reference(task);
+ 		region->task = task;
+ 		region->mapped = 0;

@@ -52,11 +52,34 @@
 #include <vm/pmap.h>			/* pmap_extract() (#324) */
 #include <kern/syscall_profile.h>	/* #554: where the round trip goes */
 
+static void	semaphore_end		(semaphore_t semaphore);
+
+/*
+ *	A semaphore goes off its task's list, with the task locked.
+ *
+ *	#1210: once, and who has taken it off is who ends it
+ *	(semaphore_end()), whether a call asked for it or the task has ended.
+ *	A call deactivated it first and took it off the list afterwards, when
+ *	it had the task's lock; and the end of the task, which found it there
+ *	still, asked for the same one again until it was gone, without ever
+ *	sleeping: for good with one processor, where the call had none to go on
+ *	with.  It read it with no lock, too, and the call could free it.
+ */
+#define semaphore_disown(s, t)					\
+	MACRO_BEGIN						\
+	remqueue(&(t)->semaphore_list, (queue_entry_t) (s));	\
+	(t)->semaphores_owned--;				\
+	(s)->owner = TASK_NULL;					\
+	MACRO_END
+
 /*
  *	Routine:	semaphore_create
  *
  *	Creates a semaphore.
  *	The port representing the semaphore is returned as a parameter.
+ *
+ *	#1210: the task owns it, and has to be active: KERN_TERMINATED when
+ *	it has ended.
  */
 kern_return_t
 semaphore_create (
@@ -99,24 +122,45 @@ semaphore_create (
 			IKOT_SEMAPHORE);
 
 	/*
+	 *  #1210: a reference for who asked, and the send right that is the
+	 *  answer, both for convert_semaphore_to_port() to use up.  From the
+	 *  moment the semaphore is on the task's list the task's end can
+	 *  destroy it, before the answer is made.
+	 */
+
+	semaphore_reference(s);
+	(void) ipc_port_make_send(s->port);
+
+	/*
+	 *  Associate the task with the new semaphore by having the
+	 *  semaphores task pointer point to the owning task's structure,
+	 *  and activate the semaphore: before it is on the list, for the
+	 *  same reason.
+	 */
+
+	s->owner = task;
+	s->active = TRUE;
+
+	/*
 	 *  Associate the new semaphore with the task by adding
 	 *  the new semaphore to the task's semaphore list.
 	 *
-	 *  Associate the task with the new semaphore by having the
-	 *  semaphores task pointer point to the owning task's structure.
+	 *  #1210: of a task that is active.  One that has ended may have had
+	 *  its semaphores destroyed already, and this one would have stayed for
+	 *  good, on a list that goes with the task.
 	 */
 
 	task_lock(task);
+	if (!task->active) {
+		task_unlock(task);
+		ipc_port_release_send(convert_semaphore_to_port(s));
+		semaphore_end(s);
+		return KERN_TERMINATED;
+	}
 	enqueue_head(&task->semaphore_list, (queue_entry_t) s);
 	task->semaphores_owned++;
 	task_unlock(task);
-	s->owner = task;
 
-	/*
-	 *  Activate semaphore
-	 */
-
-	s->active = TRUE;
 	*new_semaphore = s;
 
 	return KERN_SUCCESS;
@@ -136,8 +180,7 @@ semaphore_create (
 kern_return_t
 semaphore_destroy (task_t task, semaphore_t semaphore)
 {
-	thread_t	thread;
-	spl_t		spl_level;
+	task_t	owner;
 
 
 	/*
@@ -152,18 +195,61 @@ semaphore_destroy (task_t task, semaphore_t semaphore)
 	if (task == TASK_NULL || semaphore == SEMAPHORE_NULL)
 		return KERN_INVALID_ARGUMENT;
 
-	if (semaphore->owner != task)
-		return KERN_INVALID_RIGHT;
+	/*
+	 *  Disown semaphore
+	 */
 
-	
+	task_lock(task);
+	owner = semaphore->owner;
+	if (owner == task)
+		semaphore_disown(semaphore, task);
+	task_unlock(task);
+
+	if (owner != task)
+		return owner == TASK_NULL ? KERN_TERMINATED	/* destroyed */
+					  : KERN_INVALID_RIGHT;
+
+	semaphore_end(semaphore);
+
+	return KERN_SUCCESS;
+}
+
+/*
+ *	Routine:	semaphore_destroy_all	(#1210)
+ *
+ *	Destroys the semaphores of a task that has ended.
+ */
+void
+semaphore_destroy_all (task_t task)
+{
+	semaphore_t	semaphore;
+
+	task_lock(task);
+	while (!queue_empty(&task->semaphore_list)) {
+		semaphore = (semaphore_t) queue_first(&task->semaphore_list);
+		semaphore_disown(semaphore, task);
+		task_unlock(task);
+
+		semaphore_end(semaphore);
+
+		task_lock(task);
+	}
+	task_unlock(task);
+}
+
+/*
+ *	Routine:	semaphore_end
+ *
+ *	The end of a semaphore that no task's list has, by who took it off.
+ */
+static void
+semaphore_end (semaphore_t semaphore)
+{
+	thread_t	thread;
+	spl_t		spl_level;
+
 	spl_level = splsched();
 	semaphore_lock(semaphore);
-
-	if (!semaphore->active) {
-		semaphore_unlock(semaphore);
-		splx(spl_level);
-		return KERN_TERMINATED;
-	}
 
 	/*
 	 *  Deactivate semaphore
@@ -189,16 +275,6 @@ semaphore_destroy (task_t task, semaphore_t semaphore)
 		}
 
 	semaphore_unlock(semaphore);
-
-	/*
-	 *  Disown semaphore
-	 */
-
-	task_lock(task);
-	remqueue(&task->semaphore_list, (queue_entry_t) semaphore);
-	task->semaphores_owned--;
-	task_unlock(task);
-
 	splx(spl_level);
 
 	/*
@@ -210,8 +286,6 @@ semaphore_destroy (task_t task, semaphore_t semaphore)
 
 	ipc_port_dealloc_kernel(semaphore->port);
 	semaphore_dereference(semaphore);
-
-	return KERN_SUCCESS;
 }
 
 kern_return_t

@@ -183,8 +183,14 @@ mach_subsystem_create(
 	task_unlock(parent_task);
 	
 	if (deallocate) {
-		/* release ref we would have given our caller */
-		subsystem_deallocate(new_subsystem);
+		/*
+		 * #1210: nobody has it: it is on no list, and its port names
+		 * nothing yet.  It went by subsystem_deallocate(), which takes
+		 * a subsystem off its task's list, by links that this one never
+		 * had: whatever the memory's last user had left there.
+		 */
+		ipc_subsystem_terminate(new_subsystem);
+		kfree((vm_offset_t)new_subsystem, size);
 		return(KERN_INVALID_TASK);
 	}
 
@@ -286,6 +292,7 @@ subsystem_deallocate(
 			subsystem_unlock(subsystem);
 			splx(s);
 			task_unlock(task);
+			ipc_subsystem_terminate(subsystem);
 			kfree((vm_offset_t) subsystem, size);
 			return;
 		}

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-call-outlives-its-task.patch
+Takes out: a device being refused to a task that has ended -- it is claimed for it and no other driver can have the device, as it was
+Run: --entry 14 600 -smp 4
+Expect: device: WRONG, a device is recorded for task 0x[0-9a-f]+, which has ended
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5823,12 +5823,6 @@ ds_master_device_claim(
+ 	 * again.  Before the device is touched, since it can be another's from
+ 	 * the moment this lets the lock go.
+ 	 */
+-	if (task_has_ended(me)) {
+-		mutex_unlock(&device_table_lock);
+-		task_deallocate(me);
+-		return KERN_TERMINATED;
+-	}
+-
+ 	/*
+ 	 * #610: and the capability again, whole, under the lock that a
+ 	 * revocation walks this table under.  It was checked before the device

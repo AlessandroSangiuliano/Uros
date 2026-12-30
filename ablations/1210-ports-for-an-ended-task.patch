@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-call-outlives-its-task.patch
+Takes out: a range of I/O ports being refused to a task that has ended -- it is recorded for it and nobody can have the ports any more, as it was
+Run: --entry 14 600 -smp 4
+Expect: io_claim_race: \[6\] WRONG . children are ended as they ask for a range of ports, and after [0-9]+ of them it is refused to who comes next
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4513,10 +4513,6 @@ ds_master_device_io_port_claim(
+ 		mutex_unlock(&device_table_lock);
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+-	if (task_has_ended(me)) {			/* #1210 */
+-		mutex_unlock(&device_table_lock);
+-		return KERN_TERMINATED;
+-	}
+ 
+ 	/* The range, then the barrier, then the owner every lookup tests. */
+ 	io_claim[free_slot].base  = port;

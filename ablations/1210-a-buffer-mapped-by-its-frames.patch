@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-buffer-mapped-late.patch
+Takes out: the buffer that is mapped into a task being the one that was asked for -- one that has gone by then is mapped by its frames, as it was, like a device's registers, and nothing records it
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[21\] a buffer freed \(kr=0\) as it was mapped \(kr=0\) is mapped still . WRONG
+Expect: vm_page_release: page 0x[0-9a-f]+ still mapped
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3128,10 +3128,6 @@ map_pages_into_task(task_t		task,
+ 	 */
+ 	mutex_lock(&device_table_lock);
+ 	region = dma_region_of(pa_list ? pa_list[0] : phys_base, &page);
+-	if (want != 0 && (region == 0 || region->id != want)) {	/* #1210 */
+-		mutex_unlock(&device_table_lock);
+-		return KERN_INVALID_ADDRESS;
+-	}
+ 	if (region != 0) {
+ 		uint64_t	rid = region->id;
+ 		task_t		rtask = region->task;

@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1210
+Takes out: a DMA buffer that is mapped at address 0 of a task being mapped -- its record reads as one of a mapping not made yet, as it did, and it is freed with its pages in the task's map
+Run: --entry 14 600 -smp 4
+Expect: vm_page_release: page 0x[0-9a-f]+ still mapped
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2436,9 +2436,11 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 			 * mapped something else there before freeing -- the
+ 			 * AHCI driver does exactly that -- which then went.
+ 			 */
+-			(void) vm_map_remove_frames(snap.task->map, snap.uva,
+-						    snap.pa, snap.npages,
+-						    VM_MAP_NO_FLAGS);
++			if (snap.uva != 0)
++				(void) vm_map_remove_frames(snap.task->map,
++							    snap.uva, snap.pa,
++							    snap.npages,
++							    VM_MAP_NO_FLAGS);
+ 			task_deallocate(snap.task);
+ 		}
+ 		if (snap.owner != TASK_NULL)

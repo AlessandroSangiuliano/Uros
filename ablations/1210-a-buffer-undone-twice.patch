@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-driver-asks-as-its-claims-end.patch
+Takes out: the memory of a DMA buffer going back only with its record -- an allocation that fails frees it, as it did, though the end of the task has taken the record and given the memory back
+Run: --iommu intel --entry 16 600 -smp 4
+Expect: device: WRONG, a DMA buffer at 0x[0-9a-f]+ is freed a second time
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2919,7 +2919,8 @@ dma_memory_give_back(vm_map_t map, vm_offset_t kva, vm_size_t size,
+ static void
+ dma_region_undo(vm_offset_t kva, uint64_t id)
+ {
+-	(void) dma_region_drop(kva, TASK_NULL, 0, 0, id);
++	if (dma_region_drop(kva, TASK_NULL, 0, 0, id) != KERN_SUCCESS)
++		dma_memory_give_back(kernel_map, kva, PAGE_SIZE, FALSE);
+ }
+ 
+ /*

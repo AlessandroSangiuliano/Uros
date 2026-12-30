@@ -31,7 +31,7 @@
  * The same binary is both, chosen by argv[1]:
  *
  *	holder  take the region table AND a device, say so, and die still
- *	        holding both
+ *	        holding both, and inside another claim of the device (#1210)
  *	check   wait for them to come back, take them, and report
  *
  * 🔑 It is ONE binary because the two roles must fill the table by exactly
@@ -976,6 +976,43 @@ late_starts(struct late *l, pthread_t *th)
 	return 1;
 }
 
+/*
+ * ── And what is asked for while a TASK ends (#1210) ──────────────────
+ *
+ * 🔴 WHAT A TASK HOLDS IS TAKEN BACK ONCE, WHEN ITS THREADS HAVE STOPPED, and
+ * one that is asleep inside a call has stopped too.  It goes on with the call
+ * afterwards, and what that recorded for the task was there for good: nobody
+ * looks for it again.
+ *
+ * So the holder dies inside a second claim of the bridge.  The one that stands
+ * goes as it dies, and the bridge is free when the second goes on: it was
+ * claimed for a task that had ended, and refused to every driver after it.
+ * [5] is that driver, and it is told of the death when all of this is over.
+ *
+ * ⚠️ In most boots the second claim is over before the holder dies, having
+ * changed nothing.  1210-widen-a-call-outlives-its-task holds it, and the
+ * mappings of [20], for a task of the name given here.
+ */
+#define ENDING_NAME	"ended as it asks"
+
+static void
+claim_as_it_dies(void)
+{
+	static struct late	l;		/* it outlives this call */
+	pthread_t		th;
+
+	l.how = LATE_CLAIM;
+	if (cap_request(RESOURCE_PCI_DEVICE, BRIDGE_CLASS,
+			CAP_OP_PCI_DMA_MAP | CAP_OP_PCI_MMIO_MAP
+			| CAP_OP_PCI_IRQ | CAP_OP_PCI_UNCONFINED, 0,
+			&l.tok) != KERN_SUCCESS
+	    || urmach_task_set_name(mach_task_self(), (char *)ENDING_NAME,
+				    sizeof(ENDING_NAME)) != KERN_SUCCESS
+	    || !late_starts(&l, &th))
+		printf("dma_reclaim: the holder has no second claim to die in "
+		       "(#1210)\n");
+}
+
 /* And joined, its port given back. */
 static void
 late_ends(struct late *l, pthread_t th)
@@ -1347,6 +1384,385 @@ its_own_slots_are_its_own(void)
 	arm(19, what, kr == KERN_SUCCESS);
 }
 
+/*
+ * ── [20] A buffer mapped into a task that is ending (#1210) ──────────
+ *
+ * A buffer mapped into a task goes when that task ends (#513), by the record of
+ * its mapping, which the end looks for once.  And a mapping was recorded
+ * whatever had become of the task: one that came after the end had looked kept
+ * the task, and its pages were mapped for nobody.
+ *
+ * So buffers of this program's are mapped into a task one after the other, and
+ * a second thread ends the task meanwhile.  Of the buffer whose turn it was,
+ * one of two things is true: it was mapped, and is gone with the task; or it
+ * was refused to the task, and is this program's to free.  One that was mapped
+ * and can still be freed was recorded after the end had looked.  And of one
+ * that is gone the address is nobody's, or another program's buffer has it by
+ * now: a driver that starts beside this one is given the next.
+ *
+ * 🔴 AND TWO WAYS TO FREE PAGES THAT WERE MAPPED STILL, both of which stopped a
+ * development kernel here.  The first address that an empty map gives is 0, and
+ * a mapping at 0 was read as one that was not made.  And an end that came as a
+ * buffer was being mapped took it back in the middle of that.
+ *
+ * ⚠️ The end says that it begins before it does, and is joined before the
+ * question: then it is over.  See claim_as_it_dies() for the name.
+ */
+#define ENDING_ROUNDS	8
+#define ENDING_MOST	32	/* until one has ended inside the call */
+
+struct ending {
+	mach_port_t	task;		/* it has no thread */
+	int		ms;		/* until it is ended */
+	volatile int	begins;
+};
+
+static void *
+ending_thread(void *arg)
+{
+	struct ending	*e = arg;
+
+	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, e->ms);
+	e->begins = 1;
+	(void) task_terminate(e->task);
+	return NULL;
+}
+
+/* One task and the buffers mapped into it until it ends.  Zero when the last
+ * of them was judged wrong, which is said here. */
+static int
+mapped_into_one_that_ends(int round, unsigned *went, unsigned *refused,
+			  unsigned *inside)
+{
+	struct ending	e = { MACH_PORT_NULL, 1 + round % 4, 0 };
+	vm_address_t	kva = 0, dma = 0, uva = 0;
+	uint64_t	id = 0;
+	kern_return_t	kr, kr_map = KERN_FAILURE, kr_free = KERN_FAILURE;
+	pthread_t	th;
+	int		ok;
+
+	kr = task_create(mach_task_self(), NULL, 0, FALSE, &e.task);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(e.task, (char *)ENDING_NAME,
+					  sizeof(ENDING_NAME));
+	if (kr != KERN_SUCCESS
+	    || pthread_create(&th, NULL, ending_thread, &e) != 0) {
+		printf("dma_reclaim: [20] no task to end, or no thread to end "
+		       "it with (kr=%d) — WRONG\n", (int)kr);
+		return 0;
+	}
+	for (;;) {
+		kr = device_dma_alloc(device_port, DEVICE_DMA_NO_BDF,
+				      REGION_BYTES, &kva, &dma, &id);
+		if (kr == KERN_SUCCESS) {
+			kr_map = device_dma_map_user(device_port, kva,
+						     REGION_BYTES, e.task,
+						     &uva);
+			if (kr_map != KERN_SUCCESS || e.begins)
+				break;
+			(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF,
+					       kva, REGION_BYTES);
+			continue;
+		}
+		/* The table is full of the others' (#535): asked again. */
+		if (e.begins)
+			break;
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
+	}
+	(void) pthread_join(th, NULL);
+	(void) mach_port_deallocate(mach_task_self(), e.task);
+	if (kr != KERN_SUCCESS)
+		return 1;			/* no buffer: nothing asked */
+	kr_free = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva,
+				  REGION_BYTES);
+
+	if (kr_map == KERN_SUCCESS) {
+		ok = kr_free == KERN_INVALID_ADDRESS ||
+		     kr_free == KERN_NO_ACCESS;
+		(*went)++;
+	} else {
+		/* It had ended, or its port was a dead name by then. */
+		ok = (kr_map == KERN_TERMINATED
+		      || kr_map == KERN_INVALID_ARGUMENT)
+		     && kr_free == KERN_SUCCESS;
+		(*refused)++;
+		*inside += kr_map == KERN_TERMINATED;
+	}
+	if (!ok)
+		printf("dma_reclaim: [20] a buffer mapped into a task as it "
+		       "ended (kr=%d) was freed once the task was gone (kr=%d) "
+		       "— WRONG (#1210)\n", (int)kr_map, (int)kr_free);
+	return ok;
+}
+
+static void
+mapped_into_tasks_that_end(void)
+{
+	unsigned	went = 0, refused = 0, inside = 0;
+	int		round, ok = 1;
+
+	for (round = 0; ok && (round < ENDING_ROUNDS ||
+			       (inside == 0 && round < ENDING_MOST)); round++)
+		ok = mapped_into_one_that_ends(round, &went, &refused, &inside);
+	printf("dma_reclaim:     %d tasks ended as buffers were mapped into "
+	       "them: %u buffers went with their task and %u were refused to "
+	       "it, %u of these inside the call (#1210)\n", round, went,
+	       refused, inside);
+	arm(20, "nothing is mapped into a task that has ended", ok);
+}
+
+/*
+ * ── [21] A buffer freed as it is mapped (#1210) ──────────────────────
+ *
+ * The owner of a buffer has two threads, and one frees it as the other maps it
+ * into a task.  Whichever comes first, the task has nothing of it once both are
+ * done: the mapping goes with the buffer, or is refused because the buffer has
+ * gone.
+ *
+ * 🔴 There were two ways to be left with it.  A mapping looked the buffer up by
+ * its address and then by its first frame, and where that was nobody's by then
+ * the frames were mapped like a device's registers, whoever had them next.  And
+ * a free that came as the pages were being entered in the map gave them back in
+ * the middle of that.
+ *
+ * The task has no thread and nothing in its map, so all that vm_region() can
+ * find there is what this arm is about.
+ *
+ * ⚠️ In most boots the two do not meet.  1210-widen-a-buffer-mapped-late and
+ * 1210-widen-a-buffer-dropped-as-it-is-mapped hold the mapping at each place,
+ * for a task of the name given here.
+ */
+#define FREEING_ROUNDS	8
+#define FREEING_NAME	"freed as it is mapped"
+
+struct freeing {
+	vm_address_t	kva;
+	volatile int	go;
+	kern_return_t	kr;
+};
+
+static void *
+freeing_thread(void *arg)
+{
+	struct freeing	*f = arg;
+
+	while (!f->go)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+	f->kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, f->kva,
+				REGION_BYTES);
+	return NULL;
+}
+
+/* Is anything mapped in `task'? */
+static int
+something_mapped(mach_port_t task)
+{
+	vm_address_t			at = 0;
+	vm_size_t			size = 0;
+	vm_region_basic_info_data_t	info;
+	mach_msg_type_number_t		cnt = VM_REGION_BASIC_INFO_COUNT;
+	mach_port_t			object = MACH_PORT_NULL;
+	kern_return_t			kr;
+
+	kr = vm_region(task, &at, &size, VM_REGION_BASIC_INFO,
+		       (vm_region_info_t) &info, &cnt, &object);
+	if (object != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), object);
+	return kr == KERN_SUCCESS;
+}
+
+/* One buffer.  Zero when it was judged wrong, which is said here. */
+static int
+freed_as_it_is_mapped(mach_port_t task, unsigned *mapped, unsigned *refused)
+{
+	struct freeing	f = { 0, 0, KERN_FAILURE };
+	vm_address_t	dma = 0, uva = 0;
+	uint64_t	id = 0;
+	kern_return_t	kr;
+	pthread_t	th;
+	int		left;
+
+	/* The table is full of the others' (#535): nothing asked. */
+	if (device_dma_alloc(device_port, DEVICE_DMA_NO_BDF, REGION_BYTES,
+			     &f.kva, &dma, &id) != KERN_SUCCESS)
+		return 1;
+	if (pthread_create(&th, NULL, freeing_thread, &f) != 0) {
+		(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, f.kva,
+				       REGION_BYTES);
+		printf("dma_reclaim: [21] no thread to free a buffer with — "
+		       "WRONG\n");
+		return 0;
+	}
+	f.go = 1;
+	kr = device_dma_map_user(device_port, f.kva, REGION_BYTES, task, &uva);
+	(void) pthread_join(th, NULL);
+	left = something_mapped(task);
+
+	if (kr == KERN_SUCCESS)
+		(*mapped)++;
+	else
+		(*refused)++;
+	if (f.kr == KERN_SUCCESS && !left
+	    && (kr == KERN_SUCCESS || kr == KERN_NO_ACCESS
+		|| kr == KERN_INVALID_ADDRESS))
+		return 1;
+	printf("dma_reclaim: [21] a buffer freed (kr=%d) as it was mapped "
+	       "(kr=%d) %s — WRONG (#1210)\n", (int)f.kr, (int)kr,
+	       left ? "is mapped still" : "left nothing behind");
+	return 0;
+}
+
+static void
+buffers_freed_as_they_are_mapped(void)
+{
+	mach_port_t	task = MACH_PORT_NULL;
+	unsigned	mapped = 0, refused = 0;
+	kern_return_t	kr;
+	int		round, ok = 1;
+
+	kr = task_create(mach_task_self(), NULL, 0, FALSE, &task);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(task, (char *)FREEING_NAME,
+					  sizeof(FREEING_NAME));
+	if (kr != KERN_SUCCESS || something_mapped(task)) {
+		printf("dma_reclaim: [21] no task with nothing in its map "
+		       "(kr=%d) — WRONG\n", (int)kr);
+		ok = 0;
+	}
+	for (round = 0; ok && round < FREEING_ROUNDS; round++)
+		ok = freed_as_it_is_mapped(task, &mapped, &refused);
+	if (task != MACH_PORT_NULL) {
+		(void) task_terminate(task);
+		(void) mach_port_deallocate(mach_task_self(), task);
+	}
+	printf("dma_reclaim:     %u buffers were freed as they were mapped: %u "
+	       "after and %u before (#1210)\n", mapped + refused, mapped,
+	       refused);
+	arm(21, "a buffer freed as it is mapped is mapped nowhere", ok);
+}
+
+/*
+ * ── [22] A buffer at the address of one that has gone (#1210) ────────
+ *
+ * A call that allocates a buffer records it before it maps it, and undoes the
+ * record where the mapping is refused.  In between the buffer can go by another
+ * hand: its owner's task ends, or a thread of its owner frees it, by an address
+ * that is not hard to guess.  And the address is given out again, so that what
+ * is there when the call undoes its own can be another's.
+ *
+ * 🔴 The undoing went by the address, and took whatever was there.
+ *
+ * So a second thread allocates a buffer.  This one frees it by the address that
+ * the last one of its size had, and allocates another, which is kept.  Whatever
+ * the call has answered, the one that was kept is there at the end, to be freed
+ * once.
+ *
+ * ⚠️ In most boots the call has mapped its buffer before the free, and undoes
+ * nothing: 1210-widen-a-buffer-mapped-late holds it, for [21]'s task.
+ */
+struct allocating {
+	mach_port_t	task;		/* that it maps the buffer into */
+	volatile int	over;
+	kern_return_t	kr;
+	vm_address_t	kva;
+};
+
+static void *
+allocating_thread(void *arg)
+{
+	struct allocating	*a = arg;
+	vm_address_t		uva = 0, *list = NULL;
+	mach_msg_type_number_t	cnt = 0;
+	uint64_t		id = 0;
+
+	a->kr = device_dma_alloc_sg(device_port, DEVICE_DMA_NO_BDF,
+				    REGION_BYTES / 4096, a->task, &a->kva, &uva,
+				    &list, &cnt, &id);
+	if (list != NULL)
+		(void) vm_deallocate(mach_task_self(), (vm_address_t)list,
+				     cnt * sizeof(*list));
+	a->over = 1;
+	return NULL;
+}
+
+/* One call.  Zero when the buffer that was kept had gone, and that is said. */
+static int
+undone_beside_another(mach_port_t task, unsigned *beside)
+{
+	struct allocating	a = { task, 0, KERN_FAILURE, 0 };
+	vm_address_t		at = 0, kept = 0, dma = 0;
+	uint64_t		id = 0;
+	kern_return_t		kr;
+	pthread_t		th;
+
+	/* The table is full of the others' (#535): nothing asked. */
+	if (device_dma_alloc(device_port, DEVICE_DMA_NO_BDF, REGION_BYTES, &at,
+			     &dma, &id) != KERN_SUCCESS)
+		return 1;
+	(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, at,
+			       REGION_BYTES);
+	if (pthread_create(&th, NULL, allocating_thread, &a) != 0) {
+		printf("dma_reclaim: [22] no thread to allocate a buffer with "
+		       "— WRONG\n");
+		return 0;
+	}
+	do {
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+		kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, at,
+				     REGION_BYTES);
+	} while (kr != KERN_SUCCESS && !a.over);
+	if (kr == KERN_SUCCESS
+	    && device_dma_alloc(device_port, DEVICE_DMA_NO_BDF, REGION_BYTES,
+				&kept, &dma, &id) != KERN_SUCCESS)
+		kept = 0;
+	(void) pthread_join(th, NULL);
+
+	if (kr != KERN_SUCCESS && a.kr == KERN_SUCCESS)	/* it was elsewhere */
+		(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, a.kva,
+				       REGION_BYTES);
+	if (kr != KERN_SUCCESS || kept == 0)
+		return 1;
+	*beside += kept == at && a.kr != KERN_SUCCESS;
+	kr = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kept,
+			     REGION_BYTES);
+	if (kr == KERN_SUCCESS)
+		return 1;
+	printf("dma_reclaim: [22] a buffer at the address of one that had gone "
+	       "was not there to be freed (kr=%d) after the call that had made "
+	       "that one (kr=%d) — WRONG (#1210)\n", (int)kr, (int)a.kr);
+	return 0;
+}
+
+static void
+undone_beside_others(void)
+{
+	mach_port_t	task = MACH_PORT_NULL;
+	unsigned	beside = 0;
+	kern_return_t	kr;
+	int		round, ok = 1;
+
+	kr = task_create(mach_task_self(), NULL, 0, FALSE, &task);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_task_set_name(task, (char *)FREEING_NAME,
+					  sizeof(FREEING_NAME));
+	if (kr != KERN_SUCCESS) {
+		printf("dma_reclaim: [22] no task to map a buffer into (kr=%d) "
+		       "— WRONG\n", (int)kr);
+		ok = 0;
+	}
+	for (round = 0; ok && round < FREEING_ROUNDS; round++)
+		ok = undone_beside_another(task, &beside);
+	if (task != MACH_PORT_NULL) {
+		(void) task_terminate(task);
+		(void) mach_port_deallocate(mach_task_self(), task);
+	}
+	printf("dma_reclaim:     %d calls were allocating a buffer as it was "
+	       "freed: %u undid theirs with another at its address (#1210)\n",
+	       round, beside);
+	arm(22, "a call that undoes its buffer leaves the one at its address",
+	    ok);
+}
+
 static void
 while_a_claim_ends(void)
 {
@@ -1596,6 +2012,7 @@ main(int argc, char **argv)
 
 	if (strcmp(role, "check") != 0) {
 		mach_port_t	peer = MACH_PORT_NULL;
+		int		claimed;
 
 		/*
 		 * 🔴 THE NAME GOES UP FIRST, AND THEN IT WAITS.  Registering
@@ -1689,7 +2106,8 @@ main(int argc, char **argv)
 		 * program carries on: the buffer arms below do not depend on
 		 * it, and half a fixture is better than a boot that stops.
 		 */
-		if (become_a_driver() && claim_the_bridge()) {
+		claimed = become_a_driver() && claim_the_bridge();
+		if (claimed) {
 			kern_return_t rkr;
 
 			printf("dma_reclaim: reporting the bind to the HAL\n");
@@ -1716,6 +2134,8 @@ main(int argc, char **argv)
 		 * racing instead of the kernel reclaiming.
 		 */
 		printf("dma_reclaim: dying now\n");
+		if (claimed)
+			claim_as_it_dies();			/* #1210 */
 		die();
 	}
 
@@ -2005,6 +2425,9 @@ main(int argc, char **argv)
 		 * Then the claim, and then a buffer the claim makes allowed.
 		 * A refusal that turns into a grant across one claim is a
 		 * transition this task caused, and neither half alone is.
+		 *
+		 * #1210: and the holder died inside another claim of it, which
+		 * must have come to nothing (claim_as_it_dies()).
 		 */
 		vm_address_t	kva = 0, dma = 0;
 		uint64_t	rid = 0;
@@ -2073,6 +2496,9 @@ main(int argc, char **argv)
 		n_fail += 2;
 	}
 	its_own_slots_are_its_own();			/* #610: [19] */
+	mapped_into_tasks_that_end();			/* #1210: [20] */
+	buffers_freed_as_they_are_mapped();		/* #1210: [21] */
+	undone_beside_others();				/* #1210: [22] */
 
 	judge_six_and_eight();
 

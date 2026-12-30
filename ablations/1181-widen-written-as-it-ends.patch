@@ -5,12 +5,12 @@ Run: --iommu intel --switch --entry 16 600 -smp 1
 Premise: 1181-widen-written-as-it-ends: the command register of [0-9a-f:.]+ is written on once its claim is gone
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 15d02a2ae..089690df8 100644
+index 0c615c3d7..406fe7c28 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -1228,6 +1228,19 @@ ds_master_device_pci_config_write(
- 	 * (#610): a claim that ended after the look above would have had its
- 	 * device's command register written by a task that no longer has it.
+@@ -1382,6 +1382,19 @@ ds_master_device_pci_config_write(
+ 	 * buffers are back.  Its device is stopped before that (#619), and
+ 	 * would have gone on, in pages that were nobody's by then.
  	 */
 +	/* 1181-widen-written-as-it-ends */
 +	if (reg == PCI_COMMAND && (data & PCI_CMD_BUS_MASTER)
@@ -26,5 +26,5 @@ index 15d02a2ae..089690df8 100644
 +	}
 +
  	mutex_lock(&device_table_lock);
- 	rights = cfg_rights_locked(bdf);
- 	open = rights != 0 && cfg_register_open(bdf, reg, rights);
+ 	if (task_has_ended(current_task())) {
+ 		mutex_unlock(&device_table_lock);

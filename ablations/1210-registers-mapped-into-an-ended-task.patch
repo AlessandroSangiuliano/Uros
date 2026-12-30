@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-call-outlives-its-task.patch
+Takes out: the mapping of a device's registers being refused to a task that has ended -- the mapping is recorded for it and keeps the task for good, as it was
+Run: --entry 14 600 -smp 4
+Expect: device: WRONG, the mapping of a device's registers is recorded for task 0x[0-9a-f]+, which has ended
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -3542,8 +3542,6 @@ mmio_mapping_keep(natural_t bdf, task_t task, vm_offset_t uva, vm_size_t size,
+ 	mutex_lock(&device_table_lock);
+ 	if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_MMIO_MAP)) {
+ 		kr = KERN_NO_ACCESS;
+-	} else if (task_has_ended(task)) {		/* #1210 */
+-		kr = KERN_TERMINATED;
+ 	} else {
+ 		for (i = 0; i < MMIO_MAPPINGS_MAX; i++)
+ 			if (mmio_mapping[i].bdf == DEVICE_DMA_NO_BDF)

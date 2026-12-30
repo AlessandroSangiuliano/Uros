@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1210
+Over: 1210-widen-a-call-outlives-its-task.patch
+Takes out: an interrupt line being refused to a task that has ended -- it is recorded for it and nobody can have the line any more, as it was
+Run: --entry 14 600 -smp 4
+Expect: io_claim_race: \[6\] WRONG . children are ended as they ask for an interrupt line, and after [0-9]+ of them it is refused to who comes next
+Expect: device: WRONG, an interrupt is recorded for task 0x[0-9a-f]+, which has ended
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1556,12 +1556,6 @@ ds_master_device_intr_register(
+ 		task_deallocate(me);
+ 		return KERN_RESOURCE_SHORTAGE;	/* already registered */
+ 	}
+-	if (task_has_ended(me)) {			/* #1210 */
+-		simple_unlock(&irq_forward_lock);
+-		splx(s);
+-		task_deallocate(me);
+-		return KERN_TERMINATED;
+-	}
+ 	/*
+ 	 * #610: and the claim again, for a claimed device's line: one that
+ 	 * ended since check_irq_owner() has given its interrupts back already,
