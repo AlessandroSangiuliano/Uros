@@ -481,13 +481,19 @@ read_after_fork(mach_port_t host_priv)
  * measures and without it.  So: FAST_PAGES pages touched, protected to nothing
  * -- which takes them out of the pmap while their object keeps them -- and
  * back to read and write, then each read once: FAST_PAGES faults, every one on
- * a resident page, and the count must rise by at least that.  Other tasks'
- * faults in the same window can only add.
+ * a resident page, and the count must rise by at least that.
+ *
+ * Other tasks' faults in the same window can only add, and in one boot of sixty
+ * they were enough to make up for the reads that a kernel did not count
+ * (#1124).  So it is asked FAST_ROUNDS times, and one round that falls short is
+ * the kernel's.
  */
 #define FAST_PAGES	64
+#define FAST_ROUNDS	8
 
+/* One round: what the count rose by, or -1 with the failure said. */
 static int
-count_fast_faults(mach_port_t host_priv)
+fast_round(mach_port_t host_priv)
 {
 	vm_statistics_data_t	before, after;
 	mach_msg_type_number_t	n;
@@ -495,13 +501,13 @@ count_fast_faults(mach_port_t host_priv)
 	vm_size_t		size = (vm_size_t) FAST_PAGES * vm_page_size;
 	unsigned long long	sum = 0;
 	kern_return_t		kr, kb, ka;
-	int			i, counted;
+	int			i;
 
 	kr = vm_allocate(mach_task_self(), &region, size, TRUE);
 	if (kr != KERN_SUCCESS) {
 		printf("cow_test: [7] vm_allocate of %d pages failed (%d) — "
 		       "WRONG\n", FAST_PAGES, kr);
-		return 0;
+		return -1;
 	}
 	for (i = 0; i < FAST_PAGES; i++)
 		*(volatile unsigned long long *)
@@ -514,7 +520,7 @@ count_fast_faults(mach_port_t host_priv)
 	if (kr != KERN_SUCCESS) {
 		printf("cow_test: [7] vm_protect failed (%d) — WRONG\n", kr);
 		(void) vm_deallocate(mach_task_self(), region, size);
-		return 0;
+		return -1;
 	}
 
 	n = HOST_VM_INFO_COUNT;
@@ -531,9 +537,28 @@ count_fast_faults(mach_port_t host_priv)
 	if (kb != KERN_SUCCESS || ka != KERN_SUCCESS) {
 		printf("cow_test: [7] host_statistics refused (%d, %d) — "
 		       "WRONG\n", kb, ka);
-		return 0;
+		return -1;
 	}
-	counted = (int) (after.faults - before.faults);
+	if (sum != (unsigned long long) FAST_PAGES * (FAST_PAGES - 1) / 2) {
+		printf("cow_test: [7] the pages read back %llu — WRONG, not "
+		       "what was written in them\n", sum);
+		return -1;
+	}
+	return (int) (after.faults - before.faults);
+}
+
+static int
+count_fast_faults(mach_port_t host_priv)
+{
+	int	i, n, counted = -1;
+
+	for (i = 0; i < FAST_ROUNDS; i++) {
+		n = fast_round(host_priv);
+		if (n < 0)
+			return 0;
+		if (counted < 0 || n < counted)
+			counted = n;
+	}
 	if (counted < FAST_PAGES) {
 		printf("cow_test: [7] %d reads of pages the pmap had dropped "
 		       "and their object kept: the fault count rose by %d, "
@@ -543,8 +568,9 @@ count_fast_faults(mach_port_t host_priv)
 		return 0;
 	}
 	printf("cow_test: [7] %d reads of pages the pmap had dropped and their "
-	       "object kept: the fault count rose by %d, at least one a read "
-	       "(read back %llu) — PASS (#699)\n", FAST_PAGES, counted, sum);
+	       "object kept: the fault count rose by %d or more in each of %d "
+	       "rounds, at least one a read — PASS (#699)\n", FAST_PAGES,
+	       counted, FAST_ROUNDS);
 	return 1;
 }
 
