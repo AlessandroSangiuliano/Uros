@@ -811,48 +811,15 @@ vm_page_module_init(void)
 	zone_debug_disable(vm_page_zone);
 #endif	/* ZONE_DEBUG */
 
+	/*
+	 *	The fictitious pages, and they alone (#821): the memory's
+	 *	own are pmap_startup()'s array, which is no part of this zone,
+	 *	and one of them freed here is a wild free that zfree() finds.
+	 */
 	zone_change(vm_page_zone, Z_EXPAND, FALSE);
 	zone_change(vm_page_zone, Z_EXHAUST, TRUE);
-	zone_change(vm_page_zone, Z_FOREIGN, TRUE);
-
-        /*
-         * Adjust zone statistics to account for the real pages allocated
-         * in vm_page_create(). [Q: is this really what we want?]
-         */
-        vm_page_zone->count += vm_page_pages;
-        vm_page_zone->cur_size += vm_page_pages * vm_page_zone->elem_size;
 
 	mutex_init(&vm_page_alloc_lock, ETAP_VM_PAGE_ALLOC);
-}
-
-/*
- *	Routine:	vm_page_create
- *	Purpose:
- *		After the VM system is up, machine-dependent code
- *		may stumble across more physical memory.  For example,
- *		memory that it was reserving for a frame buffer.
- *		vm_page_create turns this memory into available pages.
- */
-
-void
-vm_page_create(
-	vm_offset_t start,
-	vm_offset_t end)
-{
-	vm_offset_t paddr;
-	vm_page_t m;
-
-	for (paddr = round_page(start);
-	     paddr < trunc_page(end);
-	     paddr += PAGE_SIZE) {
-		while ((m = (vm_page_t) vm_page_grab_fictitious())
-			== VM_PAGE_NULL)
-			vm_page_more_fictitious();
-
-		vm_page_init(m, paddr);
-		vm_page_pages++;
-		vm_page_release(m);
-	}
 }
 
 /*
@@ -1273,23 +1240,20 @@ vm_page_release_fictitious(
  *	Add more fictitious pages to the free list.
  *	Allowed to block. This routine is way intimate
  *	with the zones code, for several reasons:
- *	1. we need to carve some page structures out of physical
- *	   memory before zones work, so they _cannot_ come from
- *	   the zone_map.
- *	2. the zone needs to be collectable in order to prevent
+ *	1. the zone needs to be collectable in order to prevent
  *	   growth without bound. These structures are used by
  *	   the device pager (by the hundreds and thousands), as
  *	   private pages for pageout, and as blocking pages for
  *	   pagein. Temporary bursts in demand should not result in
  *	   permanent allocation of a resource.
- *	3. To smooth allocation humps, we allocate single pages
+ *	2. To smooth allocation humps, we allocate single pages
  *	   with kernel_memory_allocate(), and cram them into the
  *	   zone. This also allows us to initialize the vm_page_t's
  *	   on the way into the zone, so that zget() always returns
  *	   an initialized structure. The zone free element pointer
  *	   and the free page pointer are both the first item in the
  *	   vm_page_t.
- *	4. By having the pages in the zone pre-initialized, we need
+ *	3. By having the pages in the zone pre-initialized, we need
  *	   not keep 2 levels of lists. The garbage collector simply
  *	   scans our list, and reduces physical memory usage as it
  *	   sees fit.
@@ -1363,40 +1327,41 @@ void vm_page_more_fictitious(void)
 }
 
 /*
- *	vm_page_convert:
+ *	vm_page_make_real:
  *
- *	Attempt to convert a fictitious page into a real page.
+ *	Put a real page in the place that a fictitious one keeps in its object.
+ *	Returns the real page, busy; the fictitious one is freed, and whoever
+ *	waits for it is woken, and looks again.  With no memory it returns
+ *	VM_PAGE_NULL, and the fictitious page is where it was.
+ *
+ *	The object must be locked.
+ *
+ *	#821: a page's structure stands for the same page for good.  This was
+ *	vm_page_convert(), which had the two structures change places instead:
+ *	the fictitious one took the real one's address, and the real one went to
+ *	the zone.  A boot does it some thousands of times, and after them the
+ *	structures of two pages that lie side by side could be anywhere.
  */
-
-boolean_t
-vm_page_convert(
-	register vm_page_t m)
+vm_page_t
+vm_page_make_real(
+	vm_page_t	m)
 {
-	register vm_page_t real_m;
+	vm_object_t	object = m->object;
+	vm_offset_t	offset = m->offset;
+	vm_page_t	real_m;
 
-	assert(m->busy);
+	assert(m->busy && m->tabled);
 	assert(m->fictitious);
 	assert(!m->dirty);
 
 	real_m = vm_page_grab();
 	if (real_m == VM_PAGE_NULL)
-		return FALSE;
+		return VM_PAGE_NULL;
 
-	m->phys_addr = real_m->phys_addr;
-	m->fictitious = FALSE;
-
-	vm_page_lock_queues();
-	if (m->active)
-		vm_page_active_count++;
-	else if (m->inactive)
-		vm_page_inactive_count++;
-	vm_page_unlock_queues();
-
-	real_m->phys_addr = vm_page_fictitious_addr;
-	real_m->fictitious = TRUE;
-
-	vm_page_release_fictitious(real_m);
-	return TRUE;
+	VM_PAGE_FREE(m);
+	assert(real_m->busy);
+	vm_page_insert(real_m, object, offset);
+	return real_m;
 }
 
 /*

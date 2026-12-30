@@ -376,10 +376,6 @@ extern void		vm_page_bootstrap(
 
 extern void		vm_page_module_init(void);
 
-extern void		vm_page_create(
-					vm_offset_t	start,
-					vm_offset_t	end);
-
 extern vm_page_t	vm_page_lookup(
 					vm_object_t	object,
 					vm_offset_t	offset);
@@ -389,7 +385,7 @@ extern vm_page_t	vm_page_grab_fictitious(void);
 extern void		vm_page_release_fictitious(
 					vm_page_t page);
 
-extern boolean_t	vm_page_convert(
+extern vm_page_t	vm_page_make_real(
 					vm_page_t	page);
 
 extern void		vm_page_more_fictitious(void);
