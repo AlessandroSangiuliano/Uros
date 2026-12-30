@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the order in which a request's blocks are looked at (#711): the first and how many are added and set against the window's end, a sum that a large enough first block brings round to a small one
+Expect: blkq_test: (AHCI|virtio) \[3\] a window of .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..f3fd52fca 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -398,7 +398,8 @@ judge(struct request *r, const struct flipc2_desc *one)
+ 		return D_INVALID_SIZE;
+ 	/* #711: in the order that cannot wrap, the first block and then what is left
+ 	 * of the window after it. */
+-	if (block > w->blocks || bytes / k->block_bytes > w->blocks - block)
++	/* ablations/965-request-that-wraps.patch */
++	if (block + bytes / k->block_bytes > w->blocks)
+ 		return D_INVALID_RECNUM;
+ 	if (one->param[1] >= BLKQ_BUFFERS || one->data_offset % BLKQ_ALIGN != 0)
+ 		return KERN_INVALID_ARGUMENT;

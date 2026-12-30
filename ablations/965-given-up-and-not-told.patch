@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #965
+Takes out: the word to the control thread that a window is served no more: the window is there still, nobody takes what is asked at it, and its client waits for good
+Expect: blkq_test: (AHCI|virtio) \[12\] .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 667c73f62..cfa68ea44 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -603,7 +603,8 @@ serve_queue(void *arg)
+ 				   "that a client writes (%d): it is served no more",
+ 				   q->w->disk->name[0], came);
+ 			broken = 1;
+-			give_up(q);
++			if (0)
++				give_up(q);
+ 			continue;
+ 		}
+ 		for (n = 0; n < q->depth &&
+@@ -617,7 +618,7 @@ serve_queue(void *arg)
+ 					   "served no more", q->w->disk->name[0],
+ 					   q->depth);
+ 				broken = 1;
+-				give_up(q);
++				/* ablations/965-given-up-and-not-told.patch */
+ 			}
+ 	}
+ 	clear_away(q);

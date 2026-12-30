@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #965
+Takes out: the question whether a window is for what a request asks: one that was opened to read a disk writes it
+Expect: blkq_test: (AHCI|virtio) \[1\] a disk of .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..c5dbc3474 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -380,9 +380,7 @@ judge(struct request *r, const struct flipc2_desc *one)
+ 		return D_INVALID_OPERATION;
+ 	if (grant_holds(w->grant) != KERN_SUCCESS)
+ 		return KERN_TERMINATED;
+-	if (one->opcode == BLKQ_READ ? !(w->ops & CAP_OP_BLK_READ)
+-				     : !(w->ops & CAP_OP_BLK_WRITE))
+-		return one->opcode == BLKQ_READ ? KERN_NO_ACCESS : D_READ_ONLY;
++	/* ablations/965-window-written-for-reading.patch */
+ 	if (one->opcode == BLKQ_FLUSH) {
+ 		r->c.what = DRIVER_DISK_FLUSH;
+ 		r->alone = k->flush_alone;

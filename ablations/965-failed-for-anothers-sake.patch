@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the asking again of what failed beside others: a request is answered with an error for one that was under way at the same time
+Expect: blkq_test: AHCI \[8\] four times 16 reads together, .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..001831fc6 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -265,7 +265,8 @@ over(void *its, unsigned int slot, kern_return_t kr, unsigned int beside)
+ 		if (r->lent != NULL)
+ 			held = driver_lent_end(the_driver, r->lent);
+ 	}
+-	if (kr == KERN_FAILURE && beside != 0 && held == KERN_SUCCESS && !r->alone) {
++	/* ablations/965-failed-for-anothers-sake.patch */
++	if (0 && kr == KERN_FAILURE && beside != 0 && held == KERN_SUCCESS && !r->alone) {
+ 		struct queue	*q = r->q;
+ 
+ 		enter(q);	/* the request may be over before tell() is */

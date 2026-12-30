@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the question whether a buffer was lent for what the disk is to do to it: one that the disk may only read is written into, by a disk that no engine confines
+Expect: blkq_test: (AHCI|virtio) \[10\] a buffer of .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/lent.c b/uros/src/lib/libdriver/lent.c
+index cc2a5a893..faf4ba0af 100644
+--- a/uros/src/lib/libdriver/lent.c
++++ b/uros/src/lib/libdriver/lent.c
+@@ -201,8 +201,7 @@ driver_lent_begin(struct driver *d, struct driver_lent *b, uint64_t op,
+ 	/* In the order that cannot wrap. */
+ 	if (bytes == 0 || offset > b->bytes || bytes > b->bytes - offset)
+ 		return KERN_INVALID_ARGUMENT;
+-	if ((b->ops & op) == 0)
+-		return KERN_PROTECTION_FAILURE;
++	/* ablations/965-lent-to-read-written-into.patch */
+ 
+ 	pthread_mutex_lock(&d->lent_lock);
+ 	if (b->going)

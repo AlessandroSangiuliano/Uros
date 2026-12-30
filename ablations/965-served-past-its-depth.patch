@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the count of a client's requests against its depth: one that has more under way than it may, and takes no answer off its ring, is served as long as there is a record for it
+Expect: blkq_test: (AHCI|virtio) \[12\] .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..383be9303 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -426,8 +426,7 @@ take(struct queue *q, const struct flipc2_desc *one)
+ 	unsigned int	i;
+ 
+ 	/* The ring of answers says how many it has taken off it. */
+-	if (q->taken - flipc2_seen(&q->answers->cons->head) >= q->depth)
+-		return 0;
++	/* ablations/965-served-past-its-depth.patch */
+ 	for (i = 0; i < q->depth; i++)
+ 		if (__atomic_load_n(&q->r[i].state, __ATOMIC_ACQUIRE) == FREE)
+ 			break;

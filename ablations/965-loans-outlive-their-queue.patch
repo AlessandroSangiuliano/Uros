@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #965
+Takes out: the giving back, by a queue that is closed, of the capabilities that were asked for its buffers: cap_server keeps each of them, and the driver's child of it, for as long as the client lives
+Expect: blkq_test: (AHCI|virtio) \[15\] .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libblk/blk_queue.c b/uros/src/lib/libblk/blk_queue.c
+index 1341b5cfb..7e38f7757 100644
+--- a/uros/src/lib/libblk/blk_queue.c
++++ b/uros/src/lib/libblk/blk_queue.c
+@@ -126,9 +126,9 @@ blk_queue_close(struct blk_queue *q)
+ 	unsigned int	i;
+ 
+ 	(void)mach_port_deallocate(mach_task_self(), q->window);
++	/* ablations/965-loans-outlive-their-queue.patch */
+ 	for (i = 0; i < BLKQ_BUFFERS; i++)
+-		if (q->lent[i] != 0)
+-			(void)cap_revoke(q->lent[i]);
++		q->lent[i] = 0;
+ 	(void)flipc2_channel_detach(q->requests);
+ 	(void)flipc2_channel_detach(q->answers);
+ 	(void)pthread_mutex_destroy(&q->asking);

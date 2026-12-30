@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the end of a window that nobody holds any more: a client that dies leaves its windows, their threads and its buffers in the driver
+Expect: blkq_test: (AHCI|virtio) \[13\] .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..8259d9250 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -920,8 +920,7 @@ driver_disks_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+ 		struct window	*w = window_of(in->msgh_local_port);
+ 
+ 		/* It alone: those made from it have holders of their own. */
+-		if (w != NULL)
+-			window_end(w);
++		(void)w;	/* ablations/965-dead-client-keeps-its-window.patch */
+ 		return TRUE;		/* and mach_msg_server() replies nothing */
+ 	}
+ 	sender = urmach_msg_sender(in);

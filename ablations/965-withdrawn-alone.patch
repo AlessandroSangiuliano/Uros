@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #965
+Takes out: the end of what was made from a window that is withdrawn: it lives on, and whoever was given it has the disk still
+Expect: blkq_test: (AHCI|virtio) \[4\] of a window a larger one .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..6faad23f3 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -683,17 +683,7 @@ window_end(struct window *w)
+ static void
+ end_with_its_own(struct window *w)
+ {
+-	const unsigned int	number = w->number;
+-	struct window		*c;
+-
+-	window_end(w);
+-	for (;;) {
+-		for (c = windows; c != NULL && c->maker != number; c = c->next)
+-			;
+-		if (c == NULL)
+-			return;
+-		end_with_its_own(c);
+-	}
++	window_end(w);		/* ablations/965-withdrawn-alone.patch */
+ }
+ 
+ /* ---- blkq.defs ---- */

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #965
+Takes out: the question whether the capability that a buffer was lent with holds still, before the disk is given it and after: one that was withdrawn is written into as before
+Expect: blkq_test: (AHCI|virtio) \[10\] a buffer of .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/lent.c b/uros/src/lib/libdriver/lent.c
+index cc2a5a893..3bec95644 100644
+--- a/uros/src/lib/libdriver/lent.c
++++ b/uros/src/lib/libdriver/lent.c
+@@ -146,7 +146,7 @@ holds(struct driver_lent *b)
+ 	uint32_t	now = (uint32_t)urmach_cap_epoch();
+ 	kern_return_t	kr;
+ 
+-	if (now == b->epoch)
++	if (1 || now == b->epoch)	/* ablations/965-withdrawn-buffer-used.patch */
+ 		return KERN_SUCCESS;
+ 	kr = urmach_cap_verify(&b->cap, cap_self(), RESOURCE_DMA_BUFFER, 0,
+ 			       b->cap.resource_id);

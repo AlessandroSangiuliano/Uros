@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the driver's word to the kernel that it is done with a buffer that was freed with a transfer under way, when the transfer ends: the memory is nobody's until the claim is
+Expect: blkq_test: (AHCI|virtio) \[11\] a buffer freed .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/lent.c b/uros/src/lib/libdriver/lent.c
+index cc2a5a893..b578a4c97 100644
+--- a/uros/src/lib/libdriver/lent.c
++++ b/uros/src/lib/libdriver/lent.c
+@@ -264,8 +264,7 @@ driver_lent_end(struct driver *d, struct driver_lent *b)
+ 	answer = done_with(d, region);
+ 	gone = taken_out(d, b);
+ 	pthread_mutex_unlock(&d->lent_lock);
+-	if (answer)
+-		(void)device_dma_lent_done(d->master_device, d->bdf, region);
++	(void)answer;		/* ablations/965-freed-buffer-kept.patch */
+ 	if (gone != NULL)
+ 		forget(gone);
+ 	return kr;

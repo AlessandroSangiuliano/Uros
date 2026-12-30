@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #965
+Takes out: the flush that a sync ends with: ext_server says that all is on the disk when the disk has it in a cache of its own
+Expect: xfile_unkept: \[2\] WRONG
+Run: --queue-root ahci --entry 88 300 -smp 4
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index d828ef54c..8c478146c 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -812,8 +812,8 @@ ds_ext2_write(
+ static kern_return_t
+ disk_keeps_it(struct mount_context *mnt)
+ {
+-	kern_return_t	kr = mnt->dev.blk != NULL ? blk_flush(mnt->dev.blk)
+-						  : KERN_SUCCESS;
++	/* ablations/965-sync-stops-at-the-disks-cache.patch */
++	kern_return_t	kr = KERN_SUCCESS;
+ 
+ 	if (kr != KERN_SUCCESS)
+ 		printf("ext2: '%s': its disk did not write out its own cache "
