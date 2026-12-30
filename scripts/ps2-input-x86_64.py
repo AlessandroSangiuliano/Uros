@@ -22,11 +22,14 @@ keyboard's byte before the mouse's (hw/input/pckbd.c, kbd_update_irq), and
 the keyboard's handler then looks at the buffer again (#1042).  --apart
 sends every key first and every move after them.
 
-A device input_test did not find is not asked: no key without a keyboard,
-no move without a mouse, and without a keyboard no Esc either -- input_test
-then ends on five seconds of quiet.  On every WRONG the modules' own lines
-that say why -- a refusal, an attach that failed, a widen's line -- follow,
-for an Expect to read.
+The board this boots always has a keyboard and a mouse on its 8042, so one
+that input_test did not find is WRONG (#1120): it was not asked, and the run
+passed on the other alone.  --without kbd|mouse is for a build that takes one
+away, as ablations/1057-widen-keyboard-gives-up.patch does: that one has to be
+missing, and only the other is asked.  Without a keyboard there is no Esc
+either, and input_test ends on five seconds of quiet.  On every WRONG the
+modules' own lines that say why -- a refusal, an attach that failed, a widen's
+line -- follow, for an Expect to read.
 
 --revoke kbd|mouse|tty (#895): after the rounds, `r', `m' or `t' has
 input_test revoke the keyboard's, the mouse's or uart.so's tty's capability,
@@ -151,6 +154,9 @@ def main():
                     help="revoke that plane's capability after the rounds, "
                          "then send them again (#895); tty is uart.so's, "
                          "woken by a byte on the serial line each round")
+    ap.add_argument("--without", choices=("kbd", "mouse"),
+                    help="the build takes this device away: it has to be "
+                         "missing, and the other is asked alone (#1120)")
     ap.add_argument("--budget", type=float, default=300.0,
                     help="seconds to wait for input_test to subscribe")
     ap.add_argument("--wait", type=float, default=60.0,
@@ -173,6 +179,10 @@ def main():
     if a.revoke and a.apart:
         print("ps2-input-x86_64: --revoke sends each round together",
               file=sys.stderr)
+        return 2
+    if a.revoke and a.without:
+        print("ps2-input-x86_64: --revoke asks a keyboard and a mouse, one "
+              "revoked or both still subscribed", file=sys.stderr)
         return 2
 
     run_lock.stop_like_ctrl_c()
@@ -292,8 +302,20 @@ def session(a, build):
               f"({'device ' + mouse if mouse else 'none'}); one move is "
               f"({mx}, {my})")
 
-        # What is not there is not asked: no key without a keyboard, no move
-        # without a mouse, and no Esc -- input_test then ends on the quiet.
+        # #1120: both are on the board, but for one that the build takes away.
+        # That one is not asked: no key without a keyboard, nor an Esc.
+        gone = a.without or ""
+        for name, plane, device in (("keyboard", "kbd", kbd),
+                                    ("mouse", "mouse", mouse)):
+            if device and gone == plane:
+                print(f"ps2-input-x86_64: WRONG -- input_test found the "
+                      f"{name}, which --without {plane} says this build has "
+                      f"not (#1120)")
+                return modules_said(1)
+            if not device and gone != plane:
+                print(f"ps2-input-x86_64: WRONG -- input_test found no "
+                      f"{name}, and this board always has one (#1120)")
+                return modules_said(1)
         mon = Monitor(mon_path, 10)
         t0 = time.time()
         if a.apart:
@@ -317,11 +339,6 @@ def session(a, build):
         if plane:
             # #895: one plane revoked, the others still subscribed -- the
             # ones that say input_test was listening.
-            if not (kbd and mouse):
-                print("ps2-input-x86_64: --revoke asks a keyboard and a "
-                      "mouse, one revoked or both still subscribed",
-                      file=sys.stderr)
-                return 2
             if a.revoke == "tty" and not TTY.search(pump()):
                 print("ps2-input-x86_64: --revoke tty asks uart.so's tty, "
                       "and input_test subscribed to none", file=sys.stderr)
@@ -415,8 +432,8 @@ def session(a, build):
             for w in wrong:
                 print(f"ps2-input-x86_64: WRONG -- {w} (#1057)")
             return modules_said(1)
-        said = [f"{keys} keys" if kbd else "no key, there being no keyboard",
-                f"{moves} moves" if mouse else "no move, there being no mouse"]
+        said = [f"{keys} keys" if kbd else "no key, this build having no keyboard",
+                f"{moves} moves" if mouse else "no move, this build having no mouse"]
         print(f"ps2-input-x86_64: {said[0]} and {said[1]}: what was sent "
               f"arrived as sent, the mouse's in {events} events (#1057)")
         if not plane:
