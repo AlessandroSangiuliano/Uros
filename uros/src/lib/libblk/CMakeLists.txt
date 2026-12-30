@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(libblk C)
 
-add_library(libblk STATIC blk.c)
+# blk_cap.c is an object of its own, for libcap: bootstrap and the default pager show a
+# capability by themselves, and link nothing that it needs (#965).
+add_library(libblk STATIC blk.c blk_cap.c)
 
 add_dependencies(libblk mig_device_header mig_mach_public_headers)
 
@@ -25,6 +27,8 @@ target_include_directories(libblk PRIVATE
   ${CMAKE_SOURCE_DIR}/src/mach_services/include/sa_mach
   ${UROS_ARCH_INCLUDE}
   ${CMAKE_SOURCE_DIR}/src/mach_kernel
+  ${CMAKE_SOURCE_DIR}/src/lib/libcap
+  ${CMAKE_SOURCE_DIR}/uapi
   ${CMAKE_SOURCE_DIR}/include
 )
 
@@ -46,8 +50,14 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
       -I${CMAKE_SOURCE_DIR}/src/mach_kernel)
   set(_BLKQ_OUT ${CMAKE_CURRENT_BINARY_DIR}/mig)
   add_mig_userland_client(${CMAKE_CURRENT_SOURCE_DIR}/blkq.defs ${_BLKQ_OUT} BLKQ)
+  # And device_master.defs's, for the memory that copies go through.  A program that has
+  # those stubs already keeps its own: an archive's member is taken for what is missing.
+  set(BLKQ_DM_GENERATED)
+  add_mig_userland_client(${UROS_UAPI_DIR}/device/device_master.defs ${_BLKQ_OUT}
+                          BLKQ_DM)
 
-  add_library(libblkq STATIC blk_queue.c ${BLKQ_GENERATED})
+  add_library(libblkq STATIC blk_queue.c blk_by_queue.c ${BLKQ_GENERATED}
+              ${BLKQ_DM_GENERATED})
 
   add_dependencies(libblkq mig_device_header mig_mach_public_headers
                    pthread_impl_published)

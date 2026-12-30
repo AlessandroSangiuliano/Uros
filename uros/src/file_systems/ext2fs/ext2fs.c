@@ -164,20 +164,6 @@ extern kern_return_t device_write_batch(
 	io_buf_ptr_t data, mach_msg_type_number_t dataCnt,
 	io_buf_len_t *bytes_written) __attribute__((weak));
 
-extern kern_return_t device_read_phys(
-	mach_port_t device,
-	dev_mode_t mode, recnum_t recnum,
-	io_buf_len_t bytes_wanted,
-	vm_address_t *phys_addrs, mach_msg_type_number_t phys_addrsCnt,
-	io_buf_len_t *bytes_read) __attribute__((weak));
-
-extern kern_return_t device_write_phys(
-	mach_port_t device,
-	dev_mode_t mode, recnum_t recnum,
-	io_buf_len_t bytes_to_write,
-	vm_address_t *phys_addrs, mach_msg_type_number_t phys_addrsCnt,
-	io_buf_len_t *bytes_written) __attribute__((weak));
-
 /* ================================================================
  * Block I/O dispatch helpers
  *
@@ -270,40 +256,6 @@ ext2_dev_read_overwrite(struct device *dev, recnum_t recnum,
 	if (kr == KERN_SUCCESS)
 		*bytes_read = (vm_size_t)count;
 	return kr;
-}
-
-static inline int
-ext2_dev_has_phys(struct device *dev)
-{
-	if (dev->blk)
-		return blk_has_phys(dev->blk);
-	return (device_read_phys != NULL);
-}
-
-static inline kern_return_t
-ext2_dev_read_phys(struct device *dev, recnum_t recnum,
-		   io_buf_len_t bytes_wanted,
-		   vm_address_t *phys_addrs, unsigned int n_phys,
-		   io_buf_len_t *bytes_read)
-{
-	if (dev->blk)
-		return blk_read_phys(dev->blk, recnum, bytes_wanted,
-				     phys_addrs, n_phys, bytes_read);
-	return device_read_phys(dev->dev_port, 0, recnum, bytes_wanted,
-				phys_addrs, n_phys, bytes_read);
-}
-
-static inline kern_return_t
-ext2_dev_write_phys(struct device *dev, recnum_t recnum,
-		    io_buf_len_t bytes_to_write,
-		    vm_address_t *phys_addrs, unsigned int n_phys,
-		    io_buf_len_t *bytes_written)
-{
-	if (dev->blk)
-		return blk_write_phys(dev->blk, recnum, bytes_to_write,
-				      phys_addrs, n_phys, bytes_written);
-	return device_write_phys(dev->dev_port, 0, recnum, bytes_to_write,
-				 phys_addrs, n_phys, bytes_written);
 }
 
 static inline int
@@ -539,8 +491,7 @@ static int ext2_fill(
 		void *,
 		daddr_t,
 		vm_offset_t,
-		vm_size_t,
-		vm_offset_t);
+		vm_size_t);
 
 /*
  * Per-mount filesystem state.
@@ -982,13 +933,12 @@ struct itable_fill_ctx {
 };
 
 static int
-itable_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	    vm_offset_t phys)
+itable_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
 {
 	struct itable_fill_ctx *c = (struct itable_fill_ctx *)ctx;
 
 	c->filled = 1;
-	return ext2_fill(c->fp, block, data, size, phys);
+	return ext2_fill(c->fp, block, data, size);
 }
 
 /*
@@ -1528,46 +1478,20 @@ ext2_readahead(struct ext2fs_file *fp, daddr_t file_block,
 /*
  * #599: the page cache's fill for this handle's device -- page_cache_get runs
  * it, with no lock held, on a slot it has keyed FILLING.  All `size' bytes of
- * `block', or an error:
- *  - a DMA-pool slot on a device with the physical path: read into it
- *    through `phys';
- *  - a DMA-pool slot without that path: read out of line, then copied in --
- *    a DMA-pool page is never handed to a copy-path RPC;
- *  - a slab slot (phys 0): read into it in place.
- * No fallback on a refusal: the block server's KERN_NO_ACCESS is the answer.
+ * `block', or an error: into the slot by the disk itself where the cache's
+ * memory was lent to it, which is the block layer's to know (blk_lend(), #965).
+ * No fallback on a refusal: the driver's is the answer.
  */
 static int
-ext2_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	  vm_offset_t phys)
+ext2_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
 {
 	struct ext2fs_file	*fp = (struct ext2fs_file *)ctx;
-	recnum_t		 rec = (recnum_t)dbtorec(&fp->f_dev,
-					   ext2_fsbtodb(fp->f_fs, block));
-	io_buf_len_t		 br = 0;
 	vm_size_t		 got = 0;
-	vm_offset_t		 buf = 0;
-	kern_return_t		 rc;
 
-	if (phys != 0 && ext2_dev_has_phys(&fp->f_dev)) {
-		vm_address_t pa = phys;
-
-		rc = ext2_dev_read_phys(&fp->f_dev, rec, (io_buf_len_t)size,
-					&pa, 1, &br);
-		if (rc == 0 && br != (io_buf_len_t)size)
-			rc = D_IO_ERROR;
-		return rc;
-	}
-	if (phys != 0) {
-		rc = ext2_dev_read(&fp->f_dev, rec, (io_buf_len_t)size,
-				   (io_buf_ptr_t *)&buf, &got);
-		if (rc == 0) {
-			memcpy((void *)data, (void *)buf, size);
-			(void) vm_deallocate(mach_task_self(), buf, got);
-		}
-		return rc;
-	}
-	return ext2_dev_read_overwrite(&fp->f_dev, rec, (io_buf_len_t)size,
-				       data, &got);
+	return ext2_dev_read_overwrite(&fp->f_dev,
+				       (recnum_t)dbtorec(&fp->f_dev,
+						ext2_fsbtodb(fp->f_fs, block)),
+				       (io_buf_len_t)size, data, &got);
 }
 
 /*
@@ -1876,13 +1800,12 @@ ext2_dirent_selftest(unsigned int *ran, unsigned int *wrong)
 /* The self-test's caches never hold a dirty block; a writeback is wrong. */
 static int
 ext2_selftest_writeback(void *ctx, daddr_t block, vm_offset_t data,
-			vm_size_t size, vm_offset_t phys)
+			vm_size_t size)
 {
 	(void)ctx;
 	(void)block;
 	(void)data;
 	(void)size;
-	(void)phys;
 	return KERN_FAILURE;
 }
 

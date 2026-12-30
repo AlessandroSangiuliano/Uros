@@ -24,16 +24,19 @@
  * blk.h — Block I/O abstraction layer
  *
  * Decouples filesystem servers from specific block drivers (AHCI,
- * virtio-blk, NVMe, etc.).  The filesystem calls blk_read/blk_write
- * and libblk dispatches to the appropriate driver via MIG RPC.
+ * virtio-blk, NVMe, etc.), and from how each is spoken to: a disk that chora
+ * serves by the queue that it has (#965), and block_device_server's by messages.
+ * blk_open_cap() finds out which.
  *
- * Driver capabilities (batch write, phys-addressed DMA) are probed
- * at open time and used automatically when available.
+ * 🔑 A PROGRAM SAYS WHERE ITS MEMORY IS, AND NEVER WHERE THE PAGES ARE (#965).
+ * Memory that was lent to the device, blk_lend(), is moved to and from by the disk
+ * itself, wherever a call names it; any other goes by a copy.
  */
 
 #ifndef LIBBLK_BLK_H
 #define LIBBLK_BLK_H
 
+#include <stdint.h>
 #include <mach/port.h>
 #include <mach/kern_return.h>
 #include <device/device_types.h>
@@ -64,6 +67,35 @@ struct blk_dev *blk_open(mach_port_t name_server_port,
  */
 struct blk_dev *blk_open_try(mach_port_t name_server_port,
 			     const char *driver_name);
+
+/*
+ * blk_open_cap — the device of that name, to be read and written, with the capability
+ * that says so asked for and shown: a window of chora's with its queue where that is what
+ * the name stands for, and a handle of block_device_server's otherwise.  `wait' for the
+ * name to be checked in, or have NULL at once where it is not.  `device_port' is the
+ * device master's, which the memory that copies go through is asked of.
+ *
+ * NULL otherwise, with a line that says which step refused.  Both programs that show a
+ * capability link libcap for it, and a program on x86-64 libblkq besides.
+ */
+struct blk_dev *blk_open_cap(mach_port_t name_server_port, mach_port_t device_port,
+			     const char *name, int wait);
+
+/*
+ * blk_lend — `bytes' at `va' are the disk's to reach by itself from now on: pages of
+ * device_dma_alloc_sg()'s, `region' being the kernel's name for them and `pages' where
+ * each lies, which is copied.  For a device that blk_open_cap() opened, and for as long
+ * as it is open: whoever lends memory frees it after blk_close(), and not before.
+ */
+kern_return_t blk_lend(struct blk_dev *dev, vm_address_t va, vm_size_t bytes,
+		       uint64_t region, const vm_address_t *pages);
+
+/*
+ * blk_flush — what was written before this, and answered, is on the disk itself and not
+ * in a cache of its own.  Nothing where the device is block_device_server's, which has no
+ * such request (#968).
+ */
+kern_return_t blk_flush(struct blk_dev *dev);
 
 /*
  * blk_close — Release all resources associated with a block device.
@@ -98,32 +130,20 @@ kern_return_t blk_write(struct blk_dev *dev,
 			io_buf_len_t *bytes_written);
 
 /*
- * blk_read_phys — Zero-copy DMA read into caller-supplied physical pages.
- *
- * If the driver supports phys-addressed I/O, DMA goes directly into
- * the pages described by `phys_addrs`.  Otherwise falls back to
- * blk_read + memcpy.
+ * blk_move — pieces of the device and of this task's memory, read or written, and what
+ * became of each in its `kr'.  How many failed.  Where the device has a queue they are
+ * under way together, as many as it takes, and are carried out in any order; by messages,
+ * one after the other.
  */
-kern_return_t blk_read_phys(struct blk_dev *dev,
-			    recnum_t recnum,
-			    io_buf_len_t bytes_wanted,
-			    vm_address_t *phys_addrs,
-			    unsigned int n_phys,
-			    io_buf_len_t *bytes_read);
+struct blk_piece {
+	recnum_t	recnum;
+	vm_address_t	at;
+	vm_size_t	bytes;
+	kern_return_t	kr;
+};
 
-/*
- * blk_write_phys — Zero-copy DMA write from caller-supplied physical pages.
- *
- * If the driver supports phys-addressed I/O, DMA reads directly from
- * the pages described by `phys_addrs`.  Otherwise falls back to
- * blk_write with data copy.
- */
-kern_return_t blk_write_phys(struct blk_dev *dev,
-			     recnum_t recnum,
-			     io_buf_len_t bytes_to_write,
-			     vm_address_t *phys_addrs,
-			     unsigned int n_phys,
-			     io_buf_len_t *bytes_written);
+unsigned int blk_move(struct blk_dev *dev, int write, struct blk_piece *p,
+		      unsigned int count);
 
 /*
  * blk_write_batch — Write multiple non-contiguous blocks in one RPC.
@@ -170,7 +190,6 @@ mach_port_t	blk_port(struct blk_dev *dev);
 unsigned int	blk_rec_size(struct blk_dev *dev);
 unsigned int	blk_capacity_sectors(struct blk_dev *dev);
 const char     *blk_driver_name(struct blk_dev *dev);
-int		blk_has_phys(struct blk_dev *dev);
 int		blk_has_batch(struct blk_dev *dev);
 
 #endif /* LIBBLK_BLK_H */

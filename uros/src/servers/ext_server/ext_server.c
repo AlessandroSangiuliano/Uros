@@ -300,62 +300,21 @@ of_op_end(struct mount_context *mnt, int idx)
  * ================================================================ */
 
 /*
- * Flush a dirty page cache block to disk via libblk.
- * If phys != 0 and the device has the physical path, a zero-copy DMA write;
- * a DMA-pool page without that path is copied to the heap and written; any
- * other block is written as it is.  Returns the device's answer (#599).
+ * Flush a dirty page cache block to disk via libblk, from where it lies: the
+ * cache's memory is the disk's to read where it was lent, and libblk's to copy
+ * where it was not.  Returns the device's answer (#599).
  */
 static int
-ext2_writeback(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	       vm_offset_t phys)
+ext2_writeback(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
 {
 	struct writeback_ctx *wb = (struct writeback_ctx *)ctx;
-	io_buf_len_t bytes_written;
+	io_buf_len_t bytes_written = 0;
 	recnum_t recnum = (recnum_t)(block * wb->blk_to_sec *
 				     DEV_BSIZE / wb->dev->rec_size);
 	kern_return_t rc;
 
-	bytes_written = 0;
-	if (phys && blk_has_phys(wb->dev->blk)) {
-		/*
-		 * #520: whole.  `phys' is a vm_offset_t and this cast used to
-		 * narrow it -- on i386 harmlessly, since the two are the same
-		 * type there, and on x86-64 by dropping the top half of a page
-		 * address into a DMA write.
-		 *
-		 * #599: and a refusal is the answer -- no fallback.  The block
-		 * server refuses a page no capability covers; writing the same
-		 * page another way would be around the refusal, not through it.
-		 */
-		vm_address_t pa = phys;
-		rc = blk_write_phys(wb->dev->blk, recnum,
-				    (io_buf_len_t)size,
-				    &pa, 1, &bytes_written);
-	} else if (phys) {
-		/*
-		 * #599: a DMA-pool page on a device without the physical path
-		 * is copied to the heap first.  It went to blk_write as it
-		 * was, and the out-of-line device_write cannot take a page of
-		 * the DMA pool (see write_data_block in ext2fs.c, which states
-		 * the same rule for its callers) -- what reached the disk was
-		 * not the block.
-		 */
-		vm_offset_t copy = 0;
-
-		rc = vm_allocate(mach_task_self(), &copy, size, TRUE);
-		if (rc == KERN_SUCCESS) {
-			memcpy((void *)copy, (const void *)data, size);
-			rc = blk_write(wb->dev->blk, recnum, (io_buf_ptr_t)copy,
-				       (mach_msg_type_number_t)size,
-				       &bytes_written);
-			(void) vm_deallocate(mach_task_self(), copy, size);
-		}
-	} else {
-		rc = blk_write(wb->dev->blk, recnum,
-			       (io_buf_ptr_t)data,
-			       (mach_msg_type_number_t)size,
-			       &bytes_written);
-	}
+	rc = blk_write(wb->dev->blk, recnum, (io_buf_ptr_t)data,
+		       (mach_msg_type_number_t)size, &bytes_written);
 	/* #599: a short write is not a write. */
 	if (rc == KERN_SUCCESS && bytes_written != (io_buf_len_t)size)
 		rc = D_IO_ERROR;
@@ -435,59 +394,29 @@ writeback_thread(void *arg)
 }
 
 /*
- * #599: hand the block server the capability for a mount's page cache, on
- * the handle that mount reads through.
+ * #599: the page cache's memory lent to the disk of a mount, which fills it by itself.
  *
- * The block server's disk fills the cache by DMA; on a machine that confines
- * devices the kernel maps it for that disk only on a capability naming the
- * buffer, issued by cap_server to its owner -- this server -- and handed
- * over.  Nothing handed it over: under translation every zero-copy read was
- * refused, and the mount spun on a directory block of zeros (menu entry 16).
- * One line either way, naming the side that refused.
+ * On a machine that confines devices the kernel maps it for that disk only on a
+ * capability naming the buffer, issued by cap_server to its owner -- this server --
+ * and handed over.  Nothing handed it over: under translation every zero-copy read
+ * was refused, and the mount spun on a directory block of zeros (menu entry 16).
+ * One line either way.
  */
 static kern_return_t
-ext2_lend_buffer(struct mount_context *mnt, uint64_t region_id)
+ext2_lend_buffer(struct mount_context *mnt, vm_address_t va, uint64_t region_id,
+		 const vm_address_t *pages, unsigned int n_pages)
 {
-	struct uros_cap	t, lent;
-	kern_return_t	kr;
+	kern_return_t	kr = blk_lend(mnt->dev.blk, va, (vm_size_t)n_pages * 4096,
+				      region_id, pages);
 
-	memset(&t, 0, sizeof(t));
-	kr = cap_request(RESOURCE_DMA_BUFFER, region_id,
-			 CAP_OP_DMA_DEVICE_READ | CAP_OP_DMA_DEVICE_WRITE, 0, &t);
-	if (kr != KERN_SUCCESS) {
-		printf("ext2: cap_server would not issue a capability for "
-		       "page-cache buffer %llu (kr=%d) — the cache will copy\n",
-		       (unsigned long long)region_id, (int)kr);
-		return kr;
-	}
-	/*
-	 * #747: lent as a child derived for the block server, named by the
-	 * handle this mount reads through.  A capability is good for the task
-	 * it was issued to, and the block server is the one that presents this
-	 * one to the kernel, page by page; the parent stays this server's, and
-	 * revoking it takes the child with it.
-	 */
-	kr = cap_derive_for(&t, t.allowed_ops, 0, mnt->dev.dev_port, &lent);
-	memset(&t, 0, sizeof(t));
-	if (kr != KERN_SUCCESS) {
-		printf("ext2: cap_server would not derive the capability for "
-		       "page-cache buffer %llu for the block server (kr=%d) — "
-		       "the cache will copy\n", (unsigned long long)region_id,
-		       (int)kr);
-		return kr;
-	}
-	kr = device_register_dma(mnt->dev.dev_port, (char *)&lent,
-				 sizeof(lent));
-	memset(&lent, 0, sizeof(lent));
-	if (kr != KERN_SUCCESS) {
-		printf("ext2: the block server would not take the capability "
-		       "for page-cache buffer %llu (kr=%d) — the cache will "
-		       "copy\n", (unsigned long long)region_id, (int)kr);
-		return kr;
-	}
-	printf("ext2: handed the block server the capability for page-cache "
-	       "buffer %llu\n", (unsigned long long)region_id);
-	return KERN_SUCCESS;
+	if (kr != KERN_SUCCESS)
+		printf("ext2: page-cache buffer %llu was not lent to %s's disk "
+		       "(kr=%d) — the cache will copy\n",
+		       (unsigned long long)region_id, mnt->driver_name, (int)kr);
+	else
+		printf("ext2: page-cache buffer %llu is lent to %s's disk\n",
+		       (unsigned long long)region_id, mnt->driver_name);
+	return kr;
 }
 
 /* ================================================================
@@ -2125,14 +2054,16 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 		sizeof(mnt->service_name) - 1);
 	mnt->dirty_head = -1;
 
-	/* Open block device via libblk */
-	if (blocking)
-		bd = blk_open(name_server_port, driver_name);
-	else
-		bd = blk_open_try(name_server_port, driver_name);
+	/*
+	 * The device by its name, opened with this server's capability for it, by
+	 * whichever way it is served (blk_open_cap()).  Every transfer goes by what
+	 * that gave back: the port that a name is known by moves nothing, whoever has
+	 * opened it (#181, #188).
+	 */
+	bd = blk_open_cap(name_server_port, device_port, driver_name, blocking);
 	if (!bd) {
 		if (blocking)
-			printf("ext2: blk_open(%s) failed\n", driver_name);
+			printf("ext2: %s was not opened\n", driver_name);
 		return -1;
 	}
 	mnt->dev.blk = bd;
@@ -2141,64 +2072,6 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 	mnt->dev.mount_data = NULL;
 	/* No cache until the superblock has said what a block is (#573). */
 	mnt->dev.cache = NULL;
-
-	/*
-	 * Authenticate the partition port via the Uros capability system.
-	 * Without this, BDS rejects every device_read / device_write on
-	 * this port with KERN_NO_ACCESS.  The cap is one-shot per port:
-	 * once device_open_cap succeeds, all later I/O on the same port
-	 * passes the gate until the partition is reset.
-	 */
-	{
-		struct uros_cap tok;
-		kern_return_t ckr = cap_request(RESOURCE_BLK_DEVICE,
-						cap_name_hash(driver_name),
-						CAP_OP_BLK_READ | CAP_OP_BLK_WRITE,
-						0 /* no expiry */,
-						&tok);
-		if (ckr != KERN_SUCCESS) {
-			printf("ext2: cap_request(%s) failed (%d)\n",
-			       driver_name, ckr);
-			return -1;
-		}
-
-		char tok_blob[CAP_TOKEN_MAX];
-		memcpy(tok_blob, &tok, sizeof(tok));
-
-		security_token_t null_sec = { { 0, 0 } };
-		mach_port_t authed = MACH_PORT_NULL;
-		ckr = device_open_cap(mnt->dev.dev_port,
-				      MACH_PORT_NULL,
-				      D_READ | D_WRITE,
-				      null_sec,
-				      (char *)driver_name,
-				      tok_blob,
-				      (mach_msg_type_number_t)sizeof(tok),
-				      &authed);
-		if (ckr != KERN_SUCCESS) {
-			printf("ext2: device_open_cap(%s) failed (%d)\n",
-			       driver_name, ckr);
-			return -1;
-		}
-		/*
-		 * Per-(client, partition) handle (Issue #181): the I/O port
-		 * we must use from now on is the one BDS just minted, not
-		 * the master partition port we discovered via netname.  Raw
-		 * I/O on the master port is rejected by BDS regardless of
-		 * how many other clients have authenticated it.
-		 */
-		mnt->dev.dev_port = authed;
-		/*
-		 * Re-route libblk through the authenticated handle too:
-		 * blk_read/blk_write use bd_port directly, so without this
-		 * swap every I/O still hits the master partition port and
-		 * BDS rejects it with KERN_NO_ACCESS (Issue #188).
-		 */
-		blk_set_port(bd, authed);
-		printf("ext2: authenticated '%s' via cap %llu (handle=0x%x)\n",
-		       driver_name, (unsigned long long)tok.cap_id,
-		       (unsigned)authed);
-	}
 
 	/*
 	 * 🔴 THE SUPERBLOCK FIRST, THEN THE CACHE -- AND THE CACHE WITH ITS
@@ -2267,8 +2140,8 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 
 			/*
 			 * ⚠️ DEVICE_DMA_NO_BDF: these pages are read
-			 * by the BLOCK SERVER's disk and not by any
-			 * device this server owns, so there is no
+			 * by the disk of whoever drives it and not by
+			 * any device this server owns, so there is no
 			 * bus/device/function it could name (#432).
 			 */
 			kr = device_dma_alloc_sg(
@@ -2283,21 +2156,21 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 			if (kr == KERN_SUCCESS) {
 				/*
 				 * #599: the cache is built on the buffer
-				 * only once the block server holds its
-				 * capability; otherwise the buffer goes back
+				 * only once it is lent to the disk;
+				 * otherwise the buffer goes back
 				 * whole, through device_dma_free alone -- the
 				 * kernel takes its mapping down, and a
 				 * vm_deallocate here first used to leave the
 				 * region itself in the kernel for good.
 				 */
 				dma_pc = NULL;
-				if (ext2_lend_buffer(mnt, region_id) ==
+				if (ext2_lend_buffer(mnt, uva, region_id,
+						     pa_list, pa_cnt) ==
 				    KERN_SUCCESS)
 					dma_pc = page_cache_create_dma(
 						n_entries,
 						(vm_size_t)blksz,
-						(vm_offset_t)uva,
-						pa_list, pa_cnt,
+						(vm_offset_t)uva, pa_cnt,
 						ext2_writeback,
 						&mnt->wb);
 				if (dma_pc) {
@@ -2326,7 +2199,7 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 			/*
 			 * ⚠️ #520: the out-of-line list is released on
 			 * every path, including the ones that just
-			 * failed.  page_cache_create_dma copies what
+			 * failed.  blk_lend() copies what
 			 * it needs, so nothing outlives this block --
 			 * and a receiver that forgets out-of-line
 			 * memory leaks one allocation per mount, which

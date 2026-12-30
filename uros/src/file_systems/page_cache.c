@@ -217,7 +217,7 @@ take_victim(struct page_cache *pc, int mode, int *wb_rc)
 			continue;
 		tries++;
 		rc = pc->pc_writeback(pc->pc_writeback_ctx, e->pc_block,
-				      e->pc_data, e->pc_size, e->pc_phys);
+				      e->pc_data, e->pc_size);
 		if (rc == 0) {
 			pc->pc_writebacks++;
 			e->pc_clean_seq = ++pc->pc_seq;
@@ -533,7 +533,7 @@ page_cache_get(struct page_cache *pc, daddr_t block, page_cache_fill_fn fill,
 	e->pc_refs = 1;
 	pthread_mutex_unlock(&pc->pc_lock);
 
-	rc = fill(ctx, block, e->pc_data, e->pc_size, e->pc_phys);
+	rc = fill(ctx, block, e->pc_data, e->pc_size);
 
 	pthread_mutex_lock(&pc->pc_lock);
 	if (rc == 0) {
@@ -660,7 +660,6 @@ struct sync_entry {
 	daddr_t		block;
 	vm_offset_t	data;
 	vm_size_t	size;
-	vm_offset_t	phys;
 };
 
 /* Sort batch by block number (insertion sort, N <= 64) */
@@ -761,7 +760,6 @@ page_cache_sync(struct page_cache *pc)
 				batch[n].block = e->pc_block;
 				batch[n].data  = e->pc_data;
 				batch[n].size  = e->pc_size;
-				batch[n].phys  = e->pc_phys;
 				n++;
 			}
 			e = e->pc_lru_prev;
@@ -794,8 +792,7 @@ page_cache_sync(struct page_cache *pc)
 				int ret = pc->pc_writeback(
 					pc->pc_writeback_ctx,
 					run_start,
-					batch[i].data, blksz,
-					batch[i].phys);
+					batch[i].data, blksz);
 				if (ret != 0)
 					failures++;
 				mark_range_done(pc, &batch[i], 1, ret == 0);
@@ -817,8 +814,7 @@ page_cache_sync(struct page_cache *pc)
 						    pc->pc_writeback_ctx,
 						    batch[i + j].block,
 						    batch[i + j].data,
-						    blksz,
-						    batch[i + j].phys);
+						    blksz);
 						if (ret != 0)
 							failures++;
 						mark_range_done(pc,
@@ -836,7 +832,7 @@ page_cache_sync(struct page_cache *pc)
 
 				ret = pc->pc_writeback(
 					pc->pc_writeback_ctx,
-					run_start, mbuf, total, 0);
+					run_start, mbuf, total);
 
 				vm_deallocate(mach_task_self(), mbuf,
 					      total);
@@ -856,8 +852,7 @@ page_cache_sync(struct page_cache *pc)
 
 struct page_cache *
 page_cache_create_dma(unsigned int max_entries, vm_size_t block_size,
-		      vm_offset_t pool_va, vm_address_t *pa_list,
-		      unsigned int n_pages,
+		      vm_offset_t pool_va, unsigned int n_pages,
 		      page_cache_writeback_fn writeback, void *ctx)
 {
 	struct page_cache *pc;
@@ -879,22 +874,13 @@ page_cache_create_dma(unsigned int max_entries, vm_size_t block_size,
 	pc->pc_dma_pool = pool_va;
 	pc->pc_dma_pool_size = (vm_size_t)n_pages * 4096;
 
-	/*
-	 * Pre-assign data buffers and physical addresses to each entry.
-	 *
-	 * #599: pa_list is read here and nowhere after.  A copy of it, kept in
-	 * the cache beside two sizes, was written at half its width (a
-	 * sizeof(unsigned int) left over from before #520) and read by nothing;
-	 * it went, with the sizes.  pc_phys is the only record of a page's
-	 * address, and it is as wide as the list it comes from.
-	 */
+	/* Each entry's slot, its own for good. */
 	for (i = 0; i < max_entries; i++) {
 		unsigned int page_idx = i / entries_per_page;
 		unsigned int offset = (i % entries_per_page) *
 				      (unsigned int)block_size;
 
 		pc->pc_pool[i].pc_data = pool_va + page_idx * 4096 + offset;
-		pc->pc_pool[i].pc_phys = pa_list[page_idx] + offset;
 		pc->pc_pool[i].pc_size = block_size;
 	}
 

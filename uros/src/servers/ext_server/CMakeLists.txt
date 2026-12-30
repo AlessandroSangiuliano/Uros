@@ -198,6 +198,7 @@ target_link_libraries(ext_server_bin PRIVATE
   libmach
   libsa_fs
   libblk
+  $<$<STREQUAL:${UROS_TARGET_ARCH},x86_64>:libblkq>	# a disk of chora's (#965)
   libcap
   libfspager
   libnetname

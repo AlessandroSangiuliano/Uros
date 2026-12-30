@@ -163,12 +163,10 @@ st_install(struct page_cache *pc, daddr_t b, const unsigned char *blk)
 }
 
 static int
-st_writeback(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	     vm_offset_t phys)
+st_writeback(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
 {
 	(void)ctx;
 	(void)size;
-	(void)phys;
 	st_gate_wait(block);
 	st_wb_calls++;
 	if (st_wb_answer != 0)
@@ -469,11 +467,9 @@ static int		st_fill_answer;
 static unsigned char	st_fill_byte = 0xF0;
 
 static int
-st_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	vm_offset_t phys)
+st_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size)
 {
 	(void)ctx;
-	(void)phys;
 	st_gate_wait(block);
 	st_fill_calls++;
 	if (st_fill_answer != 0)

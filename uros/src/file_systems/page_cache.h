@@ -66,24 +66,20 @@
 
 /*
  * Writeback callback: called when a dirty block must be flushed to disk.
- * Arguments: opaque context, block number, data pointer, data size,
- * physical address (non-zero for DMA-backed entries).
+ * Arguments: opaque context, block number, data pointer, data size.
  * Returns 0 on success, non-zero on failure.
  */
 typedef int (*page_cache_writeback_fn)(void *ctx, daddr_t block,
-				       vm_offset_t data, vm_size_t size,
-				       vm_offset_t phys);
+				       vm_offset_t data, vm_size_t size);
 
 /*
  * #599: the fill a page_cache_get runs for a block it does not hold, with no
  * lock of the cache's held.  It must read all `size' bytes of `block' into
- * `data' (or through `phys', the slot's physical address, 0 for a slab slot)
- * and answer 0, or answer why not.  It takes no lock, waits for nothing but
- * its device, and never calls into a page cache.
+ * `data' and answer 0, or answer why not.  It takes no lock, waits for nothing
+ * but its device, and never calls into a page cache.
  */
 typedef int (*page_cache_fill_fn)(void *ctx, daddr_t block,
-				  vm_offset_t data, vm_size_t size,
-				  vm_offset_t phys);
+				  vm_offset_t data, vm_size_t size);
 
 /*
  * #599: an entry's state.  FREE: on the free list.  FILLING: keyed, being
@@ -100,8 +96,6 @@ struct page_cache_entry {
 	daddr_t			pc_block;	/* disk block number (key) */
 	vm_offset_t		pc_data;	/* cached block data */
 	vm_size_t		pc_size;	/* size of cached data */
-	vm_offset_t		pc_phys;	/* physical addr (0 = vm_allocate'd); full
-					   width: a page can be above 4 GiB (#599) */
 	int			pc_dirty;	/* block has been modified */
 	int			pc_wfail;	/* #599: its writeback failed,
 						   and it was said once */
@@ -169,8 +163,8 @@ struct page_cache {
 	unsigned int		pc_sync_calls;
 	unsigned int		pc_max_entries;
 	/*
-	 * #599: every slot is this size, fixed at creation: pc_data, pc_size
-	 * and pc_phys never change after it.  A non-DMA cache owns one slab
+	 * #599: every slot is this size, fixed at creation: pc_data and pc_size
+	 * never change after it.  A non-DMA cache owns one slab
 	 * (pc_slab) cut into the slots; a DMA cache's slots are the pool its
 	 * creator allocated, which is not the cache's to free.
 	 */
@@ -186,7 +180,7 @@ struct page_cache {
 	void			*pc_writeback_ctx; /* opaque context for callback */
 	struct page_cache_entry	*pc_pool;	/* pre-allocated entry array */
 	struct page_cache_entry	*pc_free;	/* singly-linked free list */
-	/* DMA pool: pre-allocated wired pages with known physical addrs */
+	/* DMA pool: pre-allocated wired pages, lent to the device or not */
 	vm_offset_t		pc_dma_pool;	  /* base VA (0 = no DMA) */
 	vm_size_t		pc_dma_pool_size; /* total pool bytes */
 	struct page_cache_entry	*pc_hash[PAGE_CACHE_HASH_BUCKETS];
@@ -367,14 +361,13 @@ void page_cache_print_stats(struct page_cache *pc);
 
 /*
  * Create a DMA-backed page cache.  The caller pre-allocates a pool of
- * wired pages (e.g. via device_dma_alloc_sg) and passes the base VA,
- * per-page physical addresses, and page count.  Each cache entry gets
- * a fixed-size slot with a known physical address, enabling zero-copy
- * I/O: the caller can pass pc_phys directly to a device driver PRDT.
+ * wired pages (e.g. via device_dma_alloc_sg) and passes the base VA and
+ * the page count.  Each cache entry gets a fixed-size slot in them: where the
+ * pool has been lent to the device (blk_lend()), the disk moves a block in and
+ * out of its slot by itself.
  *
  * block_size: filesystem block size (e.g. 1024 or 4096).
  * pool_va:    base userspace VA of the DMA pool.
- * pa_list:    array of physical addresses, one per 4 KB page.
  * n_pages:    number of pages in the pool.
  * max_entries is capped to n_pages * (4096 / block_size).
  * Returns NULL on failure.
@@ -382,7 +375,6 @@ void page_cache_print_stats(struct page_cache *pc);
 struct page_cache *page_cache_create_dma(unsigned int max_entries,
 					 vm_size_t block_size,
 					 vm_offset_t pool_va,
-					 vm_address_t *pa_list,
 					 unsigned int n_pages,
 					 page_cache_writeback_fn writeback,
 					 void *ctx);
