@@ -272,6 +272,7 @@
 #include <vm/cpm.h>
 #include <mach/machine/vm_param.h>	/* pa_is_lowmem */
 #include <kern/boot_modules.h>		/* the boot image's pages */
+#include <kern/tsc.h>
 #include <vm/free_map.h>
 
 /*
@@ -2572,6 +2573,54 @@ vm_page_find_contiguous(
 	assert(vm_page_verify_contiguous(list, npages));
 	return list;
 }
+
+#if	UROS_DEVELOPMENT
+/*
+ *	For cpm_test: see vm/cpm.h.
+ */
+void
+vm_page_census(
+	struct vm_page_census	*c)
+{
+	vm_page_t	m;
+	unsigned int	i, run = 0;
+	boolean_t	is_free, beside;
+	uint64_t	start;
+
+	bzero((char *) c, sizeof *c);
+	mutex_lock(&vm_page_queue_free_lock);
+
+	for (i = 0; i < vm_page_array_count; i++) {
+		m = &vm_page_array[i];
+		is_free = m->free && !m->highmem;
+		beside = i > 0 && m->phys_addr == m[-1].phys_addr + PAGE_SIZE;
+		if ((i > 0 && m->phys_addr <= m[-1].phys_addr) ||
+		    (i % 64 == 0 && vm_page_at(m->phys_addr) != m) ||
+		    (i > 0 && !beside && vm_page_at(m->phys_addr - 1) !=
+					 VM_PAGE_NULL))
+			c->astray++;
+		if (is_free != free_map_is_set(vm_page_free_map, i))
+			c->differ++;
+		if (c->where == 0 && c->astray + c->differ != 0)
+			c->where = m->phys_addr;
+		if (free_map_is_set(vm_page_free_map, i))
+			c->bits++;
+		run = !is_free ? 0 : beside ? run + 1 : 1;
+		if (run > c->longest)
+			c->longest = run;
+	}
+	c->array = vm_page_array;
+	c->pages = i;
+	c->counted = vm_page_free_count_lowmem;
+
+	start = urmach_tsc();
+	queue_iterate(&vm_page_queue_free, m, vm_page_t, pageq)
+		c->listed++;
+	c->walk = urmach_tsc() - start;
+
+	mutex_unlock(&vm_page_queue_free_lock);
+}
+#endif	/* UROS_DEVELOPMENT */
 
 /*
  *	Allocate a list of contiguous, wired pages.

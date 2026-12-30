@@ -940,6 +940,7 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_memory_entry.c
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_object.c
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_pageout.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vm/cpm_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_resident.c
     ${CMAKE_CURRENT_SOURCE_DIR}/vm/vm_user.c
     ${X86_64_MIG_C})
@@ -1491,6 +1492,7 @@ set(VM_SOURCES
     vm/vm_memory_entry.c
     vm/vm_object.c
     vm/vm_pageout.c
+    vm/cpm_test.c
     vm/vm_resident.c
     vm/vm_user.c
 )
