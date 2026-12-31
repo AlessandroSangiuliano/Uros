@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1122, #599
+Takes out: the look at the second side's round in bound_thread_done() -- the budget is for all of its rounds again, and a side that is at work is given up and called WRONG, as on OMEGA, on 31/12, in a fixed boot of 599-window-open
+Over: 1122-widen-second-side-slow.patch
+Accel: kvm
+Run: --entry 23 1200 -smp 4
+Expect: ioapic_race: WRONG . the second side did not finish its 20000 rounds on processor [0-9]+: it stayed at round [0-9]+
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/bound_thread.c b/uros/src/mach_kernel/x86_64/cpu/bound_thread.c
+index 0e400074e..e1535d0b2 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/bound_thread.c
++++ b/uros/src/mach_kernel/x86_64/cpu/bound_thread.c
+@@ -60,10 +60,9 @@ bound_thread_done(volatile int *done, volatile unsigned int *at)
+ 	uint64_t	spins = 0;
+ 
+ 	while (!*done) {
+-		if (*at != was) {
+-			was = *at;
+-			spins = 0;
+-		} else if (spins++ >= CPU_SPIN_BUDGET)
++		/* 1122-slow-side-given-up: a budget for them all */
++		(void) was;
++		if (spins++ >= CPU_SPIN_BUDGET)
+ 			return FALSE;
+ 		cpu_pause();
+ 	}
