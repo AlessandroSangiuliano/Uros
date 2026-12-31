@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #975
+Takes out: what a sweep's patches boot under from job.txt, each its own Accel: line's -- it names the sweep's accelerator alone, tcg, whatever ran
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: sweepaccels
+Expect: lifecycle: sweepaccels: a sweep of two patches, one with "Accel: kvm": job\.txt says "tcg" -- WRONG
+Premise: lifecycle: sweepaccels: a sweep of two patches, one with an Accel: line: "kvm of 1 patch\(es\); tcg of 1 patch\(es\)" -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
+index fdc06c42c..14d6ac22a 100755
+--- a/scripts/ci/job.sh
++++ b/scripts/ci/job.sh
+@@ -815,7 +815,7 @@ stoppable() {	# out print|quiet hook|"" command...
+ 	# this line tells pull-results.sh which it was.
+ 	[ -z "$KIND" ] || echo "kind:     $KIND"
+ 	echo "cpu:      $CPU, $NPROC processors"
+-	echo "kvm:      /dev/kvm $KVM; accelerators: $ACCS_SAID"
++	echo "kvm:      /dev/kvm $KVM; accelerators: $ACCS"
+ 	echo "gcc:      $(gcc --version 2>&1 | head -n 1)"
+ 	echo "binutils: $(ld --version 2>&1 | head -n 1)"
+ 	echo "qemu:     $(qemu-system-x86_64 --version 2>&1 | head -n 1)"

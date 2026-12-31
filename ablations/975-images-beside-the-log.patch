@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #975
+Takes out: the place of its own that boot-log-disk-x86_64.sh's image and disks have in the arm's build -- they go beside the arm's log with what it says, and a sweep's job uploads two hundred megabytes of them
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: scriptfiles
+Expect: lifecycle: scriptfiles images: boot-log-disk-x86_64\.sh left [0-9]+ images beside its arm's log, where a sweep's job would upload them -- WRONG
+Premise: lifecycle: scriptfiles images: boot-log-disk-x86_64\.sh's image and disks, [0-9]+ files, in the build and not beside its arm's log -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/boot-log-disk-x86_64.sh b/scripts/boot-log-disk-x86_64.sh
+index 0ebb4fbd4..2c0dbbebc 100755
+--- a/scripts/boot-log-disk-x86_64.sh
++++ b/scripts/boot-log-disk-x86_64.sh
+@@ -85,7 +85,6 @@ done
+ IMG=""
+ if [ -z "$OUT" ] && [ -n "${UROS_X86_64_LOG:-}" ]; then
+ 	OUT=${UROS_X86_64_LOG%.log}-log-disk
+-	IMG=$BUILD/log-disk/$(date +%Y%m%d-%H%M%S)
+ fi
+ 
+ for cmd in qemu-system-x86_64 sfdisk mke2fs e2fsck debugfs truncate dd md5sum xorriso; do

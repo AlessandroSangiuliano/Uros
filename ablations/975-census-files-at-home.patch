@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #975
+Takes out: census-release-check.sh's directory beside its arm's log -- a patch that it runs for leaves its files in the home directory, and a sweep's job uploads none of them
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: scriptfiles
+Expect: lifecycle: scriptfiles census-release-check\.sh: as a Script:, told its arm's log, it ended by [0-9]+; no directory of its own beside the arm's log; at home: \./census-release/.* -- WRONG
+Premise: lifecycle: scriptfiles census-release-check\.sh: as a Script:, its files beside its arm's log, and none at home -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/census-release-check.sh b/scripts/census-release-check.sh
+index 387d02cf1..64d80a549 100755
+--- a/scripts/census-release-check.sh
++++ b/scripts/census-release-check.sh
+@@ -35,7 +35,6 @@ KVM=()
+ OUT=$HOME/uros-tests/census-release/$(date +%Y%m%d-%H%M%S)
+ # #975: beside the arm's log when it is a Script: of ablate.sh's, as
+ # harness-lifecycle-check.sh's are.
+-[ -z "${UROS_X86_64_LOG:-}" ] || OUT=${UROS_X86_64_LOG%.log}-census-release
+ while [ $# -gt 0 ]; do
+ 	case $1 in
+ 	--kvm)	KVM=(--kvm); shift ;;
