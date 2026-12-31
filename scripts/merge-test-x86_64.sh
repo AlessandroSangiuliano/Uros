@@ -263,7 +263,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             capability for one function, which the HAL's own claim on the bus
 #             would hide from the test (#982)
 #   highbar   what "harness" asks, with a card whose memory is above 4 GiB
-#             (--high-bar): hal_bar_test's twelve arms passed, and among them
+#             (--high-bar): hal_bar_test's thirteen arms passed, and among them
 #             the two that read at both ends of that memory what the host
 #             wrote there -- what "harness" would pass a test that found no
 #             region up there and said NOT ASKED (#1125)
@@ -1582,7 +1582,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #1125: a region above 4 GiB, as the HAL reports it and the kernel
 	# maps it, with what the host wrote in it at both ends.
 	highbar) harness_ended "$h" && flag_took "$e" "$f" &&
-		grep -aq 'hal_bar: 12 of 12 arms passed' "$f" ;;
+		grep -aq 'hal_bar: 13 of 13 arms passed' "$f" ;;
 	# #1181: devices that nothing keeps apart go to one task, and a claim
 	# does not reach what keeps the others apart.  The boot's line is asked
 	# for with one number twice: a function that did not take what it offers
