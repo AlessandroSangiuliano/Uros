@@ -341,12 +341,13 @@ kern_return_t hal_driver_update(unsigned int bus, unsigned int slot,
 				vm_offset_t data, mach_msg_type_number_t len);
 
 /*
- * #964: the HAL's own port for its restarts: a timer's message on it says a
- * chora's delay is over.  The HAL alone holds a send right to it, so a message
- * on it is one of the HAL's timers.  hal_modules_restart_due() takes it.
+ * #964: the HAL's own port, for what its threads have to tell its loop: a
+ * timer's, that a chora's delay is over, and the reader's, what it found on the
+ * disk (#968).  The HAL alone holds a send right to it, so a message on it is
+ * theirs.  hal_modules_own_message() takes it.
  */
 mach_port_t hal_modules_restart_port(void);
-void hal_modules_restart_due(const mach_msg_header_t *in);
+void hal_modules_own_message(const mach_msg_header_t *in);
 
 /* ================================================================
  * Global state (defined in hal_server.c)
