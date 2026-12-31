@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1027
+Takes out: the arm in a replay of the clock's interrupt -- one that the level held back is handled as the level drops, with no trap to leave, and the timer waits for the next trap there is to be armed
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 1
+Expect: clock_event: cpu [0-9]+'s timer interrupt for its [a-z]+ never came, .* -- WRONG \(#1061\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 467210c9d..a19f3f9b5 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -2057,10 +2057,7 @@ timer_settle(unsigned cpu)
+ static void
+ timer_owe(unsigned cpu)
+ {
+-	if (trap_in_replay())
+-		timer_settle(cpu);
+-	else
+-		timer_owed[cpu] = 1;
++	timer_owed[cpu] = 1;	/* 1027-replay-leaves-the-timer */
+ }
+ 
+ void

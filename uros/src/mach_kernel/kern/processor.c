@@ -223,9 +223,6 @@ void	processor_init(
 		register processor_t	pr,
 		int			slot_num);
 
-void	quantum_set(
-		processor_set_t		pset);
-
 kern_return_t	processor_set_base(
 		processor_set_t 	pset,
 		policy_t             	policy,
@@ -366,15 +363,6 @@ void pset_init(
 	 * port's holder decides to.  The limits and bases below serve both.
 	 */
 	pset->policies = POLICY_TIMESHARE;
-	pset->set_quantum = min_quantum;
-#if	NCPUS > 1
-	pset->quantum_adj_index = 0;
-	simple_lock_init(&pset->quantum_adj_lock, ETAP_THREAD_PSET_QUANT);
-
-	for (i = 0; i <= NCPUS; i++) {
-	    pset->machine_quantum[i] = min_quantum;
-	}
-#endif	/* NCPUS > 1 */
 	pset->mach_factor = 0;
 	pset->load_average = 0;
 	pset->sched_load = SCHED_SCALE;		/* i.e. 1 */
@@ -385,7 +373,7 @@ void pset_init(
 	pset->policy_limit.fifo.max_priority = BASEPRI_USER;
 	pset->policy_base.ts.base_priority = BASEPRI_USER;
 	pset->policy_base.rr.base_priority = BASEPRI_USER;
-	pset->policy_base.rr.quantum = min_quantum;
+	pset->policy_base.rr.quantum = SCHED_SLICE_US / 1000;
 	pset->policy_base.fifo.base_priority = BASEPRI_USER;
 }
 
@@ -464,7 +452,7 @@ pset_sched_data(
 	processor_set_t pset,
 	policy_t 	policy)
 {
-	int temp, data = 0;
+	int data = 0;
 
 	if (invalid_policy(policy) || pset == PROCESSOR_SET_NULL)
 		return data;
@@ -475,10 +463,7 @@ pset_sched_data(
 	     break;
 
 	case POLICY_RR:
-	     temp = pset->policy_base.rr.quantum * 1000;
-             if (temp % tick)
-             	temp += tick;
-             data = temp/tick;
+	     data = pset->policy_base.rr.quantum * 1000;	/* us */
 	     break;
 
 	case POLICY_FIFO:
@@ -520,9 +505,9 @@ processor_init(
 	pr->state = PROCESSOR_OFF_LINE;
 	pr->next_thread = THREAD_NULL;
 	pr->idle_thread = THREAD_NULL;
-	pr->quantum = 0;
+	pr->slice_end = 0;
+	pr->slice_fresh = FALSE;
 	pr->first_quantum = FALSE;
-	pr->last_quantum = 0;
 	pr->processor_set = PROCESSOR_SET_NULL;
 	pr->processor_set_next = PROCESSOR_SET_NULL;
 	queue_init(&pr->processors);
@@ -548,7 +533,6 @@ pset_remove_processor(
 	queue_remove(&pset->processors, processor, processor_t, processors);
 	processor->processor_set = PROCESSOR_SET_NULL;
 	pset->processor_count--;
-	quantum_set(pset);
 }
 
 /*
@@ -566,7 +550,6 @@ pset_add_processor(
 	queue_enter(&pset->processors, processor, processor_t, processors);
 	processor->processor_set = pset;
 	pset->processor_count++;
-	quantum_set(pset);
 }
 
 #if	MACH_HOST
@@ -905,39 +888,6 @@ processor_control(
 	count++;
 #endif	/* lint */
 	return(KERN_FAILURE);
-#endif	/* NCPUS > 1 */
-}
-
-/*
- *	Precalculate the appropriate system quanta based on load.  The
- *	index into machine_quantum is the number of threads on the
- *	processor set queue.  It is limited to the number of processors in
- *	the set.
- */
-
-void
-quantum_set(
-	processor_set_t		pset)
-{
-#if	NCPUS > 1
-	register int	i,ncpus;
-
-	ncpus = pset->processor_count;
-
-	for ( i=1 ; i <= ncpus ; i++) {
-		pset->machine_quantum[i] =
-			((min_quantum * ncpus) + (i/2)) / i ;
-	}
-	pset->machine_quantum[0] = 2 * pset->machine_quantum[1];
-
-	i = ((pset->runq.count > pset->processor_count) ?
-		pset->processor_count : pset->runq.count);
-	pset->set_quantum = pset->machine_quantum[i];
-#else	/* NCPUS > 1 */
-#ifdef	lint
-	pset++;
-#endif	/* lint */
-	default_pset.set_quantum = min_quantum;
 #endif	/* NCPUS > 1 */
 }
 

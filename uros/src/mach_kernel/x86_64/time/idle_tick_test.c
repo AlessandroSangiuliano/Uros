@@ -50,15 +50,6 @@
  *     second (#1188), and in one boot of two there one that passed had read it
  *     each of the five times.
  *
- * [quantum] The turn that the next thread is given goes by the threads that
- *     wait for a processor now, and not by a load that has ended: a tick tells
- *     the processor set, and so does a processor that stops its own without one
- *     (pset_quantum_update()).  Two threads more than there are processors spin
- *     for IT_LOAD_MS and go to sleep at one count of the TSC, and this thread
- *     looks at what the set says IT_AFTER_MS later, where no tick has come to
- *     any processor since the last of them ended.  It is asked IT_LOAD_TRIES
- *     times.  NOT ASKED where one came each time.
- *
  * None is asked where every processor keeps its tick
  * (clock_event_tick_kept()).
  *
@@ -71,11 +62,8 @@
 #include <kern/misc_protos.h>		/* printf */
 #include <kern/processor.h>
 #include <kern/rcu.h>			/* urmach_call_rcu */
-#include <kern/sched.h>			/* BASEPRI_SYSTEM */
 #include <kern/sched_prim.h>
-#include <kern/task.h>			/* kernel_task */
 #include <kern/thread.h>
-#include <kern/thread_swap.h>		/* thread_swappable */
 #include <kern/time_out.h>
 #include <mach/machine.h>		/* machine_slot[] */
 #include <cpu/regs.h>			/* cpu_pause */
@@ -94,10 +82,6 @@
 #define	IT_NOTE_MS	500
 #define	IT_NOTE_TRIES	5
 #define	IT_NOTE_AFTER_US 8000		/* of a tick's 10000 */
-#define	IT_LOAD_MS	50		/* ticks enough to see it */
-#define	IT_LOAD_MORE	2		/* threads that wait */
-#define	IT_AFTER_MS	3		/* and a precision more */
-#define	IT_LOAD_TRIES	5
 
 static struct urmach_rcu_head	it_head;
 static volatile int		it_ran;		/* [grace]'s callback */
@@ -105,20 +89,6 @@ static int			it_grace_event;
 static int			it_nap_event;	/* nobody signals it */
 static struct callout		it_far;
 static volatile int		it_far_ran;
-
-/* [quantum]'s threads: what each saw as its spinning ended. */
-struct it_loader {
-	uint64_t	ticks;			/* of every processor */
-	int		quantum;		/* the set's */
-	volatile unsigned round;		/* the last that it spun in */
-};
-static struct it_loader		it_loader[NCPUS + IT_LOAD_MORE];
-static unsigned			it_loaders_up;	/* they take their places */
-static int			it_load_event;
-static volatile unsigned	it_load_round;
-static volatile int		it_load_over;
-static volatile unsigned	it_load_gone;
-static uint64_t			it_load_until;
 
 static void
 it_nap(void)
@@ -409,113 +379,6 @@ it_note(uint64_t rate, int *ok)
 	return 1;
 }
 
-/* The ticks that every processor has taken. */
-static uint64_t
-it_all_ticks(void)
-{
-	uint64_t	n = 0;
-	int		c;
-
-	for (c = 0; c < NCPUS; c++)
-		n += clock_event_ticks((unsigned) c);
-	return n;
-}
-
-static void
-it_loader_main(void)
-{
-	struct it_loader	*me;
-	unsigned		done = 0;
-
-	me = &it_loader[__sync_fetch_and_add(&it_loaders_up, 1)];
-	for (;;) {
-		assert_wait((event_t) &it_load_event, FALSE);
-		if (it_load_round != done || it_load_over)
-			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
-		thread_block();
-		if (it_load_over)
-			break;
-		if (it_load_round == done)
-			continue;
-		done = it_load_round;
-		while (rdtsc() < it_load_until)
-			cpu_pause();
-		me->quantum = default_pset.set_quantum;
-		me->ticks = it_all_ticks();
-		me->round = done;
-	}
-	(void) __sync_fetch_and_add(&it_load_gone, 1);
-	thread_terminate_self();
-}
-
-/* The load of one round, and what the set says after it: 0 if a tick came. */
-static int
-it_load(unsigned loaders, uint64_t rate, int *loaded, int *after,
-	uint64_t *us)
-{
-	uint64_t	ticks = 0;
-	unsigned	i;
-
-	it_nap();			/* every processor's tick has stopped */
-	it_load_until = rdtsc() + IT_LOAD_MS * (rate / 1000);
-	it_load_round++;
-	thread_wakeup((event_t) &it_load_event);
-	assert_wait((event_t) &it_nap_event, FALSE);
-	thread_set_timeout_ns((IT_LOAD_MS + IT_AFTER_MS) * 1000000ULL);
-	thread_block();
-	*after = default_pset.set_quantum;
-	*us = (rdtsc() - it_load_until) / (rate / 1000000);
-	*loaded = default_pset.machine_quantum[0];
-	for (i = 0; i < loaders; i++) {
-		if (it_loader[i].round != it_load_round)
-			return 0;
-		if (it_loader[i].quantum < *loaded)
-			*loaded = it_loader[i].quantum;
-		if (it_loader[i].ticks > ticks)
-			ticks = it_loader[i].ticks;
-	}
-	return *loaded != default_pset.machine_quantum[0] &&
-	       it_all_ticks() == ticks;
-}
-
-static int
-it_quantum(uint64_t rate, int *ok)
-{
-	unsigned	cpus = 0, loaders = 0, try;
-	uint64_t	us = 0;
-	thread_t	th;
-	int		c, loaded = 0, after = 0, seen = 0;
-
-	for (c = 0; c < NCPUS; c++)
-		cpus += it_up(c);
-	while (loaders < cpus + IT_LOAD_MORE &&
-	       thread_create_at(kernel_task, &th, it_loader_main) ==
-	       KERN_SUCCESS) {
-		thread_swappable(th, FALSE);
-		kernel_thread_start(th, BASEPRI_SYSTEM, PROCESSOR_NULL);
-		loaders++;
-	}
-	for (try = 0; try < IT_LOAD_TRIES && !seen; try++)
-		seen = it_load(loaders, rate, &loaded, &after, &us);
-	it_load_over = 1;
-	thread_wakeup((event_t) &it_load_event);
-	while (it_load_gone != loaders)
-		it_nap();
-	if (!seen) {
-		printf("idle_tick_test: [quantum] NOT ASKED — a tick came as "
-		       "%u threads ended, or none saw them, %u times "
-		       "(#1026)\n", loaders, try);
-		return 0;
-	}
-	*ok = after == default_pset.machine_quantum[0];
-	printf("idle_tick_test: [quantum] %u threads spinning for %u ms on %u "
-	       "processor(s) had turns of %d ticks, and %llu us after the last "
-	       "of them, no tick having come, a turn is of %d%s (#1026)\n",
-	       loaders, IT_LOAD_MS, cpus, loaded, (unsigned long long) us,
-	       after, *ok ? "" : " -- WRONG, by a load that has ended");
-	return 1;
-}
-
 void
 idle_tick_test(void)
 {
@@ -552,11 +415,6 @@ idle_tick_test(void)
 	}
 	ok = 0;
 	if (it_back(cpu, rate, &ok)) {
-		asked++;
-		passed += ok;
-	}
-	ok = 0;
-	if (it_quantum(rate, &ok)) {
 		asked++;
 		passed += ok;
 	}

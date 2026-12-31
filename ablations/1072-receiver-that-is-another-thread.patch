@@ -6,13 +6,14 @@ Expect: a processor is switching to 0x[0-9a-f]+, which is no thread, or one that
 Note: 1073-freed-thread-run is caught in thread_invoke(); this one in the direct switch, urmach_msg_overwrite_trap in the panic's backtrace
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index 916be9bdb..1b7854593 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -2403,6 +2403,7 @@ urmach_msg_overwrite_trap_call(
+@@ -2194,6 +2194,7 @@ urmach_msg_overwrite_trap_call(
  			 * Inlined: thread_invoke(self, receiver, 0);
  			 */
  			{   thread_t old_thread;
 +			    receiver->itself = self;
- 			    thread_switch_prepare(self, receiver);
+ 			    (void) thread_switch_prepare(self, receiver);
  			    disable_preemption();
  

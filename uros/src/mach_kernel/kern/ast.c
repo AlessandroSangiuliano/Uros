@@ -205,6 +205,14 @@ extern void	log_thread_action(thread_t, char *);
 	mp_disable_preemption();
 	mycpu = cpu_number();
 	reasons = need_ast[mycpu] & mask;
+	/*
+	 * #1027: with return handlers to run, this leaves after them, and the
+	 * preemption that it had taken with the rest was lost: a slice that
+	 * was over, or a better thread, waited for the next tick to be found
+	 * again.  It stays pending, and the caller's loop comes back for it.
+	 */
+	if (reasons & AST_APC)
+		reasons &= ~AST_PREEMPT;
 	need_ast[mycpu] &= ~reasons;
 	mp_enable_preemption();
 

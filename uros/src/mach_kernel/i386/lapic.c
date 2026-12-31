@@ -590,13 +590,13 @@ ipi_mp_handler(struct i386_interrupt_state *regs)
 	 *
 	 *   - ast_check() takes no simple lock at all;
 	 *   - thread_quantum_update() takes thread->lock, simple_lock_try()
-	 *     since #317, and pset->quantum_adj_lock, simple_lock_try() since
-	 *     #486.  Both are the same hazard, closed where the lock is.
+	 *     since #317: the same hazard, closed where the lock is.  A second
+	 *     one that it took was closed so by #486, and went with #1027.
 	 *
 	 * A gate here would have been the wrong shape for it: it suppresses
 	 * every cross-CPU reschedule and every clock tick that happens to
-	 * arrive while ANY simple lock is held, to avoid re-entering two named
-	 * ones.  Closing it at the two locks costs nothing and cannot be
+	 * arrive while ANY simple lock is held, to avoid re-entering one that
+	 * has a name.  Closing it at the lock costs nothing and cannot be
 	 * bypassed by a caller who does not know about the gate.
 	 *
 	 * The TLB shootdown is lock-free and was always serviced regardless.

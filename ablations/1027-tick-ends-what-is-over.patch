@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1027
+Takes out: the half of a tick that a tick looks ahead for the end of a slice where it alone ends one -- one as long as a tick, which begins just past one, is ended by the second after it and not by the next, and lasts twice as long
+Accel: tcg,kvm
+Run: --entry 21 300 -smp 1
+Expect: preempt_test: WRONG .* changed hands [0-9]+ times in [0-9]+ ticks
+Note: entry 21 is -P with the HPET's broadcast as the clock.
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 467210c9d..5d0ebee72 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1986,8 +1986,8 @@ clock_event_by_deadline(void)
+ static uint64_t
+ slice_slack(void)
+ {
+-	return machine_slice_counts(timer_by_deadline() ? SLICE_SLACK_US :
+-				    (unsigned) (tick_ns / 2000));
++	return timer_by_deadline() ?		/* 1027-tick-ends-what-is-over */
++	       machine_slice_counts(SLICE_SLACK_US) : 0;
+ }
+ 
+ unsigned long

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1027
+Takes out: the little that the clock looks ahead for the end of a slice -- one that ends 40 us past an interrupt of the clock's has one of its own there, as one as long as a tick has each time, begun as a tick ended the slice before
+Accel: kvm
+Run: --entry 61 300 -smp 1
+Expect: slice_test: \[tick\] .* -- WRONG, so near an end is worth none
+Note: asked under KVM, where most of the clock's interrupts come within a few microseconds of their time; one that comes 40 us late finds the slice over, with this or without, and TCG's come later than that
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index 243e8eb1f..891d2076c 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1986,8 +1986,8 @@ clock_event_by_deadline(void)
+ static uint64_t
+ slice_slack(void)
+ {
+-	return machine_slice_counts(timer_by_deadline() ? SLICE_SLACK_US :
+-				    (unsigned) (tick_ns / 2000));
++	return timer_by_deadline() ? 0 :	/* 1027-slice-ends-past-its-tick */
++	       machine_slice_counts((unsigned) (tick_ns / 2000));
+ }
+ 
+ unsigned long

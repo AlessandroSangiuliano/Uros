@@ -85,7 +85,9 @@
  *     (clock_event_lose_when_stopped(), #1026).  No interrupt of its timer
  *     will end the wait.  The backstop's must (time/backstop.c), finding the
  *     loss a second on and arming the timer again, the sleep's callout long
- *     due and so run at once, within CT_LOST_SECS.  Not found, the sleep
+ *     due and so run at once, within CT_LOST_SECS.  Armed for that callout's
+ *     deadline, and not for now, the interrupt is counted as late as the loss
+ *     was long, and that is WRONG too (#1027).  Not found, the sleep
  *     never ends, and neither does callout_test.  Where every processor keeps
  *     its tick the one lost is the tick, just after another, as in [7].  A
  *     sleep that ends on time, the loss not found, is one that some other
@@ -142,6 +144,7 @@
 #define	CT_X_FAR	(UINT64_MAX - 1000)	/* [6]: from now, past 64 bits */
 #define	CT_LOST_SECS	3		/* [7]: how long the spin waits */
 #define	CT_LOST_TRIES	8		/* [7]: ticks to make the loss at */
+#define	CT_LOST_DUE_MS	20		/* [7]: a callout due meanwhile */
 #define	CT_LOST_NAP_NS	30000000ULL	/* [8]: the sleep on the lost timer */
 #define	CT_SILENCE_SECS	5		/* [9]: the backstop's mending */
 #define	CT_NOT_SILENT	6		/* [9]: its interrupts, unsilenced */
@@ -604,11 +607,28 @@ ct_lose_on(int x, uint64_t rate)
 #define	CT_LOST_NOT_MADE	"an interrupt of its timer already waited in " \
 				"the APIC at each tick tried"
 
-/* [7]: true when it was asked; *ok whether it passed. */
+/*
+ * #1027: a timer found with its interrupt lost is armed for what is due, whose
+ * deadline is `ms' gone by, and its interrupt comes at once.  It is late from
+ * when it was armed: true if it is not counted as late as the loss was long, in
+ * *late the latest that one came so far on `x', `before' that it was the loss.
+ */
+static int
+ct_late_from_now(int x, uint64_t before, uint64_t ms, uint64_t *late)
+{
+	*late = clock_event_latest_us((unsigned) x);
+	return (*late <= before || *late < ms * 900);
+}
+
+/*
+ * [7]: true when it was asked; *ok whether it passed.  A callout on the queue
+ * of the processor whose timer lost its interrupt falls due meanwhile, and runs
+ * as soon as the loss is found.
+ */
 static int
 ct_lost(int *ok)
 {
-	uint64_t	rate, t0, waited;
+	uint64_t	rate, t0, waited, late0, late = 0;
 	unsigned	found;
 	const char	*why = ct_lost_why(&rate);
 	int		x = ct_other(master_cpu, master_cpu);
@@ -624,6 +644,12 @@ ct_lost(int *ok)
 		       "the backstop's message: NOT ASKED -- %s (#1061)\n", why);
 		return (0);
 	}
+	late0 = clock_event_latest_us((unsigned) x);
+	ct_fired = 0;
+	callout_init(&ct_co);
+	(void) callout_reset_on(&ct_co, machine_callout_now() +
+				CT_LOST_DUE_MS * 1000000ULL, 0, ct_fire,
+				(void *) 0, x, C_ABSOLUTE | C_DIRECT_EXEC);
 	t0 = rdtsc();
 	while ((found = clock_event_lose_found((unsigned) x)) == 0 &&
 	       rdtsc() - t0 < CT_LOST_SECS * rate)
@@ -634,17 +660,28 @@ ct_lost(int *ok)
 		clock_event_lose_undo();
 		interrupts_enable();
 	}
+	t0 = rdtsc();
+	while (!ct_fired && rdtsc() - t0 < rate)
+		cpu_pause();
 	thread_bind(current_thread(), PROCESSOR_NULL);
+	if (!ct_fired)
+		(void) callout_stop(&ct_co);
+	while (callout_running(&ct_co))
+		cpu_pause();
 
-	*ok = found == CLOCK_EVENT_LOST_BY_MESSAGE + 1;
+	*ok = ct_late_from_now(x, late0, waited * 1000 / rate - CT_LOST_DUE_MS,
+			       &late) &&
+	      found == CLOCK_EVENT_LOST_BY_MESSAGE + 1 && ct_fired;
 	printf("callout_test: [7] cpu %d's timer lost the interrupt it was armed "
-	       "for, its thread spinning and never waiting: %s %llu ms on%s "
-	       "(#1061)\n", x,
+	       "for, its thread spinning and never waiting: %s %llu ms on, a "
+	       "callout due meanwhile %s, its latest interrupt so far %llu us "
+	       "after its deadline%s (#1061)\n", x,
 	       found == 0 ? "not found" :
 	       found == CLOCK_EVENT_LOST_BY_MESSAGE + 1 ?
 	       "found at another processor's message" :
 	       "found by the backstop, on a processor not the backstop's,",
 	       (unsigned long long) (waited * 1000 / rate),
+	       ct_fired ? "run then" : "never run", (unsigned long long) late,
 	       *ok ? "" : " -- WRONG");
 	return (1);
 }
@@ -672,7 +709,8 @@ ct_lost_nap(unsigned *found)
 static int
 ct_lost_backstop(int *ok)
 {
-	uint64_t	rate, slept = 0;
+	uint64_t	rate, slept = 0, late;
+	uint64_t	late0 = clock_event_latest_us((unsigned) master_cpu);
 	unsigned	found = 0, tries;
 	const char	*why = ct_lost_why(&rate);
 
@@ -705,17 +743,20 @@ ct_lost_backstop(int *ok)
 		return (0);
 	}
 
-	*ok = found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 &&
+	*ok = ct_late_from_now(master_cpu, late0, slept * 1000 / rate -
+			       CT_LOST_NAP_NS / 1000000, &late) &&
+	      found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 &&
 	      slept < CT_LOST_SECS * rate;
 	printf("callout_test: [8] the boot processor's timer lost the interrupt "
 	       "it was armed for, its thread asleep for 30 ms: %s%s, the sleep "
-	       "%llu ms%s (#1061)\n",
+	       "%llu ms, its latest interrupt so far %llu us after its "
+	       "deadline%s (#1061)\n",
 	       found == 0 ? "not found" :
 	       found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 ?
 	       "found by the backstop, " : "found at another processor's message",
 	       found == CLOCK_EVENT_LOST_BY_BACKSTOP + 1 ? backstop_name() : "",
 	       (unsigned long long) (slept * 1000 / rate),
-	       *ok ? "" : " -- WRONG");
+	       (unsigned long long) late, *ok ? "" : " -- WRONG");
 	return (1);
 }
 

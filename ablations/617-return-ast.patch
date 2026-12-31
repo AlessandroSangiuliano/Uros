@@ -6,12 +6,13 @@ Run: --entry 14 1200 -smp 4
 Expect: left with an AST pending -- WRONG
 Note: since #1069 the loop asks ast_on() of the processor it read, on every turn, and ast_on() asserts that processor is still this one (kern/ast.h): with the interrupts taken out, a thread that moves between the read and the call stops there first, in a development kernel, before thread_return_ast_report() can say the return -- once in four boots of the union 11aff349 on OMEGA, under KVM, the other three saying the line above -- so the assertion is the same defect caught, and an Expect of its own
 Expect: Assertion failed: file "src/mach_kernel/x86_64/trap/trap.c", line [0-9]+: cpu == cpu_number\(\)
+Note: since #1027 the loop arms the clock's timer before it takes an AST, and clock_event_settle() asserts that interrupts are off.  They are turned off for that call here: with them on every boot stopped at the assertion, and what this takes out was asked of none
 
 diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
-index 7ce998783..a525299cc 100644
+index abc246a81..7995bb55b 100644
 --- a/uros/src/mach_kernel/x86_64/trap/trap.c
 +++ b/uros/src/mach_kernel/x86_64/trap/trap.c
-@@ -1542,7 +1542,6 @@ thread_return_ast(void)
+@@ -1598,7 +1598,6 @@ thread_return_ast(void)
  	thread_t	thread;
  
  	for (;;) {
@@ -19,11 +20,17 @@ index 7ce998783..a525299cc 100644
  		cpu = cpu_number();
  		/*
  		 * 🔴 THE THREAD'S OWN WORK AT EVERY TURN, NOT ONLY AT A
-@@ -1570,7 +1569,6 @@ thread_return_ast(void)
- 		return_ast_widen();
- 		if ((need_ast[cpu] & AST_ALL) == 0)
- 			break;
+@@ -1631,9 +1630,11 @@ thread_return_ast(void)
+ 		 * the next thread is chosen.  What is done here before that,
+ 		 * and may take long or sleep, is done with the timer armed.
+ 		 */
+-		if (need_ast[cpu] & ~AST_PREEMPT)
++		if (need_ast[cpu] & ~AST_PREEMPT) {
++			interrupts_disable();
+ 			clock_event_settle();
 -		interrupts_enable();
++			interrupts_enable();
++		}
  		ast_taken(FALSE, AST_ALL, splsched());
  	}
  	return_ast_check(cpu);

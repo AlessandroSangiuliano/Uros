@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1027
+Takes out: the look at the time as a timer is armed for a TSC deadline -- one gone by is kept as it is, and the interrupt that comes at once is counted as late as that is old.  A timer found with its interrupt lost is armed for what is due by then, and the quiet census said of a boot whose test makes one lose it that the latest interrupt had come 1.3 s after its deadline, on a timer that is lost a second after
+Accel: kvm
+Run: --entry 14 300 -smp 4
+Expect: callout_test: \[7\] .* found at another processor's message .* a callout due meanwhile run then, its latest interrupt so far [0-9]+ us after its deadline -- WRONG
+Expect: callout_test: \[8\] .* found by the backstop, .* its latest interrupt so far [0-9]+ us after its deadline -- WRONG
+Note: asked under KVM.  TCG has a countdown in place of a deadline, and it always counted from now.
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index bd81e9398..a6f6e6ce1 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -477,10 +477,8 @@ static void tscdl_stop(void)
+  */
+ static uint64_t tscdl_arm_until(uint64_t tsc)
+ {
+-	uint64_t	now = rdtsc();
+-
+-	if (tsc < now)
+-		tsc = now;
++	if (tsc == 0)		/* 1027-deadline-gone-by-is-kept */
++		tsc = 1;
+ 	timer_programmed();
+ 	wrmsr(MSR_IA32_TSC_DEADLINE, tsc);
+ 	return tsc;

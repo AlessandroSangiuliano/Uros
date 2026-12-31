@@ -20,7 +20,9 @@ not the source."
 
 Mechanisms that work and we keep:
 - Priority run queues (`NRQS=128` levels, bitmap + per-level FIFO).
-- AST-driven preemption; per-CPU LAPIC clock tick (#312) drives quanta.
+- AST-driven preemption.  What a thread may have before an equal takes over is a
+  time, 10 ms, and ends at its deadline: the processor's timer is armed for it
+  (#1027).  It was counted in ticks (#312), a hundred milliseconds of them.
 - **Direct Thread Switch (DTS, #54):** on a synchronous send to a blocked
   receiver, switch to it immediately (`thread_run`) instead of queueing.
 
@@ -153,7 +155,9 @@ steal, steal_remote, invoke_xcpu) + periodic dump from the clock tick.
 - Cross-CPU lock ordering with multiple runq locks (one-lock-at-a-time steal is
   deadlock-free; balancer needs care).
 - Priority/fairness across per-CPU queues; starvation bounds.
-- Donation accounting (whose quantum/priority runs the donated work?).
+- Donation accounting (whose priority runs the donated work?).  Its slice is the
+  giver's: whoever is handed the processor by name goes on with what is left of
+  that (#1027).
 - Interaction with bound threads, `IDLEPRI`/idle thread, and the #312 per-CPU
   clock.
 - Avoiding the proven traps: co-location serialization (#315), eager-steal chaos

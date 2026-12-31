@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1027
+Over: 1027-widen-names-looked-up-for-long.patch
+Takes out: a pending preemption's staying so across mach_msg()'s direct switch -- the switch puts out what the clock or another processor has asked for, as thread_block_reason() does, which then chooses the best thread there is: a slice that is over as a message is on its way goes on until the next tick
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 1
+Expect: act_test: \[79\] two threads that talk, .* WRONG \(#1027\)
+Note: without the widen 3 turns of 100 were a tick longer, 12934 us at the most for a quantum of 7000, under KVM.
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index 4075cc45f..9f8223c2d 100644
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -2189,6 +2189,11 @@ urmach_msg_overwrite_trap_call(
+ 			 * was over, or a better thread ready, it was found
+ 			 * again at the next tick.
+ 			 */
++			/* 1027-direct-switch-puts-a-preemption-out */
++			mp_disable_preemption();
++			ast_off(cpu_number(),
++				(AST_QUANTUM|AST_BLOCK|AST_URGENT));
++			mp_enable_preemption();
+ 
+ 			/*
+ 			 * The receiver was already claimed (TH_RUN set,

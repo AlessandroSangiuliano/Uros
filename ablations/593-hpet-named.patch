@@ -5,10 +5,10 @@ Run: --entry 0 600 -smp 4
 Expect: clock_event: hpet: its counter has been named -- by the rulers' vote or by the watchdog -- and is not used
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 0e09a9bf9..d371a89c8 100644
+index d9d8618d3..835c2d9be 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -136,6 +136,8 @@ static uint64_t		task_panic_first;	/* the first hold's TSC */
+@@ -138,6 +138,8 @@ static uint64_t		task_panic_first;	/* the first hold's TSC */
  static volatile uint64_t task_panic_rest;	/* no hold before this TSC */
  static uint8_t		event_vector;
  
@@ -17,8 +17,8 @@ index 0e09a9bf9..d371a89c8 100644
  /* ------------------------------------------------------ tsc-deadline ---- */
  
  #define	MSR_IA32_TSC_DEADLINE	0x6E0
-@@ -599,6 +601,16 @@ clock_event_init(uint8_t vector)
- 		tick_idle_asked = boot_value("idle_tick", &v) == 1 && v != 0;
+@@ -688,6 +690,16 @@ clock_event_init(uint8_t vector)
+ 		}
  	}
  
 +	/*

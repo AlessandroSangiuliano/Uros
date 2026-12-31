@@ -59,7 +59,7 @@
 #include <kern/misc_protos.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
-#include <kern/sched.h>			/* #723: min_quantum */
+#include <kern/sched.h>			/* #723, #1027: sched_slice_us */
 #include <kern/processor.h>
 #include <kern/task.h>
 #include <kern/thread_swap.h>
@@ -116,8 +116,8 @@ static volatile int		preempt_probes;
  * A thread that finds the processor last held by another has just been given
  * it, so the arrivals are the hand-overs -- the thing this test exists to
  * show, which its PASS line used to state without counting: "100 times a
- * second", the tick rate.  The scheduler hands a bound thread's processor
- * over once a quantum, min_quantum ticks, ten times a second at 100 Hz.
+ * second", the tick rate.  The scheduler hands a processor over to an equal
+ * at the end of a slice, sched_slice_us long (#1027).
  *
  * Each thread counts only its own arrivals, so no count has two writers; and
  * the three only ever run one at a time.
@@ -297,15 +297,13 @@ preempt_reporter(void)
 	unsigned long	a, b, turns0, ticks0, turns, ticks, promised;
 
 	/*
-	 * Two seconds, measured against the TSC.  Long enough for about twenty
-	 * hand-overs at 100 Hz, one a quantum (#723), so a single unlucky
-	 * handover cannot be mistaken for the mechanism working.
+	 * Two seconds, measured against the TSC: hand-overs enough, one a
+	 * slice (#723), so a single unlucky handover cannot be mistaken for the
+	 * mechanism working.
 	 *
-	 * It was one second until #1195.  A thread that computes is a level
-	 * worse than its peers after some 26 ticks since then, and gives way
-	 * however much of its quantum is left: a quantum four times too long
-	 * gave 3 hand-overs a second where it had given 2, and in a second that
-	 * had only 74 ticks 3 passed for half of the 7 promised.
+	 * It was one second until #1195, of slices of 100 ms (#1027).  A thread
+	 * that computes is a level worse than its peers after some 26 ticks
+	 * since then, and gives way however much of its slice is left.
 	 */
 	preempt_slot_r = current_processor()->slot_num;
 	printf("preempt_test: reporter running on processor %d\n",
@@ -373,30 +371,29 @@ preempt_reporter(void)
 		      preempt_slot_a, preempt_slot_b, preempt_slot_r);
 
 	/*
-	 * 🔑 AND HOW OFTEN, AGAINST WHAT THE SCHEDULER PROMISES (#723).  A bound
-	 * thread is given min_quantum ticks (thread_select()), spends them a
-	 * tick at a time (kern/priority.c), and at the end hands the processor
-	 * to a peer of its priority: over `ticks' ticks, about
-	 * ticks / min_quantum hand-overs.
+	 * 🔑 AND HOW OFTEN, AGAINST WHAT THE SCHEDULER PROMISES (#723).  A
+	 * thread is given a slice of sched_slice_us, and at its end hands the
+	 * processor to a peer of its priority: one hand-over a slice.
 	 *
 	 * Judged against the ticks this processor took in the window, not
-	 * against the second the TSC measured: a tick held back (#717) is a
-	 * quantum stretched, not a promise broken.  From half the promise to
-	 * twice it, and two more for where the window cuts a quantum.  A
-	 * hand-over at every tick, or one every fourth quantum, is well outside.
-	 * Half of an odd promise is not rounded down: 3 of 7 is less (#1195).
+	 * against the second the TSC measured: a processor that its host keeps
+	 * for itself takes neither ticks nor the ends of slices.  From two
+	 * thirds of the promise to twice it, and two more for where the window
+	 * cuts a slice.  Four hand-overs a slice, or one every fourth, are well
+	 * outside; and one every other, which is what a slice as long as a tick
+	 * has where the tick alone ends it and does so at the next (#1027).
 	 */
-	promised = min_quantum > 0 ? ticks / (unsigned long) min_quantum : 0;
-	if (2 * turns < promised || turns > 2 * promised + 2)
+	promised = ticks * (1000000 / hz) / sched_slice_us;
+	if (3 * turns < 2 * promised || turns > 2 * promised + 2)
 		printf("preempt_test: WRONG — processor %d changed hands %lu "
-		       "times in %lu ticks, where a quantum of %d ticks "
-		       "promises about %lu (#723)\n", preempt_slot_r, turns,
-		       ticks, min_quantum, promised);
+		       "times in %lu ticks, where a slice of %u us promises "
+		       "about %lu (#723)\n", preempt_slot_r, turns, ticks,
+		       sched_slice_us, promised);
 	else
 		printf("preempt_test: PASS — processor %d was taken from a "
 		       "running thread and given to another %lu times in %lu "
-		       "ticks, where a quantum of %d ticks promises about %lu "
-		       "(#723)\n", preempt_slot_r, turns, ticks, min_quantum,
+		       "ticks, where a slice of %u us promises about %lu "
+		       "(#723)\n", preempt_slot_r, turns, ticks, sched_slice_us,
 		       promised);
 
 	preempt_end();

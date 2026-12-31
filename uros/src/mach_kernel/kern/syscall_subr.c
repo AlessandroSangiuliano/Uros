@@ -228,12 +228,10 @@ swtch_pri(
 #endif	/* NCPUS > 1 */
 
 	/*
-	 *	XXX need to think about depression duration.
-	 *	XXX currently using min quantum -- in milliseconds, which is
-	 *	what thread_depress_priority() takes: min_quantum is ticks,
-	 *	ten of them, and given as it was it depressed for one (#787).
+	 *	For a slice, in the milliseconds that
+	 *	thread_depress_priority() takes (#787, #1027).
 	 */
-	thread_depress_priority(thread, min_quantum * 1000 / hz);
+	thread_depress_priority(thread, (sched_slice_us + 999) / 1000);
 
 	counter(c_swtch_pri_block++);
 	thread_block();
@@ -250,8 +248,6 @@ swtch_pri(
 	mp_enable_preemption();
 	return retval;
 }
-
-extern int hz;
 
 /*
  *	thread_switch:
@@ -368,9 +364,11 @@ syscall_thread_switch(
 				/* XXX thread might disappear on us now? */
 				if ( (thread->policy == POLICY_FIFO) ||
 					 (thread->policy == POLICY_RR) ) {
+					/* its own, not the rest of this
+					 * thread's (#1027) */
 					mp_disable_preemption();
 					myprocessor = current_processor();
-					myprocessor->quantum = thread->unconsumed_quantum;
+					myprocessor->slice_fresh = TRUE;
 					myprocessor->first_quantum = TRUE;
 					mp_enable_preemption();
 				}

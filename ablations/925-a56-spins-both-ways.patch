@@ -1,13 +1,15 @@
 Kind: ablation
 Issue: #925
-Takes out: the nap and the depression of act_test [56] -- the main thread spins until the victim is in its loop and the victim spins until the go, as merged in 78a623e2, so at one processor each round waits for a quantum and the rounds take 12 to 24 s, where they take two to five, which the bound at one processor is there to call WRONG; until #1189, when a preempted thread was given a whole quantum each time it was chosen, they took about a minute, and the bound was 30 s
+Takes out: the nap and the depression of act_test [56] -- the main thread spins until the victim is in its loop and the victim spins until the go, as merged in 78a623e2, so at one processor each of them has the processor for what is left of its slice while the other waits: the main thread runs some 9 ms after the victim was in its loop, in every round, where a nap's end takes 1.  Until #1027 a quantum was ten ticks and the bound on the rounds' time saw it, about a minute until #1189 and 12 to 24 s since; with slices of 10 ms the fifty rounds take a second more, which tells nothing.  Under KVM alone: under TCG the boot's other tests may hold the processor for more than half of the rounds' time, and then the arm is NOT ASKED (#1022)
+Accel: kvm
 Run: --entry 14 300 -smp 1
-Expect: act_test: \[56\] the rounds took [0-9]+ ms at one processor, more than
+Expect: act_test: \[56\] in [0-9]+ of [0-9]+ rounds at one processor the main thread ran [0-9]+ ms or more after the victim was in its loop
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index db4e97b6b..2ce33f7db 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -4063,7 +4063,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4266,7 +4266,7 @@ arm_fifty_six_abort_reaches_user_mode(void)
  		       "the rounds — WRONG (#925)\n");
  		return 0;
  	}
@@ -16,7 +18,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  	/*
  	 * At one processor, whether or not the victim depresses: a tree whose
  	 * victim does not is judged on this reading as much (#1022).
-@@ -4091,8 +4091,8 @@ arm_fifty_six_abort_reaches_user_mode(void)
+@@ -4294,8 +4294,8 @@ arm_fifty_six_abort_reaches_user_mode(void)
  		 * held, at one processor, the processor the victim needed to
  		 * get there until the quantum ran out (#925).
  		 */
@@ -24,6 +26,6 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
 -			napped = nap(A56_NAP_MS);
 +		while (!a56_spinning)
 +			__asm__ __volatile__("pause");
+ 		seen = a56_rdtsc();
  		if (napped != MACH_RCV_TIMED_OUT) {
  			a56_go = 1;
- 			(void) pthread_join(victim, NULL);

@@ -17,8 +17,8 @@ diff --git a/scripts/harness-lifecycle-check.sh b/scripts/harness-lifecycle-chec
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -15006,6 +15006,52 @@ arm_seventy_eight_nothing_is_emulated(void)
- 	return 0;
+@@ -15593,6 +15593,52 @@ arm_seventy_nine_one_slice(void)
+ 	return ok;
  }
  
 +/*
@@ -70,7 +70,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  int
  main(int argc, char **argv)
  {
-@@ -15024,6 +15070,11 @@ main(int argc, char **argv)
+@@ -15611,6 +15657,11 @@ main(int argc, char **argv)
  		return 1;
  	}
  

@@ -7,10 +7,10 @@ Expect: idle_tick_test: \[far\] a callout [0-9]+ ms ahead on the queue of cpu [0
 Expect: time: cpu [0-9]+, [0-9.]+ s with nothing to run: woken [0-9]+ times, .* -- WRONG, its timer comes with nothing due \(#1026\)
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 0e09a9bf9..703a69bea 100644
+index d9d8618d3..0a4cda66f 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1926,7 +1926,7 @@ timer_for_queue(unsigned cpu)
+@@ -2205,7 +2205,7 @@ timer_for_queue(unsigned cpu)
  
  	disable_preemption();
  	in_clock_handler[cpu] = 1;
@@ -18,4 +18,4 @@ index 0e09a9bf9..703a69bea 100644
 +	callout_process(machine_callout_now());	/* 1026-queue-looked-at-a-turn-ahead */
  	in_clock_handler[cpu] = 0;
  	c = callout_due_tsc[cpu];
- 	if (c == 0 || !timer_arm_until(cpu, c, 1)) {
+ 	if (c == 0 || !timer_arm_until(cpu, c, TIMER_FOR_CALLOUT)) {

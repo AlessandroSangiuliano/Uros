@@ -6,16 +6,18 @@ Run: --entry 14 600 -smp 4
 Expect: 940-probe-given-back: a port's lock was taken after its memory went back to its zone
 Expect: act_test: \[54\] round [0-9]+: the (creator|poller|messenger) had not come back from
 Expect: A freed zone element has been modified
+
 diff --git a/uros/src/mach_kernel/ipc/ipc_right.c b/uros/src/mach_kernel/ipc/ipc_right.c
-index 726ba918..9795d443 100644
+index 973ac5443..480dfbf03 100644
 --- a/uros/src/mach_kernel/ipc/ipc_right.c
 +++ b/uros/src/mach_kernel/ipc/ipc_right.c
-@@ -510,6 +510,13 @@ ipc_right_check(
+@@ -520,6 +520,14 @@ ipc_right_check(
  		assert(IE_BITS_UREFS(bits) == 1);
  	}
  
 +	{	/* 940-widen-dead-name */
-+		int	w940_last = w940_before_release(port, TRUE);
++		int	w940_last =
++			w940_before_release(space, port, TRUE);
 +
 +		ipc_port_release(port);
 +		w940_after_release(port, w940_last);
@@ -24,7 +26,7 @@ index 726ba918..9795d443 100644
  	/* convert entry to dead name */
  
  	bits = (bits &~ IE_BITS_TYPE_MASK) | MACH_PORT_TYPE_DEAD_NAME;
-@@ -523,25 +530,6 @@ ipc_right_check(
+@@ -533,26 +541,6 @@ ipc_right_check(
  
  	entry->ie_bits = bits;
  	entry->ie_object = IO_NULL;
@@ -42,7 +44,8 @@ index 726ba918..9795d443 100644
 -	 * it as a send right.
 -	 */
 -	{	/* 940-widen-dead-name */
--		int	w940_last = w940_before_release(port, TRUE);
+-		int	w940_last =
+-			w940_before_release(space, port, TRUE);
 -
 -		ipc_port_release(port);
 -		w940_after_release(port, w940_last);

@@ -133,8 +133,11 @@ cpu_time_start(thread_t thread)
 	cpu_load_start(now);
 }
 
-/* One reading for the two: no time is charged twice, and none is lost. */
-static __inline__ void
+/*
+ * One reading for the two: no time is charged twice, and none is lost.  And for
+ * their slices, whose clock it is too (#1027).
+ */
+static __inline__ unsigned long
 cpu_time_switch(thread_t old, thread_t fresh)
 {
 	int64_t		now = (int64_t) rdtsc();
@@ -142,6 +145,7 @@ cpu_time_switch(thread_t old, thread_t fresh)
 	cpu_time_check(old, fresh, now);
 	old->cpu_time += now;
 	fresh->cpu_time -= now;
+	return (unsigned long) now;
 }
 
 /*

@@ -7,7 +7,7 @@ Expect: act_test: \[25\] without the set's port FIFO answered 0x0,
 Expect: \[[0-9]+\] explicit_sched: FAIL
 
 diff --git a/uros/src/mach_kernel/kern/processor.c b/uros/src/mach_kernel/kern/processor.c
-index dc725e05..23117b27 100644
+index f24266006..bb6c89ffe 100644
 --- a/uros/src/mach_kernel/kern/processor.c
 +++ b/uros/src/mach_kernel/kern/processor.c
 @@ -362,7 +362,7 @@ void pset_init(
@@ -16,6 +16,6 @@ index dc725e05..23117b27 100644
  	 */
 -	pset->policies = POLICY_TIMESHARE;
 +	pset->policies = POLICY_TIMESHARE | POLICY_RR | POLICY_FIFO;
- 	pset->set_quantum = min_quantum;
- #if	NCPUS > 1
- 	pset->quantum_adj_index = 0;
+ 	pset->mach_factor = 0;
+ 	pset->load_average = 0;
+ 	pset->sched_load = SCHED_SCALE;		/* i.e. 1 */

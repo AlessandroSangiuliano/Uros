@@ -101,6 +101,14 @@ int tsc_calibrate(void);
 uint64_t tsc_hz(void);
 
 /*
+ * #1027: its counts in a microsecond, by the last rate that it was given, a
+ * thousand before it has one: what a thread's slice is a length of
+ * (<x86_64/slice.h>).  Not withdrawn with the rate: a slice that lasts a little
+ * more or a little less is a slice, and one with no end is not.
+ */
+extern uint64_t tsc_per_us;
+
+/*
  * The rate to turn a count of the TSC into time by, whatever the TSC is worth
  * as a clock (#788): what a thread was charged was counted on one processor
  * between two readings, and a TSC withdrawn since counted it no less.  Where no

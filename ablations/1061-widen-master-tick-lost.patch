@@ -6,10 +6,10 @@ Premise: clock_event: \[widen\] processor 0's timer interrupt at its tick [0-9]+
 Note: with -s, so that a boot cut short is walked before it is killed and its verdict says THE TIMEOUTS STOPPED with the clocks and the local APICs (0f431385).  Over the fix the loss is found a second after its deadline -- by the backstop's interrupt on the boot processor, the 8254's or the RTC's, or at another processor's message -- said WRONG and its timer armed again, and the harness excuses that one line as this widen's (b8897cd7): the boot passes.  Without the fix it goes quiet once a test waits on a timeout of the master's queue
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 0e09a9bf9..f19159117 100644
+index d9d8618d3..fe86b51e9 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1549,6 +1549,9 @@ task_panic_hold(unsigned cpu, uint64_t t0)
+@@ -1660,6 +1660,9 @@ task_panic_hold(unsigned cpu, uint64_t t0)
  		cpu_pause();
  }
  
@@ -19,9 +19,9 @@ index 0e09a9bf9..f19159117 100644
  void
  clock_event_tick(struct trap_frame *frame)
  {
-@@ -1556,6 +1559,30 @@ clock_event_tick(struct trap_frame *frame)
- 	boolean_t	usermode;
+@@ -1668,6 +1671,30 @@ clock_event_tick(struct trap_frame *frame)
  	vm_offset_t	pc;
+ 	uint64_t	by = 0;
  
 +	/*
 +	 * 1061-widen-master-tick-lost: the first timer interrupt the master

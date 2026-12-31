@@ -174,6 +174,8 @@ boolean_t	callout_queue_empty(int cpu);
  *
  *   machine_callout_now()         the time, ns since boot
  *   machine_callout_resolution()  one count of its source, ns
+ *   machine_callout_at_the_tick() whether the tick alone looks at the queues,
+ *                                 so that no wait ends between two (#1027)
  *   machine_callout_new()         `cpu''s queue wants its next interrupt by
  *                                 `latest' and no earlier than `earliest':
  *                                 FreeBSD's cpu_new_callout().  UINT64_MAX
@@ -182,6 +184,7 @@ boolean_t	callout_queue_empty(int cpu);
  */
 uint64_t	machine_callout_now(void);
 uint64_t	machine_callout_resolution(void);
+boolean_t	machine_callout_at_the_tick(void);
 void		machine_callout_new(int cpu, uint64_t latest, uint64_t earliest);
 
 /* The queues, once, on the boot processor, before the first reset. */

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1027
+Over: 1027-widen-handlers-take-long.patch
+Takes out: the arm before a thread's return handlers -- they run with their processor's timer armed for nothing, the clock's interrupt having left it to the choice of the next thread: until another interrupt comes, for as long as they last, no tick comes there and no callout runs
+Accel: tcg,kvm
+Run: --entry 14 300 -smp 4
+Expect: trap: \[widen\] return handlers of 30 ms .* its timer's next did not come -- WRONG, it was not armed
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index 8f7071aad..57334c5e5 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -1612,8 +1612,7 @@ thread_return_ast(void)
+ 		 */
+ 		w1027 = (need_ast[cpu] & AST_APC) && clock_event_owed() &&
+ 			w1027_done[cpu]++ < 10;
+-		if (need_ast[cpu] & ~AST_PREEMPT)
+-			clock_event_settle();
++		/* 1027-handlers-before-the-arm */
+ 		if (w1027)
+ 			came = w1027_long();
+ 		interrupts_enable();

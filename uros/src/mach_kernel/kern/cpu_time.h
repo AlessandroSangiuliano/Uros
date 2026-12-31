@@ -12,7 +12,8 @@
  *
  *	cpu_time_init(thread)		a thread made, and not run yet
  *	cpu_time_start(thread)		the first one a processor runs
- *	cpu_time_switch(old, fresh)	every switch, at splsched
+ *	cpu_time_switch(old, fresh)	every switch, at splsched: answers with
+ *					machine_slice_now()'s reading (#1027)
  *	cpu_time_sample(thread, usermode)
  *					every tick, of the thread it found
  *	thread_read_times()		what it was charged, user and system
