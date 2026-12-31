@@ -6,14 +6,16 @@ Run: --entry 14 600 -smp 4
 Expect: device: WRONG, a DMA buffer is recorded for task 0x[0-9a-f]+, which has ended
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 8e8c5fccd..66035ba4e 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -2298,8 +2298,6 @@ dma_region_add(vm_offset_t kva, vm_size_t size, const vm_offset_t *pa,
- 	 * for (#610) -- and before the task is asked about (#1210).
- 	 */
- 	kr = dma_share_locked(me);
--	if (kr == KERN_SUCCESS && task_has_ended(me))
--		kr = KERN_TERMINATED;
- 	if (kr != KERN_SUCCESS) {
- 		mutex_unlock(&device_table_lock);
- 		kfree((vm_offset_t)pa_copy, npages * sizeof(vm_offset_t));
+@@ -2587,9 +2587,6 @@ dma_slot_locked(task_t me, struct dma_region **slot)
+ 		kr = dma_share_locked(me);
+ 		if (kr != KERN_SUCCESS)
+ 			return kr;
+-		if (task_has_ended(me))			/* #1210 */
+-			return KERN_TERMINATED;
+-
+ 		resting = 0;
+ 		for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++) {
+ 			if (dma_region[i].kva != 0

@@ -1,13 +1,14 @@
 Kind: ablation
 Issue: #1108
+Over: 1108-widen-a-line-for-the-log-only.patch
 Takes out: the drain's leaving out what was printed for the log only -- bootstrap reads the kernel's log with host_get_log() again, every byte, and gpu_server draws the census's periodic reports on the log's surface, which the console leaves off the screen (#920)
 Screen: --entry=74
 Screen: --wait-for=gpu_test: [6] a line printed once
 Screen: --settle=0.6
-Screen: --absent=quiet_census: passes=
+Screen: --absent=console: [widen] this line is for the kernel's log only
 Screen: --budget=300
-Note: the screen is read 0.6 s after gpu_test [6]'s line, with the log's surface on it -- 0.3 s, as 1103-mirror-on-x86-64 reads it, caught 6 of 8 ablated boots under TCG on OMEGA over the union of #986 and #204, the drain still drawing at the freeze (48 cells no glyph, the census's lines on the screen but no verdict read), where the epic's were caught 4 of 4; gpu_test keeps the log's surface on the screen ONCE_SHOW_MS, a second, so 0.6 s is still inside it; quiet_census reports, printed for the log only, come on the wire before it -- passes=2 some ten lines above [6]'s on 06/12 -- and must not be on that surface
-Premise: on the wire and not on the screen, as asked \| quiet_census: passes=
+Note: the screen is read 0.6 s after gpu_test [6]'s line, with the log's surface on it -- 0.3 s, as 1103-mirror-on-x86-64 reads it, caught 6 of 8 ablated boots under TCG on OMEGA over the union of #986 and #204, the drain still drawing at the freeze (48 cells no glyph, the census's lines on the screen but no verdict read), where the epic's were caught 4 of 4; gpu_test keeps the log's surface on the screen ONCE_SHOW_MS, a second, so 0.6 s is still inside it; the line that the widen says is looked for, and not the census's report any more: that comes when it comes, and in a boot under TCG on omen, 30/12, it was 66 lines above [6]'s, off a screen of 50 rows
+Premise: on the wire and not on the screen, as asked \| console: \[widen\] this line is for the kernel.s log only
 Expect: texts the kernel printed for its log only are ON THE SCREEN
 
 diff --git a/uros/src/servers/bootstrap/log_forwarder.c b/uros/src/servers/bootstrap/log_forwarder.c

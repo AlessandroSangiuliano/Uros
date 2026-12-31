@@ -1,0 +1,23 @@
+Kind: widen
+Issue: #1108
+Holds open: a line that the kernel prints for its log only, some ten lines before the one that gpu_test [6] says -- said once, as the display is handed over for the second time, which [4] brings about as it kills the display's driver
+Premise: none -- the line is on the wire of every boot that comes to gpu_test's [6]; that it is not on the screen is said by the tool that reads that, which the ablation over this one asks for
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/cons.c b/uros/src/mach_kernel/x86_64/ddb/cons.c
+index cd5163c35..ee91304fb 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/cons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/cons.c
+@@ -1311,6 +1311,13 @@ void cons_fb_release(unsigned long task)
+ 	simple_unlock(&printf_lock);
+ 	cons_flush();
+ 	fbcons_hand_over();
++	{	/* 1108-widen-a-line-for-the-log-only */
++		static int	handed;
++
++		if (++handed == 2)
++			printf_log_only("console: [widen] this line is for the "
++					"kernel's log only (#1108)\n");
++	}
+ }
+ 
+ void cons_fb_reclaim(unsigned long task)

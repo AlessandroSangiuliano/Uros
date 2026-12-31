@@ -1,0 +1,42 @@
+Kind: widen
+Issue: #1105
+Holds open: the rest of a slot of the device claims -- none of the sixteen comes back before a claim has had to wait for one, so that the seventeenth claim of a boot finds each taken or at rest; an IOMMU is there for dma_reclaim_test's [9] to [18], which claim the bridge over and over, and for more than sixteen claims in a boot
+Run: --iommu intel --entry 14 600 -smp 4
+Premise: device: \[widen\] a claim waits for one of 16 slots, each taken or at rest
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9a6dda227..0b8152839 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4654,12 +4654,18 @@ static struct io_claim	io_claim[IO_CLAIM_MAX];
+  * current_task(); the one lookup that follows it, claim_holder(), takes the
+  * mutex instead.
+  */
++static volatile int	w1105_wanted;	/* 1105-widen-claims-rest-longer */
++
+ static void
+ claim_slot_retired(struct urmach_rcu_head *h)
+ {
+ 	struct device_claim_entry *e = (struct device_claim_entry *)
+ 		((char *)h - __builtin_offsetof(struct device_claim_entry, rcu));
+ 
++	if (!w1105_wanted) {		/* 1105-widen-claims-rest-longer */
++		urmach_call_rcu(h, claim_slot_retired);
++		return;
++	}
+ 	publish_barrier();
+ 	e->retiring = 0;
+ }
+@@ -7092,6 +7098,12 @@ claim_slot_waited_locked(void)
+ 		resting = TRUE;
+ 	}
+ 	if (resting) {
++		if (!w1105_wanted) {	/* 1105-widen-claims-rest-longer */
++			w1105_wanted = 1;
++			printf("device: [widen] a claim waits for one of %u "
++			       "slots, each taken or at rest (#1105)\n",
++			       DEVICE_MAX_CLAIMS);
++		}
+ 		mutex_unlock(&device_table_lock);
+ 		tick_pause();
+ 		mutex_lock(&device_table_lock);

@@ -1230,3 +1230,20 @@ routine device_region_of_bar(
 	in	bar		: natural_t;
 	out	index		: natural_t
 	);
+
+/*
+ * How much of the table of DMA regions is the caller's (#610): how many of its
+ * slots a task may have, how many regions this one holds, and how many slots it
+ * has given back that nobody can take yet.  Those are in its share until
+ * somebody can, and a task whose share is full of them waits for one.
+ *
+ * A reading of a moment, like device_dma_table()'s.
+ *
+ * ⚠️ IN THE TAIL OF THIS FILE: MIG numbers a subsystem's routines by position.
+ */
+routine device_dma_share(
+		master_port	: mach_port_t;
+	out	most		: natural_t;
+	out	held		: natural_t;
+	out	resting		: natural_t
+	);

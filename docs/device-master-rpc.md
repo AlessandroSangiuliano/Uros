@@ -235,6 +235,11 @@ Holding the port is not enough to reach a device:
   lent to it from past that is refused with `KERN_RESOURCE_SHORTAGE`
   (`device_dma_map_foreign_op`): it has the transfer done into a buffer of its own,
   and `device_dma_copy_lent()` carries the bytes (#417).
+- The buffers of all tasks are in one table, and a task may have a share of it and
+  no more (#535). A slot that it has given back stays in its share until nobody
+  can be reading it, a tick or two, and whoever finds no other waits for one (#610,
+  #1105). `device_dma_share()` says how many slots the caller may have, how many
+  buffers it holds and how many slots of its own are at rest.
 
 ## On x86-64
 

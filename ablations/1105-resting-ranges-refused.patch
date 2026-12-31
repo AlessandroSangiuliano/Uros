@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1105
+Takes out: the wait for a slot of the port ranges -- a claim that finds each of the four taken or at rest is refused, as it was
+Run: --entry 14 600 -smp 4
+Expect: io_claim_race: \[1\] WRONG
+Expect: io_claim_race: \[2\] WRONG
+Note: at more than one processor only: at one a slot given back is free at once
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9a6dda227..66e8e9045 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5176,9 +5176,8 @@ ds_master_device_io_port_claim(
+ 		kr = io_port_claim_in_turn(port, count, console_released,
+ 					   klog_from, &resting);
+ 		mutex_unlock(&io_hand_lock);
+-		if (kr != KERN_RESOURCE_SHORTAGE || !resting)
+-			return kr;
+-		tick_pause();
++		(void) resting;
++		return kr;
+ 	}
+ }
+ 

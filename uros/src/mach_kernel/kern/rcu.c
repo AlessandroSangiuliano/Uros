@@ -484,10 +484,8 @@ rcu_drain_into(unsigned int *by)
  * drained too, so that a machine which never idles would still retire its
  * queue.  No writer did.  On a machine whose every processor stays busy,
  * every callback stayed queued until something idled: a destroyed space's
- * pmap struct, a DMA region's arrays, a retiring I/O or PCI claim slot.  A
- * claim table "full of retiring slots" refuses with KERN_RESOURCE_SHORTAGE
- * while those slots are past their grace period, and io_claim_race counts
- * such rounds (#602).
+ * pmap struct, a DMA region's arrays, a retiring I/O or PCI claim slot, which
+ * whoever finds its table with no other waits for (#1105).
  *
  * So the tick, which completes grace periods, wakes this thread when it
  * completes one with callbacks queued, and the thread runs what is ready:
@@ -500,8 +498,7 @@ rcu_drain_into(unsigned int *by)
  * memory can, for a lock.  dma_slot_retired()'s kfree() went to kmem_free()
  * and a mutex another processor held, and processor 3's idle thread
  * panicked, "already asserted event", in the sweep of 06/12.  A retired
- * claim slot now comes back within a tick of its grace period, and
- * io_claim_race's wait for one is two seconds (#602).
+ * claim slot now comes back within a tick of its grace period.
  *
  * ⚠️ The wait is asserted BEFORE the last look.  A wakeup that arrives
  * after assert_wait() makes thread_block() return; one that arrived before

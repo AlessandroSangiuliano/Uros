@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1160
+Over: 1160-widen-last-win-held.patch
+Takes out: the barrier after the last round of io_claim_race -- arm [3] asks for the range while `b' still holds what it won in that round, and calls it a claim that leaked
+Run: --entry 14 600 -smp 2
+Expect: io_claim_race: \[3\] WRONG . the range is not clean after the rounds \(claim kr=8, KERN_NO_ACCESS\)
+
+diff --git a/uros/src/tests/io_claim_race/io_claim_race.c b/uros/src/tests/io_claim_race/io_claim_race.c
+index fb79da1fd..cf1950a51 100644
+--- a/uros/src/tests/io_claim_race/io_claim_race.c
++++ b/uros/src/tests/io_claim_race/io_claim_race.c
+@@ -1409,7 +1409,7 @@ main(int argc, char **argv)
+ 	 * none, and [3] asked for the range while the other half could still
+ 	 * hold what it had won in that round: a claim leaked, said the arm.
+ 	 */
+-	for (round = 0; ; round++) {
++	for (round = 0; round < ROUNDS; round++) {	/* 1160-no-barrier */
+ 		unsigned	got, peer_kr, last;
+ 		natural_t	released = 0, klog_from = 0;
+ 		int		first = 0;	/* 1160-widen-last-win-held */
