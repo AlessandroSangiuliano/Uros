@@ -609,6 +609,8 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/blkq_test)
   # And the partitions of those disks: by what names, for whom, and until when (#967).
   add_subdirectory(tests/volume_test)
+  # #968: and all of them, whatever the board has, read back in every boot.
+  add_subdirectory(tests/disk_test)
 endif()
 
 # A capability for one PCI function claims it and no other of its class, and

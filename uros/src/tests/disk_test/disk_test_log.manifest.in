@@ -1,0 +1,10 @@
+# disk_test as the bundle for a real machine that keeps its boot log on a disk
+# starts it (#915): every disk to be read, and every partition to be read or written,
+# as any program of this system may; and the one volume that has the log to be written
+# though it is another system's (0x4), as ext_server_log has it.  It writes neither.
+name disk_test_log
+
+required 4 any 0x1
+required 15 any 0x3
+required 15 name:@UROS_LOG_VOLUME@ 0x7
+required 10 any 0x3

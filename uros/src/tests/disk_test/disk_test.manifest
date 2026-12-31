@@ -1,0 +1,9 @@
+# disk_test's (#968): every disk (RESOURCE_BLK_DEVICE, 4) and every partition
+# (RESOURCE_VOLUME, 15) of whatever drivers serve them, to be read (0x1) and never
+# written; and buffers of its own (RESOURCE_DMA_BUFFER, 10), for the disks to
+# read into (0x3 is what libblk lends them for).
+name disk_test
+
+required 4 any 0x1
+required 15 any 0x1
+required 10 any 0x3
