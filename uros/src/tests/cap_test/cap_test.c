@@ -1993,6 +1993,12 @@ a_deadline_leaves_both_tables(void)
  * waited for the deadline, and the kernel held 62 more than at the start where
  * 64 were asked for, in every boot of i386's suite on OMEGA (29/12).
  *
+ * ⚠️ And what others revoke that has no deadline stays for as long as they
+ * live: 18 such, in the second that this arm waited in one boot of a merge test
+ * (31/12), and it said WRONG of them.  A deadline takes the dated ones, so
+ * those are what is counted past it, within the slack; and of the whole table
+ * only that these are not in it still, by the half of them.
+ *
  * ⚠️ Every revocation frees the entries whose deadlines have come, these
  * arm's own among them: a first form of this arm counted all CT56_CAPS when it
  * had asked for them with 300 ms, and in a boot under KVM that took longer the
@@ -2065,7 +2071,7 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
                      rpc = KERN_SUCCESS, k1, k2 = KERN_SUCCESS;
     unsigned int     i, waits = 0;
     uint64_t         start, counted, now = 0;
-    long             kept, dated, left, server;
+    long             kept, dated, left, left_dated, server;
     int              slow, ok;
 
     memset(r, 0, sizeof(*r));
@@ -2150,6 +2156,7 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
     }
     k2 = ct_census(&c2);
     left = CT_GREW(c0.kernel, c2.kernel);
+    left_dated = CT_GREW(c0.dated, c2.dated);
 
     ok = now != 0 && kr == KERN_SUCCESS && k2 == KERN_SUCCESS
       && (r->late || (trap == CAP_ERR_REVOKED && rpc == CAP_ERR_REVOKED))
@@ -2157,7 +2164,8 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
       && (URMACH_CAP_CLOCK_NEVER_SET
           ? (slow || (kept >= r->due - CT56_SLACK &&
                       dated >= r->due - CT56_SLACK))
-            && left <= CT56_SLACK
+            && left_dated <= CT56_SLACK
+            && (left <= CT56_SLACK || left < (long)r->revoked / 2)
           : kept >= (long)r->revoked - CT56_SLACK &&
             left >= (long)r->revoked - CT56_SLACK);
     if (ok && slow)
@@ -2184,8 +2192,9 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
             r->swept ? ", one swept by its deadline first"
             : r->late ? " unless read past the deadline" : "");
     ct_line("cap_test: [56] WRONG — cap_server's table %+ld; the kernel's "
-            "%+ld, %+ld dated, and past the deadline %+ld, where it must hold "
-            "%s; the slack is %d (#974)\n", server, kept, dated, left,
+            "%+ld, %+ld dated, and past the deadline %+ld, %+ld dated, where "
+            "it must hold %s; the slack is %d (#974)\n", server, kept, dated,
+            left, left_dated,
             !URMACH_CAP_CLOCK_NEVER_SET
             ? "all of them, then and after: this clock can be set"
             : slow ? "none past the deadline"
@@ -3329,10 +3338,17 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
  * the arms before leave some to come.  Other tasks' revocations move it
  * meanwhile, so half of each set must be seen in it; the trap's answers are
  * each loan's own.
+ *
+ * ⚠️ And so do their deaths: in one boot of a merge test (31/12) a task that
+ * died between the first two counts took six of its own with it, and of these
+ * eight the arm saw two.  So where the answers are right and a count is not, it
+ * is all asked again, of two tasks more; what the kernel does not do is not
+ * done the third time either.
  */
 #define CT63_LOANS	8
 #define CT63_DATED	4
 #define CT63_ID		0x9d30ULL
+#define CT63_ROUNDS	3
 #define CT63_UNDATED(c)	((long)(c).kernel - (long)(c).dated)
 
 /* How many of `n' loans the trap answers `want' for, presented by `who'. */
@@ -3349,8 +3365,9 @@ ct63_trap(const struct uros_cap *loan, unsigned int n, uint64_t who,
     return k;
 }
 
+/* 1, or 0, said WRONG here; -1 for a count alone, and this not the last. */
 static int
-the_kernel_forgets_what_a_dead_task_owned(void)
+ct63_round(int last)
 {
     static struct uros_cap first[CT63_LOANS], second[CT63_LOANS];
     static struct uros_cap dated[CT63_DATED];
@@ -3367,7 +3384,7 @@ the_kernel_forgets_what_a_dead_task_owned(void)
     kern_return_t    k2 = KERN_FAILURE, k3 = KERN_FAILURE, k4 = KERN_FAILURE;
     kern_return_t    gone = KERN_FAILURE;
     long             grew, fell, after, d_fell;
-    int              ok;
+    int              answers, counts;
 
     kr = cap_request(RESOURCE_BLK_DEVICE, CT63_ID, CAP_OP_BLK_READ, 0, &mine);
     if (kr == KERN_SUCCESS)
@@ -3447,15 +3464,24 @@ the_kernel_forgets_what_a_dead_task_owned(void)
      * list: what leaves it is what the death took.  On a clock that can be
      * set every entry is undated, and the dated loans fall with the others.
      */
-    ok = good == CT63_LOANS && revoked == CT63_LOANS + CT63_DATED &&
-         told == CT63_LOANS && d_told == CT63_DATED &&
-         grew >= CT63_LOANS / 2 && again == CT63_LOANS &&
-         d_again == CT63_DATED && fell >= CT63_LOANS / 2 &&
-         (URMACH_CAP_CLOCK_NEVER_SET ? d_fell >= CT63_DATED / 2
-                                     : fell >= (CT63_LOANS + CT63_DATED) / 2) &&
-         gone == CAP_ERR_REVOKED && untold == CT63_LOANS &&
-         after < CT63_LOANS / 2;
-    if (ok) {
+    answers = good == CT63_LOANS && revoked == CT63_LOANS + CT63_DATED &&
+              told == CT63_LOANS && d_told == CT63_DATED &&
+              again == CT63_LOANS && d_again == CT63_DATED &&
+              gone == CAP_ERR_REVOKED && untold == CT63_LOANS;
+    counts = grew >= CT63_LOANS / 2 && fell >= CT63_LOANS / 2 &&
+             (URMACH_CAP_CLOCK_NEVER_SET
+              ? d_fell >= CT63_DATED / 2
+              : fell >= (CT63_LOANS + CT63_DATED) / 2) &&
+             after < CT63_LOANS / 2;
+    if (answers && !counts && !last) {
+        ct_line("cap_test: [63] asked again, the answers right and the counts "
+                "not, which others move: undated %ld, %ld, %ld, dated %u, %u, "
+                "and undated %ld, %ld (#1007)\n", CT63_UNDATED(c0),
+                CT63_UNDATED(c1), CT63_UNDATED(c2), (unsigned)c1.dated,
+                (unsigned)c2.dated, CT63_UNDATED(c3), CT63_UNDATED(c4));
+        return -1;
+    }
+    if (answers && counts) {
         ct_line("cap_test: [63] %u loans with no lifetime, revoked while their "
                 "task lived: refused by the trap, the kernel's undated entries "
                 "%ld, %ld; the task dead, taken again and %ld (#1007)\n",
@@ -3485,6 +3511,16 @@ the_kernel_forgets_what_a_dead_task_owned(void)
             "given no entry; the undated %ld, %ld (#1007)\n", CT63_LOANS,
             (int)gone, waits, untold, CT63_UNDATED(c3), CT63_UNDATED(c4));
     return 0;
+}
+
+static int
+the_kernel_forgets_what_a_dead_task_owned(void)
+{
+    int round, r = -1;
+
+    for (round = 1; r < 0; round++)
+        r = ct63_round(round == CT63_ROUNDS);
+    return r;
 }
 
 /*
