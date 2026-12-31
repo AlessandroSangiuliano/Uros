@@ -393,7 +393,7 @@ jobs:
           trap 'docker kill --signal=TERM "$name" > /dev/null 2>&1' INT TERM
           docker run --rm --init --name "$name" "${kvm[@]}" \
             -v "$GITHUB_WORKSPACE:/work" -w /work \
-            -e GITHUB_RUN_ID -e JOB_INDEX -e CAMPAIGN_KIND \
+            -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e JOB_INDEX -e CAMPAIGN_KIND \
             archlinux:latest \
             scripts/ci/job.sh "${what[@]}" --stop-at "$stop_at" --out ci-out &
           pid=$!
@@ -454,9 +454,18 @@ jobs:
           wait "$pid" || rc=$?
           exit $rc
 
+      # And the name its files are kept under: the job's, with the attempt's
+      # number from the second on (#975).  A job that is run again uploaded in
+      # its first attempt's place, and what that one had failed on was gone.
       - name: Say what the job found
+        id: found
         if: always()
+        env:
+          JOB_INDEX: ${{ matrix.job }}-${{ matrix.mode }}
         run: |
+          name=campaign-job-$JOB_INDEX
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || name=$name-attempt-$GITHUB_RUN_ATTEMPT
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
           if [ -f ci-out/job.txt ]; then
             { echo '```'; cat ci-out/job.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -471,7 +480,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: campaign-job-${{ matrix.job }}-${{ matrix.mode }}
+          name: ${{ steps.found.outputs.artifact }}
           path: |
             ci-out/
             !ci-out/logs/
@@ -479,4 +488,3 @@ jobs:
             !ci-out/ablate/runs/*/ablated/
           if-no-files-found: warn
           retention-days: 30
-          overwrite: true

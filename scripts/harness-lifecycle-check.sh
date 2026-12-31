@@ -353,6 +353,12 @@
 #              arm's log, which is where a sweep's job uploads them from, and
 #              boot-log-disk-x86_64.sh its image and disks elsewhere (#975);
 #              nothing is booted
+#   jobattempt campaign.yml keeps the files of a job that is run again beside
+#              its first attempt's (#975): the step that names them, taken from
+#              it as it is, run for a first attempt and a second; nothing is
+#              booted
+#   sweepaccels  job.txt says what a sweep's patches boot under, each its own
+#              Accel: line's (#975); nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which halts once its own test has ended --
@@ -390,7 +396,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,boardcpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays,scriptfiles
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,boardcpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays,scriptfiles,jobattempt,sweepaccels
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 # #975: run as a Script: of ablate.sh, which names the arm's own log in
@@ -1337,7 +1343,7 @@ if wanted jobfail; then
 	rm -rf "$OUT/jobfail" "$OUT/jobfail-build" "$OUT/jobfail.ended" "$OUT/jobfail.ended.pid"
 	mkdir -p "$OUT/jobfail-build"
 	echo "CMAKE_HOME_DIRECTORY:INTERNAL=/nonexistent/jobfail" > "$OUT/jobfail-build/CMakeCache.txt"
-	UROS_BUILD_DIR=$OUT/jobfail-build CAMPAIGN_KIND=nightly \
+	UROS_BUILD_DIR=$OUT/jobfail-build CAMPAIGN_KIND=nightly GITHUB_RUN_ATTEMPT=2 \
 		python3 -I "$REPO/scripts/ended-by.py" "$OUT/jobfail.ended" -- \
 		"$REPO/scripts/ci/job.sh" --no-install --entries "1 5" --accel tcg --rounds 1 \
 		--out "$OUT/jobfail" > "$OUT/jobfail.out" 2>&1 &
@@ -1368,13 +1374,16 @@ if wanted jobfail; then
 			# the nightly from a dispatch started by hand.
 			grep -aqxF "kind:     nightly" "$OUT/jobfail/job.txt" 2>/dev/null ||
 				left="$left; job.txt does not say it was a nightly job, which CAMPAIGN_KIND said: $(grep -a '^kind:' "$OUT/jobfail/job.txt" 2>/dev/null || echo 'it has no kind: line')"
+			# #975: and which attempt of its run it was.
+			grep -aq '^run:      .*, job .*, attempt 2$' "$OUT/jobfail/job.txt" 2>/dev/null ||
+				left="$left; job.txt does not say it was a second attempt, which GITHUB_RUN_ATTEMPT said: $(grep -a '^run:' "$OUT/jobfail/job.txt" 2>/dev/null || echo 'it has no run: line')"
 			said=$("$REPO/scripts/ci/pull-results.sh" --job "$OUT/jobfail" 2>&1)
 			grep -qxF "pull-results: here: job $OUT/jobfail FAILED: the configure failed: configure.log; 0 boots of the 2 planned" <<< "$said" ||
 				left="$left; pull-results.sh --job said: $(sed -n 1p <<< "$said")"
 			if [ -n "$left" ]; then
 				say jobfail "its configure failed$left" WRONG
 			else
-				say jobfail "its configure failed, job.txt says so in its failed: line and that it was a nightly job, job.sh exited 3, and pull-results.sh --job says it FAILED, and why, with 0 boots of the 2 planned" PASS
+				say jobfail "its configure failed, job.txt says so in its failed: line and that it was a nightly job's second attempt, job.sh exited 3, and pull-results.sh --job says it FAILED, and why, with 0 boots of the 2 planned" PASS
 			fi
 		fi
 	fi
@@ -5061,6 +5070,63 @@ if wanted scriptfiles; then
 		say "scriptfiles images" "boot-log-disk-x86_64.sh made no image: $(tail -n 1 "$SF/log-disk.out" | cut -c1-150) ($SF/log-disk.out)" "NOT ASKED"
 	else
 		say "scriptfiles images" "boot-log-disk-x86_64.sh's image and disks, $sf_built files, in the build and not beside its arm's log" PASS
+	fi
+fi
+
+# ── jobattempt ────────────────────────────────────────────────────────
+# #975: a job that failed is run again under the same run and the same number,
+# and what it uploads must not take the first attempt's place, which holds what
+# it had failed on.  The step that names its files is taken from campaign.yml, as
+# sweepjobs takes the Plan step, and run as GitHub runs it, bash -e; and the
+# upload is to use that name, and to replace nothing.
+if wanted jobattempt; then
+	JA=$OUT/jobattempt
+	mkdir -p "$JA"
+	awk '/^      - name: Say what the job found$/ { step = 1 }
+	     step && /^        run: \|$/ { body = 1; next }
+	     body && !/^          / && !/^$/ { exit }
+	     body { print substr($0, 11) }' "$REPO/.github/workflows/campaign.yml" > "$JA/found.sh"
+	sed -n '/uses: actions\/upload-artifact/,/^      - name:/p' "$REPO/.github/workflows/campaign.yml" > "$JA/upload.yml"
+	for k in 1:campaign-job-3-arch 2:campaign-job-3-arch-attempt-2; do
+		n=${k%%:*}
+		: > "$JA/$n.output"
+		(cd "$JA" && env JOB_INDEX=3-arch GITHUB_RUN_ATTEMPT="$n" GITHUB_OUTPUT="$JA/$n.output" \
+			GITHUB_STEP_SUMMARY="$JA/$n.summary" bash -e "$JA/found.sh") > "$JA/$n.out" 2>&1
+		rc=$?
+		if [ $rc != 0 ] || [ ! -s "$JA/found.sh" ]; then
+			say "jobattempt $n" "campaign.yml's step that says what the job found could not be run: exit $rc, $(tail -n 1 "$JA/$n.out" | cut -c1-150) ($JA/$n.out)" "NOT ASKED"
+		elif grep -qx "artifact=${k#*:}" "$JA/$n.output"; then
+			say "jobattempt $n" "attempt $n of job 3-arch keeps its files as ${k#*:}" PASS
+		else
+			say "jobattempt $n" "attempt $n of job 3-arch keeps its files as $(sed -n 's/^artifact=//p' "$JA/$n.output"), and not as ${k#*:}" WRONG
+		fi
+	done
+	if grep -qxF '          name: ${{ steps.found.outputs.artifact }}' "$JA/upload.yml" &&
+	   ! grep -q '^          overwrite: *true' "$JA/upload.yml"; then
+		say "jobattempt upload" "the upload uses the name that the step says, and replaces nothing" PASS
+	else
+		say "jobattempt upload" "the upload does not use the name that the step says, or takes another's place: $(grep -E '^          (name|overwrite):' "$JA/upload.yml" | tr -s ' ' | tr '\n' ',')" WRONG
+	fi
+fi
+
+# ── sweepaccels ───────────────────────────────────────────────────────
+# #975: job.txt said "accelerators: tcg" of a sweep that made 173 of its boots
+# under KVM, for the Accel: lines of its patches.  A sweep of two, one with such
+# a line, whose configure fails as jobfail's does, once job.txt is begun.
+if wanted sweepaccels; then
+	SA=$OUT/sweepaccels
+	mkdir -p "$SA/build"
+	echo "CMAKE_HOME_DIRECTORY:INTERNAL=/nonexistent/sweepaccels" > "$SA/build/CMakeCache.txt"
+	UROS_BUILD_DIR=$SA/build UROS_ABLATE_REF_BUILD=$BUILD timeout 300 "$REPO/scripts/ci/job.sh" --no-install \
+		--sweep "765-char-test-uncounted 769-merge-test-names-a-rotted-patch" --out "$SA/job" > "$SA/job.out" 2>&1
+	rc=$?
+	sa_said=$(sed -n 's/^kvm: .*; accelerators: //p' "$SA/job/job.txt" 2>/dev/null)
+	if [ $rc != 3 ] || [ -z "$sa_said" ]; then
+		say sweepaccels "job.sh wrote no job.txt that names accelerators: exit $rc, $(tail -n 1 "$SA/job.out" | cut -c1-150) ($SA/job.out)" "NOT ASKED"
+	elif [ "$sa_said" = "kvm of 1 patch(es); tcg of 1 patch(es)" ]; then
+		say sweepaccels "a sweep of two patches, one with an Accel: line: \"$sa_said\"" PASS
+	else
+		say sweepaccels "a sweep of two patches, one with \"Accel: kvm\": job.txt says \"$sa_said\"" WRONG
 	fi
 fi
 
