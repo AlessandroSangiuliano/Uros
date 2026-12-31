@@ -178,8 +178,10 @@ struct kind {
 };
 
 static const struct kind	kinds[] = {
-	{ "AHCI", "serial:UROS-QA-FAST", "serial:UROS-QA-SLOW", "serial:UROS-QA-BAD" },
-	{ "virtio", "serial:UROS-QV-FAST", "serial:UROS-QV-SLOW", "serial:UROS-QV-BAD" },
+	{ "AHCI",		/* not judged here (#839) */
+	  "serial:UROS-QA-FAST", "serial:UROS-QA-SLOW", "serial:UROS-QA-BAD" },
+	{ "virtio",		/* not judged here (#839) */
+	  "serial:UROS-QV-FAST", "serial:UROS-QV-SLOW", "serial:UROS-QV-BAD" },
 };
 
 static kern_return_t
