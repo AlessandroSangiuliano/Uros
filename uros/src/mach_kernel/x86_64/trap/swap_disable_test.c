@@ -19,16 +19,22 @@
  *   [3] out, and woken by a second thread while the swap-in runs: the wakeup
  *       queues it for the swapin thread as well.
  *
+ * The second thread is on a processor of its own and does not let it go, so it
+ * comes inside those few microseconds; a try where it came too late is made
+ * again, with another waiter (#1122).  It looked once a tick, and in eighty-
+ * nine boots [2] had asked once and [3] never.
+ *
  * Each arm checks what thread_swap_disable() promises: the thread comes
  * back unswappable and swapped in, swapped in once, and a waiter that was woken
  * runs.  A second swap-in ends the boot in thread_doswapin()'s assertion: that
  * is how ablations/642-direct-swapin.patch shows.
  *
  * 🔑 NOT ASKED (#563) when an arm did not meet its state: thread_swap_disable()
- * found the thread already in, or the wakeup of [3] came after the swap-in.
- * The windows are short.  Without ablations/642-widen-swap.patch, which holds
- * thread_doswapin() and thread_swapout() open for the arm's waiter, [2] and [3]
- * meet their state only now and then.
+ * found the thread already in, or out for good, or the wakeup of [3] came after
+ * the swap-in.  With one processor the second thread runs only where the
+ * swapper is preempted, so [2] and [3] ask there now and then;
+ * ablations/642-widen-swap.patch holds thread_doswapin() and thread_swapout()
+ * open for the arm's waiter, and they ask in every boot.
  *
  * ── Built as -Q's #607 arms are ─────────────────────────────────────────
  *
@@ -39,8 +45,10 @@
  * termination would only add to what a failure could mean.
  */
 
+#include <mach/machine.h>		/* machine_slot */
 #include <kern/lock.h>			/* mutex_pause(), tick_pause() (#1025) */
 #include <kern/misc_protos.h>
+#include <kern/processor.h>
 #include <kern/sched.h>			/* sched_tick */
 #include <kern/sched_prim.h>
 #include <kern/task.h>
@@ -49,6 +57,8 @@
 #include <kern/thread_swap.h>
 #include <kern/time_out.h>		/* hz */
 
+#include <cpu/bound_thread.h>
+#include <cpu/regs.h>			/* cpu_pause */
 #include <cpu/spl.h>
 #include <trap/handoff_test.h>		/* swap_state_name() */
 #include <trap/swap_disable_test.h>
@@ -60,15 +70,19 @@ struct sd_waiter {
 	volatile int	woken;		/* times it ran after a wake */
 };
 
-static struct sd_waiter	sd_waiters[3];
+#define	SD_TRIES	5		/* of [2] and of [3], a waiter each */
+
+static struct sd_waiter	sd_waiters[1 + 2 * SD_TRIES];
 static struct sd_waiter	*volatile sd_starting;	/* the waiter being started */
 
 /* The second thread of [2] and [3], and what it reports. */
+static int		sd_cpu;		/* where it runs, -1 with no other */
+static int		sd_tries;	/* and with no other one try will do */
 static struct sd_waiter	*volatile sd_helped;
-static volatile int	sd_go;		/* the arm says when */
-static volatile int	sd_met;		/* [2]: the swap state it met; [3]: still out */
+static volatile int	sd_there;	/* it runs there, and looks from now */
+static volatile int	sd_over;	/* too late: it stops looking */
+static volatile int	sd_met;		/* [3]: out still once it was woken */
 static volatile int	sd_done;
-static int		sd_never;	/* nobody signals this */
 
 static void
 sd_waiter(void)
@@ -82,20 +96,6 @@ sd_waiter(void)
 		splx(s);
 		thread_block();
 		w->woken++;
-	}
-}
-
-/* Once a helper has said what it saw, it waits for ever. */
-static void
-sd_park(void)
-{
-	spl_t	s;
-
-	for (;;) {
-		s = splsched();
-		assert_wait((event_t) &sd_never, FALSE);
-		splx(s);
-		thread_block();
 	}
 }
 
@@ -188,8 +188,8 @@ sd_is_out(struct sd_waiter *w)
  * and -- unless `woken' is -1 -- the waiter run since it was woken.
  *
  * ⚠️ thread_swapins counts every thread's swap-ins.  At -Q's point in the boot
- * there is no userland, and the waiters of earlier arms are unswappable, so the
- * arm's waiter is the only thread that can be swapped in.
+ * there is no userland, and nobody wakes a waiter of an earlier arm or try, so
+ * the arm's waiter is the only thread that can be swapped in.
  */
 static void
 sd_verdict(int arm, struct sd_waiter *w, const char *met, unsigned int ins,
@@ -261,81 +261,114 @@ sd_coming_in_arm(task_t task)
 }
 
 /*
- * [2]'s second thread: waits for the waiter to be going out, and asks then.
- * It looks once a tick, which the widened window holds open for many; without
- * it the state is met by chance.
+ * A second thread begins: on its own processor, which it keeps while it looks
+ * at the waiter's swap state until `bits' of it, within `mask', are there.
+ * With one processor it looks once a millisecond.  FALSE where the arm is over
+ * first.
  */
+static boolean_t
+sd_look(struct sd_waiter *w, int mask, int bits)
+{
+	if (sd_cpu >= 0) {
+		thread_bind(current_thread(), cpu_to_processor(sd_cpu));
+		thread_block();		/* runs next where it is bound */
+	}
+	sd_there = 1;
+	while ((*(volatile int *) &w->th->swap_state & mask) != bits) {
+		if (sd_over)
+			return FALSE;
+		if (sd_cpu >= 0)
+			cpu_pause();
+		else
+			mutex_pause();
+	}
+	return TRUE;
+}
+
+/* The arm starts it, and goes on once it looks. */
+static boolean_t
+sd_helper(void (*body)(void), struct sd_waiter *w)
+{
+	sd_helped = w;
+	sd_there = sd_over = sd_met = sd_done = 0;
+	return kernel_thread(kernel_task, body, (void *) 0) != THREAD_NULL &&
+	       bound_thread_ran("swap_disable", "the second thread", sd_cpu,
+				&sd_there);
+}
+
+/* And waits for its end, ten seconds at the most. */
+static boolean_t
+sd_helper_done(void)
+{
+	sd_over = 1;
+	for (int i = 0; !sd_done && i < 10 * hz; i++)
+		tick_pause();
+	return sd_done;
+}
+
+/* [2]'s: asks once the waiter is going out. */
 static void
 sd_going_out_asker(void)
 {
 	struct sd_waiter	*w = sd_helped;
-	int			swap;
 
-	while (!sd_go)
-		mutex_pause();
-	for (int i = 0; i < 10 * hz; i++) {
-		swap = w->th->swap_state;
-		if ((swap & TH_SW_STATE) == TH_SW_GOING_OUT) {
-			sd_met = swap;
-			thread_swap_disable(w->th);
-			break;
-		}
-		if ((swap & TH_SW_STATE) == TH_SW_OUT)
-			break;
-		tick_pause();
-	}
+	if (sd_look(w, TH_SW_STATE, TH_SW_GOING_OUT))
+		thread_swap_disable(w->th);
 	sd_done = 1;
-	sd_park();
+	thread_terminate_self();
+}
+
+/* A try of [2]'s: FALSE where the waiter was out before it was asked about. */
+static boolean_t
+sd_going_out_try(task_t task, struct sd_waiter *w)
+{
+	unsigned int	recalled, ins;
+
+	if (!sd_start(task, w)) {
+		printf("swap_disable: [2] WRONG — the waiter never parked on its "
+		       "word in ten seconds (#642)\n");
+		return TRUE;
+	}
+	if (!sd_helper(sd_going_out_asker, w))
+		return TRUE;
+
+	sd_window(w->th);
+	recalled = thread_swapouts_recalled;
+	ins = thread_swapins;
+	sd_scan(w);
+	if (!sd_helper_done()) {
+		printf("swap_disable: [2] WRONG — the second thread was not done "
+		       "in ten seconds: thread_swap_disable() never returned "
+		       "(#642)\n");
+		return TRUE;
+	}
+	sd_window(THREAD_NULL);
+	if (thread_swapouts_recalled == recalled)
+		return FALSE;
+	sd_verdict(2, w, swap_state_name(TH_SW_GOING_OUT), ins, -1);
+	return TRUE;
 }
 
 static void
 sd_going_out_arm(task_t task)
 {
-	struct sd_waiter	*w = &sd_waiters[1];
-	unsigned int		waits, ins;
+	int	try;
 
 	printf("swap_disable: [2] starting: a waiter asked about by a second "
 	       "thread while the swapper's scan unwires its stack (#642)\n");
-	if (!sd_start(task, w)) {
-		printf("swap_disable: [2] WRONG — the waiter never parked on its "
-		       "word in ten seconds (#642)\n");
-		return;
-	}
-
-	sd_helped = w;
-	sd_go = 0;
-	sd_met = -1;
-	sd_done = 0;
-	(void) kernel_thread(kernel_task, sd_going_out_asker, (void *) 0);
-
-	sd_window(w->th);
-	waits = thread_swap_disable_waits;
-	ins = thread_swapins;
-	sd_go = 1;
-	sd_scan(w);
-	for (int i = 0; !sd_done && i < 10 * hz; i++)
-		tick_pause();
-	sd_window(THREAD_NULL);
-
-	if (!sd_done) {
-		printf("swap_disable: [2] WRONG — the second thread was not done "
-		       "in ten seconds: thread_swap_disable() never returned "
-		       "(#642)\n");
-		return;
-	}
-	if (sd_met < 0 || thread_swap_disable_waits == waits) {
-		printf("swap_disable: [2] NOT ASKED — the second thread never saw "
-		       "the waiter going out (swap state %s now), so nothing was "
-		       "asked (#642)\n", swap_state_name(sd_swap_state(w, NULL)));
-		return;
-	}
-	sd_verdict(2, w, swap_state_name(sd_met), ins, -1);
+	for (try = 0; try < sd_tries; try++)
+		if (sd_going_out_try(task, &sd_waiters[1 + try]))
+			return;
+	printf("swap_disable: [2] NOT ASKED — the second thread, on %s, never "
+	       "asked before the waiter was out, tries %d (#642)\n",
+	       sd_cpu >= 0 ? "a processor of its own" : "the only processor",
+	       sd_tries);
 }
 
 /*
- * [3]'s second thread: once the arm says go, wakes the waiter a tick later --
- * inside the swap-in, when the widened window holds it open -- and records
- * whether the waiter was still swapped out just before.
+ * [3]'s: wakes the waiter once it has been asked about, which the flag in its
+ * swap state says, and looks at whether it is out still: then the wakeup came
+ * while the swap-in was to be done, or under way.
  */
 static void
 sd_out_waker(void)
@@ -343,71 +376,70 @@ sd_out_waker(void)
 	struct sd_waiter	*w = sd_helped;
 	int			state;
 
-	while (!sd_go)
-		mutex_pause();
-	tick_pause();		/* a tick later */
+	(void) sd_look(w, TH_SW_MAKE_UNSWAPPABLE, TH_SW_MAKE_UNSWAPPABLE);
+	thread_wakeup((event_t) &w->word);
 	(void) sd_swap_state(w, &state);
 	sd_met = (state & TH_SWAPPED_OUT) != 0;
-	thread_wakeup((event_t) &w->word);
 	sd_done = 1;
-	sd_park();
+	thread_terminate_self();
+}
+
+/* A try of [3]'s: FALSE where the swap-in was over before the wakeup. */
+static boolean_t
+sd_out_woken_try(task_t task, struct sd_waiter *w)
+{
+	unsigned int	ins;
+	int		woken;
+
+	if (!sd_start(task, w)) {
+		printf("swap_disable: [3] WRONG — the waiter never parked on its "
+		       "word in ten seconds (#642)\n");
+		return TRUE;
+	}
+	sd_scan(w);
+	if (!sd_is_out(w))
+		return FALSE;
+	if (!sd_helper(sd_out_waker, w))
+		return TRUE;
+
+	sd_window(w->th);
+	ins = thread_swapins;
+	woken = w->woken;
+	thread_swap_disable(w->th);
+	if (!sd_helper_done()) {
+		printf("swap_disable: [3] WRONG — the second thread never woke the "
+		       "waiter in ten seconds (#642)\n");
+		return TRUE;
+	}
+	sd_window(THREAD_NULL);
+	if (!sd_met)
+		return FALSE;
+	sd_verdict(3, w, "out", ins, woken);
+	return TRUE;
 }
 
 static void
 sd_out_woken_arm(task_t task)
 {
-	struct sd_waiter	*w = &sd_waiters[2];
-	unsigned int		waits, ins;
-	int			woken;
+	int	try;
 
 	printf("swap_disable: [3] starting: a waiter swapped out, asked about, "
 	       "and woken by a second thread while the swap-in runs (#642)\n");
-	if (!sd_start(task, w)) {
-		printf("swap_disable: [3] WRONG — the waiter never parked on its "
-		       "word in ten seconds (#642)\n");
-		return;
-	}
-	sd_scan(w);
-	if (!sd_is_out(w)) {
-		printf("swap_disable: [3] NOT ASKED — the swapper's scan did not "
-		       "take the waiter (swap state %s), so nothing was asked "
-		       "(#642)\n", swap_state_name(sd_swap_state(w, NULL)));
-		return;
-	}
-
-	sd_helped = w;
-	sd_go = 0;
-	sd_met = -1;
-	sd_done = 0;
-	(void) kernel_thread(kernel_task, sd_out_waker, (void *) 0);
-
-	sd_window(w->th);
-	waits = thread_swap_disable_waits;
-	ins = thread_swapins;
-	woken = w->woken;
-	sd_go = 1;
-	thread_swap_disable(w->th);
-	for (int i = 0; !sd_done && i < 10 * hz; i++)
-		tick_pause();
-	sd_window(THREAD_NULL);
-
-	if (!sd_done) {
-		printf("swap_disable: [3] WRONG — the second thread never woke the "
-		       "waiter in ten seconds (#642)\n");
-		return;
-	}
-	if (thread_swap_disable_waits == waits || sd_met != 1) {
-		printf("swap_disable: [3] NOT ASKED — the wakeup came after the "
-		       "swap-in was over, so it met no swap-in to race (#642)\n");
-		return;
-	}
-	sd_verdict(3, w, "out", ins, woken);
+	for (try = 0; try < sd_tries; try++)
+		if (sd_out_woken_try(task, &sd_waiters[1 + SD_TRIES + try]))
+			return;
+	printf("swap_disable: [3] NOT ASKED — the second thread, on %s, never "
+	       "woke the waiter before it was in again, tries %d (#642)\n",
+	       sd_cpu >= 0 ? "a processor of its own" : "the only processor",
+	       sd_tries);
 }
 
 void
 swap_disable_test(void)
 {
-	task_t	task;
+	processor_t	was = current_thread()->bound_processor;
+	task_t		task;
+	int		me, i;
 
 	printf("swap_disable: thread_swap_disable() on a thread the thread "
 	       "swapper is moving: coming in, going out, out and woken (#642)\n");
@@ -417,6 +449,16 @@ swap_disable_test(void)
 		return;
 	}
 	sd_coming_in_arm(task);
+
+	/* This thread here, and the second one on any other processor. */
+	me = thread_bind_here();
+	sd_cpu = -1;
+	for (i = 0; i < NCPUS; i++)
+		if (i != me && machine_slot[i].is_cpu &&
+		    machine_slot[i].running)
+			sd_cpu = i;
+	sd_tries = sd_cpu >= 0 ? SD_TRIES : 1;
 	sd_going_out_arm(task);
 	sd_out_woken_arm(task);
+	thread_bind(current_thread(), was);
 }

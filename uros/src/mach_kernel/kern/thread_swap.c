@@ -235,6 +235,7 @@ int	maxslp = MAXSLP;
  * (#607): a storm that swapped nothing has tested nothing.
  */
 unsigned int	thread_swapouts;
+unsigned int	thread_swapouts_recalled;	/* wanted in again meanwhile */
 unsigned int	thread_swapins;
 
 #ifndef MAX_SWAP_RATE
@@ -495,6 +496,7 @@ void thread_swapout(
 
 	    case TH_SW_WANT_IN:
 		/* didn't get it out fast enough */
+		thread_swapouts_recalled++;
 		make_unswappable = thread->swap_state & TH_SW_MAKE_UNSWAPPABLE;
 		thread->swap_state = TH_SW_OUT;
 		thread_swapouts++;	/* its stack was unwired all the same */
