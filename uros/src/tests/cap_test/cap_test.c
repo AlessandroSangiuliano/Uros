@@ -3656,7 +3656,8 @@ an_execd_program_gets_what_its_caller_may_hand_on(mach_port_t host_priv)
     (void)mach_port_deallocate(mach_task_self(), parent);
     if (kr != KERN_SUCCESS || rc != EXEC_OK) {
         printf("cap_test: [42] WRONG — /hello_exec did not load: kr %d, "
-               "result %d (#743)\n", (int)kr, rc);
+               "result %d, and what it is given was not asked (#743)\n",
+               (int)kr, rc);
         if (MACH_PORT_VALID(task)) {
             (void)task_terminate(task);
             (void)mach_port_deallocate(mach_task_self(), task);
@@ -3897,7 +3898,8 @@ exec_server_holds_nothing_of_a_spawn(mach_port_t host_priv)
     (void)mach_port_deallocate(me, exec_port);
     if (kr != KERN_SUCCESS || rc != EXEC_OK) {
         printf("cap_test: [44] WRONG — /hello_exec did not load: kr %d, "
-               "result %d (#926)\n", (int)kr, rc);
+               "result %d, and whose rights it has was not asked (#926)\n",
+               (int)kr, rc);
         if (MACH_PORT_VALID(task)) {
             (void)task_terminate(task);
             (void)mach_port_deallocate(me, task);
@@ -8214,6 +8216,20 @@ us_between(const tvalspec_t *t0, const tvalspec_t *t1)
 #define CT_EARLY_US	10000
 #endif
 
+/* Whether there is one processor, where two threads do not run at once. */
+static int
+ct_alone(void)
+{
+    mach_port_t            host = mach_host_self();
+    host_basic_info_data_t info;
+    mach_msg_type_number_t n = HOST_BASIC_INFO_COUNT;
+    kern_return_t          kr;
+
+    kr = host_info(host, HOST_BASIC_INFO, (host_info_t)&info, &n);
+    (void)mach_port_deallocate(mach_task_self(), host);
+    return kr == KERN_SUCCESS && info.avail_cpus == 1;
+}
+
 /* Whether a thread of this task waits, as the kernel says. */
 static int
 ct_waits(mach_port_t thread)
@@ -8318,10 +8334,11 @@ a_futex_waits_as_long_as_told(void)
  * nobody changed answered KERN_SUCCESS -- [30]'s WRONG, once in a campaign.
  * Here one thread takes a slot and leaves it, a second wakes its word without
  * changing it, over and over, and this thread waits FX_ROUNDS times on a word
- * nobody touches: every wait must time out.  On one processor the three cannot
- * meet in that window, and the arm asks nothing it can fail;
- * ablations/924-widen-late-wake.patch holds each wake 20 ms after its slot is
- * chosen, where only the lock decides whether it can still reach a new owner.
+ * nobody touches: every wait must time out.  On one processor the three do not
+ * meet in that window but where the clock cuts a wake in two, and the arm says
+ * so (#1123); ablations/924-widen-late-wake.patch holds each wake 20 ms after
+ * its slot is chosen, where only the lock decides whether it can still reach a
+ * new owner.
  *
  * The two waits go by turns (#1029), one with the other out of the table, so
  * that the slot's next owner is this thread: the lowest that is free is given,
@@ -8434,8 +8451,10 @@ a_waitv_takes_no_late_wake(void)
         return 0;
     }
     printf("cap_test: [37] %d WAITVs of %d ms on a word nobody changed all "
-           "timed out, beside %u waits and %u wakes of another word (#924)\n",
-           FX_ROUNDS, FX_WAIT_MS, fx_owner_waits, fx_wakes);
+           "timed out, beside %u waits and %u wakes of another word%s (#924)\n",
+           FX_ROUNDS, FX_WAIT_MS, fx_owner_waits, fx_wakes, ct_alone()
+           ? "; NOT ASKED whether a late one reaches them, at one processor"
+           : "");
     return 1;
 }
 
@@ -8729,8 +8748,10 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
     }
     if (ok)
         printf("cap_test: [32] %d rounds of a signal in flight: %d taken, "
-               "%d left in the count, next waits %ld-%ld ms (#707)\n",
-               SIGNAL_ROUNDS, taken, SIGNAL_ROUNDS - taken, ms_min, ms_max);
+               "%d left in the count, next waits %ld-%ld ms%s (#707)\n",
+               SIGNAL_ROUNDS, taken, SIGNAL_ROUNDS - taken, ms_min, ms_max,
+               ct_alone() ? "; NOT ASKED of one that meets the timeout, at one "
+               "processor" : "");
 
     if (t_sema != MACH_PORT_NULL)
         (void)semaphore_destroy(task, t_sema);
@@ -9064,13 +9085,12 @@ main(int argc, char **argv)
 
     /*
      * Test [3]: positive device_open_cap, then explicit device_close
-     * (Issue #182).  BDS must print "blk: handle ... closed" while the
-     * test is still running — i.e. before [4] runs — proving the
-     * release path is synchronous, not deferred to the no-senders
-     * notification.  Test [4] re-issues device_close on the same name
-     * and expects a graceful failure (the receive right is gone, so
-     * MIG returns a send error rather than a second server invocation):
-     * the protocol-level "second close is harmless" guarantee.
+     * (Issue #182).  The release is to be done as the close is answered,
+     * and not left to the no-senders notification: this arm judges the
+     * close's answer, and [4] the release (#1123).  It re-issues
+     * device_close on the same name, whose receive right must have gone,
+     * so that the second is a send error and not a second release: the
+     * protocol-level "second close is harmless" guarantee.
      */
     if (found_name != NULL) {
         struct uros_cap tok;
@@ -9107,8 +9127,8 @@ main(int argc, char **argv)
 
                 kern_return_t ckr2 = device_close(handle);
                 if (ckr2 == KERN_SUCCESS) {
-                    printf("cap_test: [3] device_close ok — "
-                           "BDS should have logged 'handle ... closed' above\n");
+                    printf("cap_test: [3] device_close ok — [4] asks whether "
+                           "the handle's port went with it\n");
                 } else {
                     printf("cap_test: [3] device_close FAIL — kr=%d\n",
                            (int)ckr2);
