@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #965
 Takes out: the question whether a window is for what a request asks: one that was opened to read a disk writes it
-Expect: blkq_test: (AHCI|virtio) \[1\] a disk of .* -- WRONG
+Expect: blkq_test: (AHCI|virtio) \[1\] opened with .* -- WRONG
 Run: --queue-disks --entry 87 200 -smp 4
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
