@@ -64,9 +64,10 @@ the clock, and at the deadline the disk is asked once more (#914).
 once, for the whole buffer, and the client calls it by a number from then on.
 
 The driver counts what the disk has under way in each buffer. An owner may free one at any
-time, or die: on a machine whose IOMMU isolates the disk its pages are taken from the disk
-at once, and on any other they are nobody's until the driver has said to the kernel that
-the disk is done with *that* buffer (#1196), whatever else the disk is doing.
+time, or die: its pages are nobody's until the driver has said to the kernel that the disk
+is done with *that* buffer (#1196), whatever else the disk is doing. On a machine whose
+IOMMU isolates the disk they are taken from the disk at once as well; but a hypervisor's
+disk may have looked its addresses up by then, and write when it gets to it.
 
 A buffer that the client takes back, and every one that a queue has as it is closed, is the
 disk's no more: `libblk` revokes the capability that it had asked for, and the driver's, which

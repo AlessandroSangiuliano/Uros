@@ -873,13 +873,13 @@ freed_under_way(const struct kind *k)
 		left += !blk_done(v.q, &o[i]);
 	for (i = 0; i < 3; i++)
 		(void) blk_wait(v.q, &o[i]);
-	ok = freed == KERN_SUCCESS && late == before + 1 && left != 0
-	     && (early == before + 1 || (early == before && its == KERN_SUCCESS));
+	/* What the read came to is not asked: an engine may refuse it its buffer. */
+	ok = freed == KERN_SUCCESS && early == before && late == before + 1 && left != 0;
 	arm(ok);
 	printf("blkq_test: %s [11] a buffer freed (0x%x) with a read under way, 0x%x, was %s: "
 	       "%u more to be had, and %u after %lld ms, %u of another window's 3 requests "
 	       "still under way%s\n", k->what, freed, its, early > before ? "the kernel's "
-	       "at once, the disk kept from it" : "nobody's until the disk was done",
+	       "at once" : "nobody's until the disk was done",
 	       before, late, (long long)back / 1000, left, ok ? "" : " -- WRONG");
 	let_go(&u);
 	let_go(&v);

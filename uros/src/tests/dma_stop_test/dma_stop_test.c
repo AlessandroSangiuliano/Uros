@@ -72,6 +72,10 @@
  *       the kernel has stopped the device does not turn it on.  Asked where
  *       [4] is.
  *
+ * An engine that isolates the device changes nothing of [8] to [13] (#965): it
+ * refuses what the device sends from then on, and a device that has looked its
+ * address up before does not ask it again, as a hypervisor's may not.
+ *
  * And of a device said to take physical addresses, where there is an engine: that
  * may be one that goes round it, and is treated as if it did (#1216).  This one
  * goes through it, so it is the kernel's part that is seen here, and not what a
@@ -97,9 +101,7 @@
  *
  * But for [11] this task looks for the page among those the kernel gives out,
  * while the device writes in it and again when it may be had, and it has to be
- * had then: what is never found shows nothing by not being found.  Where an
- * engine isolates the device the page may be had at once, the device being kept
- * from it, and what this task writes there stays.
+ * had then: what is never found shows nothing by not being found.
  *
  * ⚠️ TOO LATE IS NO ANSWER.  A claim that ended after the 100 ms had nothing left
  * to stop, and what had arrived by then was the driver's to write.  So each is
@@ -1260,7 +1262,7 @@ struct went {
  * `given' to the kernel when that says, or the claim let go of.
  */
 static struct went
-lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
+lend_and_let_go(uint32_t end, mach_port_t bell, int given)
 {
 	struct went		w = { -1, -1, NULL, NULL, 0, NULL, KERN_FAILURE };
 	struct uros_cap		tok;
@@ -1268,8 +1270,6 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 	struct told		page, t;
 	vm_address_t		target = 0;
 	int64_t			began;
-	int			waits = confined == DEVICE_DMA_UNCONFINED
-					|| physical;
 
 	let_it_go();
 	while (rung(bell, 0))
@@ -1302,18 +1302,18 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
 		w.amiss = "its owner answered for a device that it does not hold";
 	if (w.early != NULL)
 		w.came = not_by(w.early, AGAIN);
-	else if (waits && given == WHEN_IT_WAITS
+	else if (given == WHEN_IT_WAITS
 		 && device_dma_lent_notify(master, edu, bell,
 					   MACH_MSG_TYPE_MAKE_SEND)
 		    != KERN_SUCCESS)
 		w.amiss = "the port was refused";
-	if (w.early == NULL && waits && given != NEVER && w.amiss == NULL)
+	if (w.early == NULL && given != NEVER && w.amiss == NULL)
 		w.amiss = answer_for(page.region, bell);
 	/* The answer brings it back, with the claim still held. */
-	if (w.early == NULL && waits && given != NEVER && w.amiss == NULL)
+	if (w.early == NULL && given != NEVER && w.amiss == NULL)
 		w.late = hunt(page.own, now_ms() + COMES_BACK_MS);
 	let_go_of_it(&tok, &b);
-	if (w.early == NULL && waits && w.late == NULL && w.amiss == NULL) {
+	if (w.early == NULL && w.late == NULL && w.amiss == NULL) {
 		w.late = hunt(page.own, now_ms() + COMES_BACK_MS);
 		if (w.late != NULL && given != NEVER)
 			w.amiss = "that did not bring it back, the claim's end "
@@ -1326,22 +1326,20 @@ lend_and_let_go(uint32_t end, natural_t confined, mach_port_t bell, int given)
  * [8] to [10], [12], [13], [18] to [20], [24] and [25].  Begun again with another page when it was known
  * too late that this one had been let go, or it was had too late, for the
  * device's 100 ms; and when it was not had at all, which happens to one that
- * the kernel takes for itself -- three times over it does not, and where nobody
- * is known to isolate the device that is WRONG.
+ * the kernel takes for itself -- three times over it does not, and that is
+ * WRONG.
  */
 static void
-lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,
-	       int given)
+lent_page_goes(int arm_n, uint32_t end, mach_port_t bell, int given)
 {
 	struct went	w;
 	const char	*how = end == DIE ? "its owner dead"
 			     : end == FREE ? "freed by its owner"
 			     : "withdrawn and freed by its owner";
-	int		waits = confined == DEVICE_DMA_UNCONFINED || physical;
 	int		n, ok, in_time = 0, seen = 0;
 
 	for (n = 0; n < DRIVERS_AN_ARM && !seen; n++) {
-		w = lend_and_let_go(end, confined, bell, given);
+		w = lend_and_let_go(end, bell, given);
 		if (w.kr != KERN_SUCCESS) {
 			arm(0);
 			printf("dma_stop_test: [%d] no page was lent to the device "
@@ -1352,7 +1350,7 @@ lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,
 		seen = in_time && (w.early != NULL ? w.had < IN_TIME_MS
 				   : w.late != NULL || w.amiss != NULL);
 	}
-	if (!seen && !(in_time && waits && w.early == NULL)) {
+	if (!seen && !(in_time && w.early == NULL)) {
 		printf("dma_stop_test: [%d] NOT ASKED -- %s, of %d pages lent to the "
 		       "device none could be looked for within the %d ms it leaves: "
 		       "the last was let go after %lld\n", arm_n, how, n,
@@ -1360,14 +1358,13 @@ lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,
 		return;
 	}
 	if (w.early != NULL) {
-		ok = !waits && w.came == 0 && w.amiss == NULL;
-		arm(ok);
+		arm(0);
 		printf("dma_stop_test: [%d] a page lent to the device, %s with a "
 		       "page under way into it, this task's after %lld ms: %u "
-		       "bytes of what it wrote there changed%s%s\n", arm_n, how,
-		       (long long)w.had, w.came, ok ? "" : " -- WRONG, ",
-		       w.amiss != NULL ? w.amiss : ok ? "" : "it was given out "
-		       "with the device at work in it");
+		       "bytes of what it wrote there changed -- WRONG, %s\n",
+		       arm_n, how, (long long)w.had, w.came,
+		       w.amiss != NULL ? w.amiss : "it was given out with the "
+		       "device at work in it");
 		return;
 	}
 	ok = w.late != NULL && w.amiss == NULL;
@@ -1385,11 +1382,10 @@ lent_page_goes(int arm_n, uint32_t end, natural_t confined, mach_port_t bell,
 
 /*
  * [11]: pages lent to the device and let go of one after another, none answered
- * for, and nothing moved into any.  Where an engine isolates the device none of
- * them waits, and their owner is refused none.
+ * for, and nothing moved into any.
  */
 static void
-a_share_that_waits(natural_t confined, mach_port_t bell)
+a_share_that_waits(mach_port_t bell)
 {
 	struct uros_cap	tok;
 	struct buffer	b;
@@ -1427,10 +1423,8 @@ a_share_that_waits(natural_t confined, mach_port_t bell)
 	}
 	again = tell_the_lender(LEND, &page) && tell_the_lender(FREE, &t);
 	let_go_of_it(&tok, &b);
-	ok = again && in_order
-	     && (confined == DEVICE_DMA_UNCONFINED
-		 ? refused == KERN_NO_ACCESS && waited == n && n != 0
-		 : refused == KERN_SUCCESS && waited == 0);
+	ok = again && in_order && refused == KERN_NO_ACCESS && waited == n
+	     && n != 0;
 	arm(ok);
 	printf("dma_stop_test: [11] %u pages lent to the device and let go of, and "
 	       "their owner %s another (0x%x); %u of them waited for this task, "
@@ -1499,17 +1493,17 @@ lent_pages(natural_t confined)
 		printf("dma_stop_test: [9] no port to be asked at -- WRONG\n");
 		return;
 	}
-	lent_page_goes(8, FREE, confined, bell, NEVER);
-	lent_page_goes(9, FREE, confined, bell, AT_FIRST);
-	lent_page_goes(10, WITHDRAW_AND_FREE, confined, bell, AT_FIRST);
-	a_share_that_waits(confined, bell);
-	lent_page_goes(12, FREE, confined, bell, WHEN_IT_WAITS);
+	lent_page_goes(8, FREE, bell, NEVER);
+	lent_page_goes(9, FREE, bell, AT_FIRST);
+	lent_page_goes(10, WITHDRAW_AND_FREE, bell, AT_FIRST);
+	a_share_that_waits(bell);
+	lent_page_goes(12, FREE, bell, WHEN_IT_WAITS);
 	lent_as_a_whole(confined, bell);
 	as_a_whole = 1;
-	lent_page_goes(24, FREE, confined, bell, AT_FIRST);
+	lent_page_goes(24, FREE, bell, AT_FIRST);
 	as_a_whole = 0;
 	/* The last, for its lender goes with it. */
-	lent_page_goes(13, DIE, confined, bell, AT_FIRST);
+	lent_page_goes(13, DIE, bell, AT_FIRST);
 	let_it_go();
 	(void) mach_port_mod_refs(mach_task_self(), bell,
 				  MACH_PORT_RIGHT_RECEIVE, -1);
@@ -1647,12 +1641,12 @@ at_physical_addresses(natural_t confined)
 	}
 	physical = 1;
 	ends_stopped();
-	lent_page_goes(18, FREE, confined, bell, AT_FIRST);
-	lent_page_goes(19, WITHDRAW_AND_FREE, confined, bell, AT_FIRST);
+	lent_page_goes(18, FREE, bell, AT_FIRST);
+	lent_page_goes(19, WITHDRAW_AND_FREE, bell, AT_FIRST);
 	as_a_whole = 1;
-	lent_page_goes(25, FREE, confined, bell, AT_FIRST);
+	lent_page_goes(25, FREE, bell, AT_FIRST);
 	as_a_whole = 0;
-	lent_page_goes(20, DIE, confined, bell, AT_FIRST);
+	lent_page_goes(20, DIE, bell, AT_FIRST);
 	let_it_go();
 	lent_by_another();
 	physical = 0;

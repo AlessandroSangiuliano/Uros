@@ -1020,8 +1020,8 @@ routine device_dma_map_foreign_ops(
  *  - ISOLATED, an IOMMU being between it and memory, it is granted the buffer and
  *    told of it at `base': the first page there, and the others after it.  A
  *    revocation of the capability, or the buffer's free, takes that away from the
- *    device by itself: a transfer after it is refused by the IOMMU, and is not one
- *    into somebody else's memory;
+ *    device by itself: a transfer that begins after it is refused by the IOMMU,
+ *    and is not one into somebody else's memory;
  *  - not isolated, `identity' says that the device is told each page's physical
  *    address, those of the list.  Nothing takes those back from it.  So the
  *    device is written down with the buffer, and the memory of one that is freed
@@ -1127,7 +1127,14 @@ routine device_framebuffer(
  * Where no engine polices a device, the free of a buffer takes nothing from it.
  * So the memory of one that was lent to it goes back only when the device's
  * driver has said that it is done with it: that no transfer of the device's is
- * under way there, and none will start.  What such a driver does:
+ * under way there, and none will start.
+ *
+ * 🔴 AND WHERE AN ENGINE DOES, THE SAME (#965).  The free takes the buffer out of
+ * the device's reach there, by itself, and that is refused which the device sends
+ * from then on; but a hypervisor's device may have looked its addresses up
+ * before.  QEMU's AHCI disk does so as it takes a request, and wrote seconds
+ * after the memory was somebody else's.  A driver need not know which machine it
+ * is on, nor what its device is told.  What it does:
  *
  *  - it gives a port with device_dma_lent_notify(), once, when it has the
  *    claim.  A message comes there when a buffer lent to the device has been
@@ -1151,11 +1158,6 @@ routine device_framebuffer(
  * is not answered for, the end of its claim answers, when the kernel has
  * stopped the device (#619).  Until then the memory is nobody's, and the
  * buffer counts in the share of the task that owned it.
- *
- * Where an engine polices the device nothing of this happens: the free takes
- * the buffer out of its reach by itself, and no message comes.  But for one that
- * was said to take physical addresses, which may go round the engine: it is asked
- * of as where there is none (#1216).  A driver need not know which it is on.
  *
  * All three are bound to the caller's claim, with KERN_NO_ACCESS for a device
  * that is not its own, and may be called on the driver's port (#964).

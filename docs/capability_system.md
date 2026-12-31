@@ -635,14 +635,18 @@ task lends its buffers to another task's device: ext_server its page cache, to t
 block server's disk. When the owner frees one, or dies, an engine takes it out of
 the device's reach. Without an engine nothing does, and the device cannot be
 stopped for it, since its driver is alive and has other transfers to do: the pages
-went to whoever asked next, with the disk still writing in them. So the kernel
+went to whoever asked next, with the disk still writing in them. And an engine
+refuses what the device sends from then on, which is not all: a hypervisor's device
+may have looked the address up before, as QEMU's AHCI disk does when it takes a
+request, and write there once its turn comes (#965). So, on every machine, the kernel
 writes down which devices were given an address in a buffer, and keeps the memory
 of one that is freed until each of their drivers has said that no transfer of its
 device's is under way there. It asks each of them once, when the buffer is freed,
 and nothing before that. The end of a driver's claim answers for it, once the
-device is stopped. A driver that cannot tell, as after a request that it gave up
-on, does not answer, and the memory stays with nobody; so does what waits for a
-driver that gave no port to be asked at. Withdrawing the buffer's capability
+device is stopped, or out of its domain. A driver that cannot tell, as after a
+request that it gave up on, does not answer, and the memory stays with nobody; so
+does what waits for a driver that gave no port to be asked at. Withdrawing the
+buffer's capability
 changes none of this, for the device knows what it was told. What a driver owes is
 in `<device/device_master.defs>`, at `device_dma_lent_notify`.
 
@@ -1367,7 +1371,8 @@ this is where to look, and what to break to confirm it still works.
 | a device that nothing confines is claimed only on a capability that trusts its driver with that, and one that an engine isolates on any | `dma_stop_test [7]`; the HAL's drivers on a board without an engine, entry 68 | `ablations/619-unconfined-to-anyone`, `619-trust-asked-of-all`, `619-hal-trusts-none` |
 | and has its buffers and its messages where others are isolated | `dma_stop_test [1]`; the boot's `plain MSI` | `ablations/619-unconfined-given-no-buffer`, `619-unconfined-given-no-message`, over `619-widen-edu-uncovered` |
 | a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
-| a buffer lent to a device that nothing polices is nobody's, once freed, until that device's driver is done with it, or has no claim | `dma_stop_test [3]`, `[8]` to `[13]` | `ablations/1196-lent-not-written-down`, `1196-free-does-not-wait`, `1196-driver-not-told`, `1196-port-given-late-not-rung`, `1196-anyone-answers`, `1196-answer-gives-nothing-back`, `1196-revocation-forgets-the-device`, `1196-claims-end-forgets-who-waits`, `1196-claims-end-looks-for-none`, `1196-waiting-in-no-share`; `1196-unstopped-keeps-only-its-own`, over `1196-widen-lent-not-stopped` |
+| a buffer lent to a device is nobody's, once freed, until that device's driver is done with it, or has no claim | `dma_stop_test [3]`, `[8]` to `[13]` | `ablations/1196-lent-not-written-down`, `1196-free-does-not-wait`, `1196-driver-not-told`, `1196-port-given-late-not-rung`, `1196-anyone-answers`, `1196-answer-gives-nothing-back`, `1196-revocation-forgets-the-device`, `1196-claims-end-forgets-who-waits`, `1196-claims-end-looks-for-none`, `1196-waiting-in-no-share`; `1196-unstopped-keeps-only-its-own`, over `1196-widen-lent-not-stopped` |
+| with an engine as without one | the same, on a board with an IOMMU; `blkq_test [11]` | `ablations/965-engine-taken-for-enough`, `965-withdrawn-behind-an-engine`; `965-waits-for-a-claim-that-has-ended`, over `610-widen-release-fails-once` |
 | and the block server answers for its controllers | `cap_test [69]` | `ablations/1196-disk-server-does-not-answer`, `1196-full-handle-keeps-the-gone` |
 | and so is one of chora's disks, a buffer at a time, with another client's requests still going | `dma_stop_test [23]` to `[25]`, `blkq_test [11]` | `ablations/965-whole-loan-not-written-down`, `965-freed-buffer-kept` |
 | who holds a part of a disk has that part, for what it was given it for, and can give out no more | `blkq_test [1]`, `[3]`, `[4]` | `ablations/965-disk-opened-by-anyone`, `965-request-past-the-window`, `965-request-that-wraps`, `965-window-written-for-reading`, `965-window-wider-than-its-own`, `965-window-for-more-than-its-own`, `965-withdrawn-alone` |
