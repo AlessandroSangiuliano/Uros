@@ -693,25 +693,31 @@ bound_devices(void)
 
 /*
  * And with the claim held.  [24] is a value that a client set, and all the others
- * as nobody set them; [25] is a scan, which has no driver to say and must leave
- * the one that it finds: the registry used to be written over whole by each.
+ * as nobody set them, and the device this driver's and not whoever's asks; [25] is
+ * a scan, which has no driver to say and must leave the one that it finds: the
+ * registry used to be written over whole by each.
  */
 static void
 the_hal_keeps_what_it_was_told(void)
 {
 	unsigned int	state = (unsigned int)-1, after = (unsigned int)-1;
-	unsigned int	before = bound_devices(), bound;
+	unsigned int	before = bound_devices(), bound, mine = 0, anothers = 1;
 	kern_return_t	kr, scan;
 
 	kr = hal_report_probe(hal_port, 0, 0, 0, driver_port, HAL_DEV_BOUND);
 	(void) hal_get_device_state(hal_port, 0, 0, 0, &state);
 	bound = bound_devices();
+	(void) hal_is_device_held_by(hal_port, 0, 0, 0, driver_port, &mine);
+	(void) hal_is_device_held_by(hal_port, 0, 0, 0, name_server_port,
+				     &anothers);
 	printf("dma_reclaim:     0:0.0 reported bound by the task that holds it: "
-	       "kr=%d; the HAL says %u of it, and that %u devices are bound "
-	       "where %u were\n", (int)kr, state, bound, before);
+	       "kr=%d; the HAL says %u of it, that it is %s and %s, and that %u "
+	       "devices are bound where %u were\n", (int)kr, state,
+	       mine ? "this task's" : "not this task's",
+	       anothers ? "another's as well" : "nobody else's", bound, before);
 	arm(24, "the HAL says what a driver told it, and of no other device",
 	    kr == KERN_SUCCESS && state == HAL_DEV_BOUND && before == 0
-	    && bound == 1);
+	    && bound == 1 && mine == 1 && anothers == 0);
 	scan = hal_rescan(hal_port);
 	(void) hal_get_device_state(hal_port, 0, 0, 0, &after);
 	printf("dma_reclaim:     a rescan: kr=%d; the HAL says %u of 0:0.0\n",
