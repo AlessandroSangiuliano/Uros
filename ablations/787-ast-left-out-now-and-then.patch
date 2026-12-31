@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #787, #1122
+Takes out: the AST to a bound thread's processor, one time in eight.  The thread waits there for that processor's next timer, as it does on a host that runs the processor late, and bound_ipi_test took nine rounds in twenty for the host's: this passed.
+Accel: tcg,kvm
+Run: --entry 64 300 -smp 2
+Expect: bound_ipi_test: WRONG — X, better than what ran on processor [0-9]+, was left to wait for its timer in round [0-9]+ of [0-9]+: no AST was sent there
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 83cb229c0..58ffc2b5c 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3736,7 +3736,12 @@ thread_setrun(
+ 		     */
+ 		    ast_on(processor->slot_num, ast_flags);
+ #endif
+-		    cause_ast_check(processor);
++		    static unsigned	bound_asts;
++
++		    /* 787-ast-left-out-now-and-then: an idle one has no tick */
++		    if (active == processor->idle_thread ||
++			++bound_asts % 8 != 0)
++			cause_ast_check(processor);
+ 		}
+ 	    }
+ 	}

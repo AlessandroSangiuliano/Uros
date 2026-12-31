@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1122
+Takes out: copyout()'s end -- it writes a byte more than it was asked for, in the caller's memory after the range, at every length but the two that go by a load and a store.  What it was asked for is right, and read back with copyin() it matches.
+Run: --entry 14 900 -smp 4
+Expect: UrMach x86-64: copyout/copyin at 1..129 bytes — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/lib/copy.c b/uros/src/mach_kernel/x86_64/lib/copy.c
+index db0b9a704..065bff3a2 100644
+--- a/uros/src/mach_kernel/x86_64/lib/copy.c
++++ b/uros/src/mach_kernel/x86_64/lib/copy.c
+@@ -193,7 +193,9 @@ copyout(const char *kernel_addr, char *user_addr, vm_size_t nbytes)
+ 	if (!user_range_ok(user_addr, nbytes))
+ 		return TRUE;
+ 
+-	return copy_with_recovery(kernel_addr, user_addr, nbytes);
++	return copy_with_recovery(kernel_addr, user_addr, nbytes == 4 ||
++				  nbytes == 8 || nbytes == 0 ? nbytes :
++				  nbytes + 1);	/* 1122-copyout-one-byte-past */
+ }
+ 
+ /*

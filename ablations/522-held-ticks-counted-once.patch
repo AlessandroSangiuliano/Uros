@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #522, #1122
+Takes out: the count of the ticks that a level held back -- the first is kept, and the ones that come after it while the level lasts are not.  The replay then gives back the one that it was left, the handler runs once, and both agree with the backlog: only what was held says that the rest are lost.
+Run: --entry 14 900 -smp 4
+Expect: — WRONG, of [0-9]+ ticks held, the rest are lost \(#1122\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/spl.c b/uros/src/mach_kernel/x86_64/cpu/spl.c
+index c920bbec5..f5e2e114e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/spl.c
++++ b/uros/src/mach_kernel/x86_64/cpu/spl.c
+@@ -61,7 +61,7 @@ int spl_defer(unsigned vector)
+ 	 * visible in `deferred' against `replayed'.
+ 	 */
+ 	if (vector == LAPIC_TIMER_VECTOR
+-	    && p->pending_ticks < SPL_MAX_PENDING_TICKS)
++	    && p->pending_ticks == 0)	/* 522-held-ticks-counted-once */
+ 		p->pending_ticks++;
+ 
+ 	p->deferred++;

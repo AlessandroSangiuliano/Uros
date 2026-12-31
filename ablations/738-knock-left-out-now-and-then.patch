@@ -1,0 +1,51 @@
+Kind: ablation
+Issue: #738, #1122
+Takes out: the IPI to a halted processor, for one in eight of the wakes that idle_wake_test [wait] makes -- the waker finds HALTED in the word, counts the knock and sends nothing, and the thread runs when something else wakes that processor.  The test took nine rounds in twenty for the host's, and this passed; and of what the processor had taken since, which it read next, an AST that another thread brought was as good as the one left out.
+Run: --entry 72 600 -smp 2
+Expect: idle_wake_test: \[wait\] WRONG — (processor [0-9]+ slept on a wake in 1 of [0-9]+ rounds|X, woken, did not run within [0-9]+ ticks)
+Note: for that test's own wakes and no other's, as 738-halted-not-knocked
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index e9c732f30..7674ef8bc 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -250,6 +250,7 @@ static struct idle_look	idle_look[NCPUS];
+ #endif
+ 
+ static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
++extern int			iw_own_wake;	/* 738-knock-left-out-now-and-then */
+ static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
+ 
+ /*
+@@ -1138,6 +1139,8 @@ machine_idle_wake(int cpu)
+ 		return;
+ 	case IDLE_HALTED:
+ 		wk->knocks++;
++		if (iw_own_wake)	/* 738-knock-left-out-now-and-then */
++			return;
+ 		break;
+ 	default:
+ 		wk->running++;		/* it reads next_thread before it waits */
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
+index 70ff3115c..ae920585d 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
+@@ -122,6 +122,8 @@
+ static processor_t		iw_p;
+ static int			iw_cpu = -1;
+ static int			iw_event;
++int				iw_own_wake;	/* 738-knock-left-out-now-and-then */
++static unsigned			iw_own_wakes;
+ static thread_t			iw_x;
+ static volatile int		iw_ready;
+ static volatile int		iw_ran;
+@@ -404,7 +406,9 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
+ 	c0 = clock_event_ticks(iw_cpu);
+ 	s0 = ipi_asts_sent(master_cpu);
+ 	t0 = rdtsc();
++	iw_own_wake = !window && ++iw_own_wakes % 8 == 0;
+ 	thread_wakeup((event_t) &iw_event);
++	iw_own_wake = 0;
+ 	sent = ipi_asts_sent(master_cpu) != s0;
+ 	if (window) {
+ 		held = iw_in_window;	/* still held, so the wake went inside */
