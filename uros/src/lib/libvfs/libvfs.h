@@ -88,6 +88,16 @@ int             vfs_forget(vfs_fd_t fd);
 ssize_t         vfs_read(vfs_fd_t fd, void *buf, size_t count);
 ssize_t         vfs_write(vfs_fd_t fd, const void *buf, size_t count);
 
+/*
+ * #968: the file `path', all of it, in pages of its own, which the caller gives
+ * back with vm_deallocate(): the HAL's modules and bootstrap's programs come
+ * so.  KERN_SUCCESS; VFS_ERR_FBIG for one of more than `most' bytes,
+ * VFS_ERR_INVAL for an empty one, VFS_ERR_IO for one that did not come whole;
+ * or the reason of vfs_open_rc() or vfs_fstat().  0 and 0, but on success.
+ */
+kern_return_t   vfs_read_whole(const char *path, uint64_t most,
+                               vm_address_t *data, vm_size_t *bytes);
+
 off_t           vfs_lseek(vfs_fd_t fd, off_t offset, int whence);
 
 /*

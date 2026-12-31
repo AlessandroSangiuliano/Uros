@@ -1328,55 +1328,23 @@ pool_read(const char *name)
 static int
 disk_file(const char *path, vm_offset_t *data, mach_msg_type_number_t *len)
 {
-	vfs_stat_t	st;
-	vfs_fd_t	fd;
-	vm_offset_t	buf = 0;
-	uint64_t	done = 0;
-	ssize_t		r;
+	vm_size_t	bytes;
+	kern_return_t	kr = vfs_read_whole(path, CHORA_GIVEN_MODULE_MAX, data,
+					    &bytes);
 
-	*data = 0;
-	*len = 0;
-	fd = vfs_open(path, VFS_O_RDONLY, 0);
-	if (fd == VFS_FD_INVALID) {
-		printf("hal: %s would not open (#964)\n", path);
-		return -1;
-	}
-	if (vfs_fstat(fd, &st) != 0) {
-		printf("hal: %s: no size (#964)\n", path);
-		(void)vfs_close(fd);
-		return -1;
-	}
-	if (st.st_size == 0 || st.st_size > CHORA_GIVEN_MODULE_MAX ||
-	    vm_allocate(mach_task_self(), &buf, (vm_size_t)st.st_size, TRUE)
-	    != KERN_SUCCESS) {
-		printf("hal: %s: %llu bytes, no module's size (#964)\n", path,
-		       (unsigned long long)st.st_size);
-		(void)vfs_close(fd);
-		return -1;
-	}
-	while (done < st.st_size) {
-		r = vfs_read(fd, (char *)buf + done, (size_t)(st.st_size - done));
-		if (r <= 0)
-			break;
-		done += (uint64_t)r;
-	}
-	(void)vfs_close(fd);
-	if (done != st.st_size) {
-		printf("hal: %s: %llu of its %llu bytes read (#964)\n", path,
-		       (unsigned long long)done, (unsigned long long)st.st_size);
-		(void)vm_deallocate(mach_task_self(), buf, (vm_size_t)st.st_size);
-		return -1;
-	}
-	*data = buf;
-	*len = (mach_msg_type_number_t)done;
-	return 0;
+	*len = (mach_msg_type_number_t)bytes;
+	if (kr == KERN_SUCCESS)
+		return 0;
+	printf("hal: %s was not read: 0x%x (#964)\n", path, kr);
+	return -1;
 }
 
 /*
  * #964: the disk's pool `name', HAL_DISK_POOLS<name>/, read the first time it
  * is asked for, as the bundle's is: each file of it, a module whose
  * declaration is read and kept.  A pool the disk does not have is one with
- * no module, and said.  NULL when there is no room for it, said.
+ * no module, and said.  NULL when there is no room for it, said.  The thread's
+ * that reads the disk alone.
  */
 static struct pool *
 pool_read_disk(const char *name)

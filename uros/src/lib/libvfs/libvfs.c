@@ -729,6 +729,46 @@ vfs_stat(const char *path, vfs_stat_t *out)
     return kr;
 }
 
+kern_return_t
+vfs_read_whole(const char *path, uint64_t most, vm_address_t *data,
+               vm_size_t *bytes)
+{
+    vm_address_t  at = 0;
+    uint64_t      done = 0;
+    vfs_stat_t    st;
+    vfs_fd_t      fd;
+    ssize_t       r = 1;
+    kern_return_t kr;
+
+    *data = 0;
+    *bytes = 0;
+    kr = vfs_open_rc(path, VFS_O_RDONLY, 0, &fd);
+    if (kr != KERN_SUCCESS)
+        return kr;
+    kr = vfs_fstat(fd, &st);
+    if (kr == KERN_SUCCESS && st.st_size == 0)
+        kr = VFS_ERR_INVAL;
+    if (kr == KERN_SUCCESS && st.st_size > most)
+        kr = VFS_ERR_FBIG;
+    if (kr == KERN_SUCCESS)
+        kr = vm_allocate(mach_task_self(), &at, (vm_size_t)st.st_size, TRUE);
+    if (kr == KERN_SUCCESS) {
+        /* The file's offset is the descriptor's, and a read may be short. */
+        for (; done < st.st_size && r > 0; done += r > 0 ? (uint64_t)r : 0)
+            r = vfs_read(fd, (char *)at + done, (size_t)(st.st_size - done));
+        if (done != st.st_size) {
+            (void)vm_deallocate(mach_task_self(), at, (vm_size_t)st.st_size);
+            kr = VFS_ERR_IO;
+        }
+    }
+    (void)vfs_close(fd);
+    if (kr == KERN_SUCCESS) {
+        *data = at;
+        *bytes = (vm_size_t)st.st_size;
+    }
+    return kr;
+}
+
 int
 vfs_wait_root(unsigned int limit_ms)
 {
