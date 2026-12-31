@@ -3074,10 +3074,15 @@ a_watch_goes_when_nothing_holds_it(void)
  *
  * Other tasks' requests move the generation on too.  C's name says by how
  * much, and the arm goes round again with that many fewer, up to CT62_ROUNDS
- * times; then, or if C is given another index, it was not asked.
+ * times.  And one of theirs that holds two names at once leaves the free ones
+ * in another order, so that A's index is no longer where it is looked for: the
+ * arm begins again then, with a slot A of its own, up to CT62_TRIES times
+ * (#1123).  It gave up at the first, and was not asked in 242 of a sweep's 649.
  */
 #define CT62_ID		0x9c30ULL
 #define CT62_ROUNDS	8
+#define CT62_TRIES	10
+#define CT62_PAUSE_MS	50		/* between two of them */
 #define CT62_WINDOW	(1u << (MACH_PORT_GEN_BITS - MACH_PORT_GEN_SKIP))
 
 static unsigned int
@@ -3118,8 +3123,16 @@ ct62_give_up(mach_port_t *slot, long n, unsigned int *waits)
     return ct983_family_back(n, waits);
 }
 
+/* What a try that did not come to its question found, for the last line. */
+struct ct62_missed {
+    mach_port_t  na, nc;		/* A's name, and the last C's */
+    unsigned int rounds, asks;
+    int          lost;			/* A's index, or its generation */
+};
+
+/* 1 asked and as it should be, 0 WRONG, both said; -1 not asked. */
 static int
-a_slot_given_a_name_another_had_is_not_taken_for_it(void)
+ct62_try(unsigned int try, struct ct62_missed *missed)
 {
     struct uros_cap  asked[2];
     mach_port_t      t1 = MACH_PORT_NULL, t2 = MACH_PORT_NULL;
@@ -3237,21 +3250,19 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
         return 0;
     }
     if (!met) {
-        ct_line("cap_test: [62] NOT ASKED — no later slot was given the name "
-                "0x%x of the slot given back, in %u round(s) and %u request(s) "
-                "of ours: the last had 0x%x, %s (#1008)\n", (unsigned)na,
-                round > CT62_ROUNDS ? CT62_ROUNDS : round, asks, (unsigned)nc,
-                lost ? "another index, other requests having moved "
-                       "cap_server's names" : "other requests moving its "
-                       "generation each round");
-        return 1;
+        missed->na = na;
+        missed->nc = nc;
+        missed->rounds = round > CT62_ROUNDS ? CT62_ROUNDS : round;
+        missed->asks = asks;
+        missed->lost = lost;
+        return -1;
     }
     if (other == CAP_ERR_UNAUTHORIZED && still == KERN_SUCCESS) {
         ct_line("cap_test: [62] a slot given back, and a later one given its "
-                "name 0x%x in round %u, after %u requests of ours: what was "
-                "asked for on the first was refused to it and to %u slot(s) "
-                "made between, %d, and stays good (#1008)\n", (unsigned)na,
-                round, asks, round, (int)other);
+                "name 0x%x in round %u of try %u, after %u requests of ours: "
+                "what was asked for on the first was refused to it and to %u "
+                "slot(s) made between, %d, and stays good (#1008)\n",
+                (unsigned)na, round, try, asks, round, (int)other);
         return 1;
     }
     ct_line("cap_test: [62] WRONG — a later slot given the name 0x%x of a slot "
@@ -3260,6 +3271,35 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
             "(#1008)\n", (unsigned)na, (int)other, (int)CAP_ERR_UNAUTHORIZED,
             (int)still);
     return 0;
+}
+
+static int
+a_slot_given_a_name_another_had_is_not_taken_for_it(void)
+{
+    struct ct62_missed missed;
+    unsigned int       try, waits;
+    long               f0 = ct983_family();
+    int                r = -1;
+
+    for (try = 1; try <= CT62_TRIES && r < 0; try++) {
+        if (try > 1) {
+            /* The last try's slots go first: each asks after the family. */
+            (void)ct983_family_back(f0, &waits);
+            (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+                                CT62_PAUSE_MS);
+        }
+        r = ct62_try(try, &missed);
+    }
+    if (r >= 0)
+        return r;
+    ct_line("cap_test: [62] NOT ASKED — in %u tries no later slot was given "
+            "the name of the slot given back: the last, 0x%x, in %u round(s) "
+            "and %u request(s) of ours, had 0x%x at the end, %s (#1008)\n",
+            CT62_TRIES, (unsigned)missed.na, missed.rounds, missed.asks,
+            (unsigned)missed.nc, missed.lost
+            ? "other requests having moved cap_server's names"
+            : "other requests moving its generation each round");
+    return 1;
 }
 
 /*
