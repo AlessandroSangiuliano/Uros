@@ -6,20 +6,18 @@ Run: --queue-root ahci --entry 88 300 -smp 4
 Expect: ext2: [^ ]+ holds no ext2 root this server can read \(rc=
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
-index 5e38a8b27..a5c7bdf0c 100644
+index 5e38a8b27..410a49475 100644
 --- a/uros/src/lib/libdriver/disk.c
 +++ b/uros/src/lib/libdriver/disk.c
-@@ -457,10 +457,9 @@ give(struct request *r)
+@@ -457,8 +457,9 @@ give(struct request *r)
  				       ? CAP_OP_DMA_DEVICE_WRITE
  				       : CAP_OP_DMA_DEVICE_READ, r->offset,
  				       r->c.bytes, r->c.segment, &r->c.segments);
 -		if (kr == KERN_RESOURCE_SHORTAGE) {
 -			carry(r);	/* it has no more parts than it may: judge() */
--			return;
--		}
 +		/* ablations/417-page-past-reach-not-carried.patch */
-+		if (kr == KERN_RESOURCE_SHORTAGE)
-+			kr = D_INVALID_SIZE;
- 		if (kr != KERN_SUCCESS) {
- 			finish(r, kr);
++		if (kr == KERN_RESOURCE_SHORTAGE && r->q == NULL) {
++			carry(r);
  			return;
+ 		}
+ 		if (kr != KERN_SUCCESS) {
