@@ -3694,6 +3694,387 @@ test_join_survives_abort(void)
 }
 
 /* ----------------------------------------------------------------
+ * #1233: a thread that has nothing left to wait for, and has not run yet
+ *
+ * A lock that never told it so, a barrier where it could not find it out, and
+ * a barrier and a condition variable destroyed as soon as it has been let go,
+ * while it is still on its way out.  Each is asked with the thread held where
+ * it matters -- thread_info() says that it is asleep in its wait, and it is
+ * suspended there where it must not run -- so that nothing is left to who runs
+ * first.
+ * ---------------------------------------------------------------- */
+
+static int
+joined_in_time(pthread_t th)
+{
+	struct timespec deadline;
+
+	if (getclock(TIMEOFDAY, &deadline) != 0)
+		return pthread_join(th, NULL) == 0;
+	deadline.tv_sec += COND_JOIN_LIMIT_S;
+	return pthread_timedjoin_np(th, NULL, &deadline) == 0;
+}
+
+/*
+ * A reader waits behind a writer that is waiting, since a writer goes first.
+ * This program reads all the while, a writer waits for it until a deadline, and
+ * a reader comes behind that one: when the writer gives up, the reader is let
+ * in beside this program's.
+ */
+#define RWBEHIND_FIRST_MS	100	/* the writer's patience, doubled ... */
+#define RWBEHIND_TRIES		7	/* ... until the reader slept in time */
+
+struct rwbehind {
+	int			ms;
+	int			writer_rc, reader_rc;
+	volatile int		writer_out;
+	volatile mach_port_t	reader;		/* once it is about to wait */
+};
+
+static void *
+thread_rwbehind_writer(void *arg)
+{
+	struct rwbehind *w = arg;
+	struct timespec deadline;
+
+	w->writer_rc = getclock(TIMEOFDAY, &deadline);
+	if (w->writer_rc == 0) {
+		deadline.tv_sec += w->ms / 1000;
+		deadline.tv_nsec += (w->ms % 1000) * 1000000;
+		if (deadline.tv_nsec >= 1000000000) {
+			deadline.tv_nsec -= 1000000000;
+			deadline.tv_sec++;
+		}
+		w->writer_rc = pthread_rwlock_timedwrlock(&test_rwlock,
+							  &deadline);
+		if (w->writer_rc == 0)
+			(void) pthread_rwlock_unlock(&test_rwlock);
+	}
+	w->writer_out = 1;
+	return NULL;
+}
+
+static void *
+thread_rwbehind_reader(void *arg)
+{
+	struct rwbehind *w = arg;
+
+	w->reader = mach_thread_self();
+	w->reader_rc = pthread_rwlock_rdlock(&test_rwlock);
+	if (w->reader_rc == 0)
+		(void) pthread_rwlock_unlock(&test_rwlock);
+	return NULL;
+}
+
+static void
+test_rwlock_writer_gives_up(void)
+{
+	const char *name = "a reader behind a writer that gives up goes on";
+	struct rwbehind w;
+	pthread_t writer, reader;
+	kern_return_t kr = KERN_SUCCESS;
+	int try, asked = 0, back = 1;
+	char buf[128];
+
+	memset(&w, 0, sizeof(w));
+	w.ms = RWBEHIND_FIRST_MS;
+	for (try = 0; try < RWBEHIND_TRIES && !asked; try++, w.ms *= 2) {
+		w.writer_out = 0;
+		w.reader = MACH_PORT_NULL;
+		pthread_rwlock_init(&test_rwlock, NULL);
+		(void) pthread_rwlock_rdlock(&test_rwlock);
+		if (pthread_create(&writer, NULL, thread_rwbehind_writer, &w)
+		    != 0) {
+			test_fail(name, "pthread_create failed (#1233)");
+			return;
+		}
+		/* A writer that waits keeps the next reader out. */
+		while (!w.writer_out &&
+		       pthread_rwlock_tryrdlock(&test_rwlock) == 0) {
+			(void) pthread_rwlock_unlock(&test_rwlock);
+			ownstack_nap();
+		}
+		if (pthread_create(&reader, NULL, thread_rwbehind_reader, &w)
+		    != 0) {
+			(void) pthread_join(writer, NULL);
+			test_fail(name, "pthread_create failed (#1233)");
+			return;
+		}
+		while (w.reader == MACH_PORT_NULL)
+			ownstack_nap();
+		asked = ownstack_settle(w.reader, &kr) == OWNSTACK_BLOCKED &&
+			!w.writer_out;
+		(void) pthread_join(writer, NULL);
+		back = joined_in_time(reader);
+		(void) pthread_rwlock_unlock(&test_rwlock);
+		if (!back) {
+			/* What lets every reader go: a writer that has been. */
+			(void) pthread_rwlock_wrlock(&test_rwlock);
+			(void) pthread_rwlock_unlock(&test_rwlock);
+			(void) pthread_join(reader, NULL);
+			asked = 1;
+		}
+		(void) mach_port_deallocate(mach_task_self(), w.reader);
+		pthread_rwlock_destroy(&test_rwlock);
+	}
+
+	if (!back) {
+		snprintf(buf, sizeof(buf), "the writer gave up (%d), and the "
+			 "reader behind it was asleep %d s later (#1233)",
+			 w.writer_rc, COND_JOIN_LIMIT_S);
+		test_fail(name, buf);
+	} else if (!asked) {
+		printf("  [%d] %s: NOT ASKED — the writer had given up before "
+		       "the reader slept, %d times (#1233)\n", ++test_num, name,
+		       try);
+	} else if (w.writer_rc != ETIMEDOUT || w.reader_rc != 0) {
+		snprintf(buf, sizeof(buf), "the writer was answered %d and the "
+			 "reader %d (#1233)", w.writer_rc, w.reader_rc);
+		test_fail(name, buf);
+	} else
+		test_ok(name);
+}
+
+/*
+ * A barrier for two has any number of threads come to it, two a turn.  One that
+ * was let go by a turn and has not run since must find that it was, whatever
+ * turns have gone by.
+ */
+struct bslept {
+	int			rc;
+	volatile mach_port_t	port;		/* once it is about to wait */
+};
+
+static void *
+thread_bslept(void *arg)
+{
+	struct bslept *b = arg;
+
+	b->port = mach_thread_self();
+	b->rc = pthread_barrier_wait(&test_barrier);
+	return NULL;
+}
+
+/* One more thread, asleep in the wait that `fn' makes: 1, or 0 when it could
+ * not be made to. */
+static int
+bslept_waits(void *(*fn)(void *), struct bslept *b, pthread_t *th)
+{
+	kern_return_t kr = KERN_SUCCESS;
+
+	b->rc = -2;
+	b->port = MACH_PORT_NULL;
+	if (pthread_create(th, NULL, fn, b) != 0)
+		return 0;
+	while (b->port == MACH_PORT_NULL)
+		ownstack_nap();
+	return ownstack_settle(b->port, &kr) == OWNSTACK_BLOCKED;
+}
+
+static void
+test_barrier_two_turns(void)
+{
+	const char *name = "a barrier's waiter asleep for two turns goes on";
+	struct bslept first, second;
+	pthread_t th1, th2;
+	int back, rc1, rc2;
+	char buf[128];
+
+	pthread_barrier_init(&test_barrier, NULL, 2);
+	if (!bslept_waits(thread_bslept, &first, &th1) ||
+	    thread_suspend(first.port) != KERN_SUCCESS) {
+		test_fail(name, "no thread could be held in its wait (#1233)");
+		return;
+	}
+	rc1 = pthread_barrier_wait(&test_barrier);	/* it is let go ... */
+	if (!bslept_waits(thread_bslept, &second, &th2)) {
+		test_fail(name, "no second thread came to wait (#1233)");
+		return;
+	}
+	rc2 = pthread_barrier_wait(&test_barrier);	/* ... and another */
+	(void) pthread_join(th2, NULL);
+	(void) thread_resume(first.port);
+
+	back = joined_in_time(th1);
+	if (!back) {
+		/* A third turn lets it go. */
+		if (bslept_waits(thread_bslept, &second, &th2))
+			(void) pthread_barrier_wait(&test_barrier);
+		(void) pthread_join(th2, NULL);
+		(void) pthread_join(th1, NULL);
+	}
+	if (!back) {
+		snprintf(buf, sizeof(buf), "a turn let it go, it ran after "
+			 "another, and it was asleep %d s later (#1233)",
+			 COND_JOIN_LIMIT_S);
+		test_fail(name, buf);
+	} else if (rc1 != PTHREAD_BARRIER_SERIAL_THREAD ||
+		   rc2 != PTHREAD_BARRIER_SERIAL_THREAD || first.rc != 0 ||
+		   second.rc != 0) {
+		snprintf(buf, sizeof(buf), "the two turns answered %d and %d, "
+			 "and %d and %d (#1233)", rc1, first.rc, rc2,
+			 second.rc);
+		test_fail(name, buf);
+	} else
+		test_ok(name);
+	(void) mach_port_deallocate(mach_task_self(), first.port);
+	(void) mach_port_deallocate(mach_task_self(), second.port);
+	pthread_barrier_destroy(&test_barrier);
+}
+
+/*
+ * The thread that ends a turn destroys the barrier, and gives its memory to
+ * something else, at once: the destroy waits for whoever was let go and is on
+ * its way out, which must not look there afterwards.  POSIX does not ask for
+ * it, and musl's barrier does the same (pthread_barrier.c).  The memory is
+ * given to something that reads as the turn that thread waited for the end of.
+ */
+static volatile mach_port_t	bgone_port;
+
+static void *
+thread_bgone_resume(void *arg)
+{
+	parkabort_nap(PARKABORT_SETTLE_MS);
+	(void) thread_resume(bgone_port);
+	return NULL;
+}
+
+static void
+test_barrier_destroyed_at_once(void)
+{
+	const char *name = "a barrier destroyed as its turn ends is left alone";
+	static const pthread_barrier_t zeros;
+	struct bslept b;
+	pthread_t th, resumer;
+	int rc, rc_destroy, back;
+	char buf[128];
+
+	pthread_barrier_init(&test_barrier, NULL, 2);
+	if (!bslept_waits(thread_bslept, &b, &th) ||
+	    thread_suspend(b.port) != KERN_SUCCESS) {
+		test_fail(name, "no thread could be held in its wait (#1233)");
+		return;
+	}
+	bgone_port = b.port;
+	if (pthread_create(&resumer, NULL, thread_bgone_resume, NULL) != 0) {
+		(void) thread_resume(b.port);
+		test_fail(name, "pthread_create failed (#1233)");
+		return;
+	}
+	rc = pthread_barrier_wait(&test_barrier);
+	rc_destroy = pthread_barrier_destroy(&test_barrier);
+	test_barrier = zeros;
+	(void) pthread_join(resumer, NULL);
+
+	back = joined_in_time(th);
+	if (!back) {
+		/* What it reads there now is another turn. */
+		memset(&test_barrier, 0xff, sizeof(test_barrier));
+		(void) thread_abort(b.port);
+		(void) pthread_join(th, NULL);
+	}
+	if (!back) {
+		snprintf(buf, sizeof(buf), "the thread that was let go went "
+			 "back to sleep on what is there now, %d s ago (#1233)",
+			 COND_JOIN_LIMIT_S);
+		test_fail(name, buf);
+	} else if (rc != PTHREAD_BARRIER_SERIAL_THREAD || rc_destroy != 0 ||
+		   b.rc != 0) {
+		snprintf(buf, sizeof(buf), "the turn answered %d and %d, and "
+			 "the destroy %d (#1233)", rc, b.rc, rc_destroy);
+		test_fail(name, buf);
+	} else
+		test_ok(name);
+	(void) mach_port_deallocate(mach_task_self(), b.port);
+}
+
+/*
+ * Nobody is blocked on a condition variable from the moment a broadcast has let
+ * its waiters go: a wait may name another mutex then, and the variable may be
+ * destroyed and its memory used again, as in the example of POSIX's page of
+ * pthread_cond_destroy().  The waiter is held in its wait until both have been
+ * asked, and leaves what the memory has in it by then as it is.
+ */
+static pthread_cond_t	cgone_cond;
+static pthread_mutex_t	cgone_mtx, cgone_other;
+
+static void *
+thread_cgone(void *arg)
+{
+	struct bslept *b = arg;
+
+	b->port = mach_thread_self();
+	(void) pthread_mutex_lock(&cgone_mtx);
+	b->rc = pthread_cond_wait(&cgone_cond, &cgone_mtx);
+	(void) pthread_mutex_unlock(&cgone_mtx);
+	return NULL;
+}
+
+static void
+test_cond_destroyed_at_once(void)
+{
+	const char *name = "a condition variable is free once all are let go";
+	static const pthread_cond_t zeros;
+	struct timespec now;
+	struct bslept b;
+	pthread_t th, resumer;
+	int rc_other = -1, rc_destroy, back, touched = 0;
+	char buf[160];
+
+	pthread_cond_init(&cgone_cond, NULL);
+	pthread_mutex_init(&cgone_mtx, NULL);
+	pthread_mutex_init(&cgone_other, NULL);
+	if (!bslept_waits(thread_cgone, &b, &th) ||
+	    thread_suspend(b.port) != KERN_SUCCESS) {
+		test_fail(name, "no thread could be held in its wait (#1233)");
+		return;
+	}
+	(void) pthread_mutex_lock(&cgone_mtx);
+	(void) pthread_cond_broadcast(&cgone_cond);
+	(void) pthread_mutex_unlock(&cgone_mtx);
+
+	(void) pthread_mutex_lock(&cgone_other);
+	if (getclock(TIMEOFDAY, &now) == 0)
+		rc_other = pthread_cond_timedwait(&cgone_cond, &cgone_other,
+						  &now);
+	(void) pthread_mutex_unlock(&cgone_other);
+
+	bgone_port = b.port;
+	if (pthread_create(&resumer, NULL, thread_bgone_resume, NULL) != 0) {
+		(void) thread_resume(b.port);
+		test_fail(name, "pthread_create failed (#1233)");
+		return;
+	}
+	rc_destroy = pthread_cond_destroy(&cgone_cond);
+	if (rc_destroy == 0)
+		cgone_cond = zeros;
+	(void) pthread_join(resumer, NULL);
+	back = joined_in_time(th);
+	if (rc_destroy == 0)
+		touched = memcmp(&cgone_cond, &zeros, sizeof(zeros)) != 0;
+
+	if (rc_other != ETIMEDOUT || rc_destroy != 0) {
+		snprintf(buf, sizeof(buf), "with its one waiter let go and not "
+			 "out yet, a wait with another mutex was answered %d, "
+			 "and the destroy %d (#1233)", rc_other, rc_destroy);
+		test_fail(name, buf);
+	} else if (!back || touched || b.rc != 0) {
+		snprintf(buf, sizeof(buf), "the thread that was let go %s, and "
+			 "its wait answered %d (#1233)",
+			 !back ? "did not come back"
+			 : touched ? "wrote where the variable had been"
+			 : "came back", b.rc);
+		test_fail(name, buf);
+	} else
+		test_ok(name);
+	if (back) {
+		pthread_mutex_destroy(&cgone_mtx);
+		pthread_mutex_destroy(&cgone_other);
+	}
+	(void) mach_port_deallocate(mach_task_self(), b.port);
+}
+
+/* ----------------------------------------------------------------
  * #1041: libmach's string functions, the one copy of each libmach.a holds
  * now, as a program on libmach's crt0 links them.  strncat() appends at most
  * n characters and the terminator after them: the copy that ran wrote the
@@ -4078,6 +4459,10 @@ main(int argc, char **argv)
 	test_futex_wait_page_unmapped();
 	test_exit_keeps_own_stack();
 	test_join_survives_abort();
+	test_rwlock_writer_gives_up();			/* #1233 */
+	test_barrier_two_turns();
+	test_barrier_destroyed_at_once();
+	test_cond_destroyed_at_once();
 	test_libmach_strings();				/* #1041 */
 
 	if (pass)

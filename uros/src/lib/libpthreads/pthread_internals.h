@@ -228,8 +228,9 @@ typedef struct _pthread_cond
 	mach_port_t    sem;	     /* Kernel semaphore */
 	struct _pthread_cond *next, *prev;  /* List of condition variables using mutex */
 	struct _pthread_mutex *busy; /* mutex associated with variable */
-	int	       waiters;	     /* Number of threads waiting */
+	int	       waiters;	     /* Threads that have not left their wait */
 	int	       clock;	     /* CLOCK_REALTIME or CLOCK_MONOTONIC */
+	int	       let_go;	     /* Of `waiters', those a signal let go */
 } pthread_cond_t;
 
 /*
@@ -282,8 +283,8 @@ typedef struct _pthread_barrier
 	pthread_lock_t lock;	      /* Internal spinlock */
 	int	       count;	      /* Number of threads required */
 	int	       waiting;	      /* Threads currently blocked */
-	int	       phase;	      /* Toggles to prevent early reuse */
-	mach_port_t    sem;	      /* Semaphore for blocked threads */
+	int	       phase;	      /* One more at each turn */
+	int	       inside;	      /* Waiting, or let go and not out yet */
 } pthread_barrier_t;
 
 /*
