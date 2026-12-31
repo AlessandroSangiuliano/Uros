@@ -1255,23 +1255,7 @@ arm_four_state_of_a_thread_in_a_trap(void)
 
 static mach_port_t		arm_six_port;
 
-/*
- * 🔥 Which processor this is, because it decides what a pass MEANS.
- *
- * SYSRET's fault-at-CPL-0 behaviour is Intel's.  On an AMD part the same
- * instruction with the same non-canonical %rcx faults in ring 3, where a fault
- * is ordinary -- so on AMD this arm passes whether the guard in entry.S is
- * there or not.  Measured, not assumed: with ablations/411-canonical.patch the
- * arm still reported six of six on an AMD model, and the same ablated kernel under
- * `-cpu Skylake-Client' died in a double fault with `instruction: sysret' and
- * the kernel standing on a ring-3 stack.
- *
- * ⚠️ So the vendor goes in the verdict.  A green line that means two different
- * things depending on the host, without saying which, is how a guard gets
- * removed again -- which is exactly what happened to #474's.
- *
- * CPUID leaf 0 is unprivileged and needs no library.
- */
+/* CPUID leaf 0 is unprivileged and needs no library. */
 static void
 cpu_vendor(char out[13])
 {
@@ -1286,15 +1270,52 @@ cpu_vendor(char out[13])
 	out[12] = '\0';
 }
 
+/* Whether this is TCG's processor, by the name a hypervisor gives itself. */
 static int
-is_intel(const char *vendor)
+under_tcg(void)
 {
-	int	i;
+	unsigned int	a, b, c, d;
 
-	for (i = 0; i < 12; i++)
-		if (vendor[i] != "GenuineIntel"[i])
-			return 0;
-	return 1;
+	__asm__ __volatile__("cpuid"
+			     : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+			     : "a"(1), "c"(0));
+	if ((c & (1U << 31)) == 0)
+		return 0;		/* nobody's guest */
+	__asm__ __volatile__("cpuid"
+			     : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+			     : "a"(0x40000000), "c"(0));
+	return b == 0x54474354 && c == 0x43544743 && d == 0x47435447;
+}
+
+/*
+ * 🔥 What a pass of arms six, seventeen and eighteen MEANS, and where (#1123).
+ *
+ * The three have a thread go back to ring 3 at an address that no processor
+ * resumes at, and each goes by IRETQ: one that is started there, one that was
+ * stopped in an interrupt, and, since #1198, one that was given its registers
+ * in a system call.  IRETQ refuses the address at CPL 0, on Intel's processors
+ * and on AMD's, so the kernel looks at it first and gives the thread the fault
+ * itself (#780).  A kernel that does not look stops there: that is what passing
+ * shows, on either vendor's processor, under KVM as on the metal.
+ *
+ * ⚠️ Not under TCG, whose IRETQ takes the address (#518): the thread's next
+ * fetch faults in ring 3, and the same exception comes to the same thread
+ * whether the kernel has looked or not.  There the arm says NOT ASKED.
+ *
+ * It was SYSRET that these lines spoke of, and of whose processor it was: with
+ * such an address SYSRET faults in ring 0 on Intel's and in ring 3 on AMD's,
+ * and arm six went back by it.  No arm does any more.  The check before SYSRET
+ * is asked by ablations/411-canonical.patch, over a widen that brings it one.
+ */
+static int
+looked_before_iretq(const char *tag)
+{
+	if (!under_tcg())
+		return 1;
+	printf("act_test: %s NOT ASKED — whether the kernel looked at that "
+	       "address: this is TCG, whose iretq takes it, and the thread "
+	       "faults in ring 3 all the same (#518, #1123)\n", tag);
+	return -1;
 }
 
 static void *
@@ -1332,26 +1353,16 @@ the_thread_that_returns_badly(void *arg)
  *
  * SYSRET on Intel parts faults when %rcx is not canonical -- AFTER loading the
  * user's stack pointer and BEFORE leaving ring 0, so the fault handler runs at
- * CPL 0 on a stack the caller chose.  That is CVE-2012-0217, and entry.S
- * guards it: the return address is checked and a bad one is sent to the IRETQ
- * path instead.
+ * CPL 0 on a stack the caller chose: that is CVE-2012-0217.  IRETQ refuses the
+ * address as well, at CPL 0 and on the stack that it stands on.  So neither is
+ * tried: every way back to ring 3 looks at the address, and gives the thread
+ * the fault that it would have had there.
  *
- * ⚠️ The guard has never been executed.  Its own comment calls it "a branch
- * never taken" and that is literally true -- nothing in this program, or any
- * other on this target, has ever made the check fail.  Everything past that
- * `jne' is assembled, linked and unproven, which is the shape that cost #453
- * and #459 five defects each.
- *
- * So this arm makes the check fail, deliberately, through the plainest route
- * there is: suspend a thread that is inside a Mach trap, write a non-canonical
- * rip into the frame it will return through, and let the trap finish.
- * `thread_set_state' is an ordinary right on an ordinary thread -- a debugger
- * does this all day -- so nothing here is privileged.
- *
- * ⚠️ What is being tested is OUR branch and what follows it, not the
- * processor's misbehaviour.  The guard diverts before SYSRET ever runs, so the
- * arm does not need the vendor difference and does not run only on the machine
- * nobody has.
+ * This arm makes one of them find such an address, deliberately, through the
+ * plainest route there is: suspend a thread that is inside a Mach trap, write a
+ * non-canonical rip into the frame it will return through, and let the trap
+ * finish.  `thread_set_state' is an ordinary right on an ordinary thread -- a
+ * debugger does this all day -- so nothing here is privileged.
  *
  * 🔴 IT DID SAY "the outcome is the same under TCG and under KVM", AND THAT
  * WAS FALSE.  It was measured, and the two disagreed completely: under KVM the
@@ -1361,16 +1372,12 @@ the_thread_that_returns_badly(void *arg)
  * arm anywhere it could fail -- and the halt it was written to catch was
  * reachable by any task with a thread of its own (#518).
  *
- * 🔑 Which is this comment's own warning, three paragraphs up, landing on this
- * comment: everything past that `jne' was assembled, linked and unproven, and
- * the sentence claiming otherwise is what kept it that way.  A test's
- * description of where it has run is part of the test.
+ * 🔑 A test's description of where it has run is part of the test: under TCG the
+ * arm says now what it does not show (looked_before_iretq(), above).
  *
- * 🔥 And the expected end is not "no fault".  IRETQ refuses that address too;
- * the difference the mitigation buys is WHERE -- kernel stack still in place
- * rather than the caller's.  What has to be true is that the fault belongs to
- * the thread that asked for it: an exception delivered to the task, and a
- * machine still running afterwards.
+ * 🔥 And the expected end is not "no fault".  What has to be true is that the
+ * fault belongs to the thread that asked for it: an exception delivered to the
+ * task, and a machine still running afterwards.
  */
 static int
 arm_six_non_canonical_return(void)
@@ -1476,12 +1483,12 @@ arm_six_non_canonical_return(void)
 	if (kr != KERN_SUCCESS) {
 		/*
 		 * ⚠️ Not a pass.  Refusing the state IS a defensible answer to
-		 * this hazard -- but it is a different one from the guard in
-		 * entry.S, it would leave that guard still unexecuted, and it
-		 * is not what this kernel claims to do.  Reported as itself.
+		 * this hazard -- but it is a different one from the look on the
+		 * way out, it would leave that look unasked, and it is not what
+		 * this kernel claims to do.  Reported as itself.
 		 */
 		printf("act_test: [6] thread_set_state refused a non-canonical "
-		       "rip with %d — the guard in entry.S is still unproven "
+		       "rip with %d — the look on the way out is left unasked "
 		       "— WRONG\n", kr);
 		(void) thread_resume(arm_six_thread);
 		return 0;
@@ -1568,12 +1575,9 @@ arm_six_non_canonical_return(void)
 
 	printf("act_test: [6] a thread told to resume at 0x%llx raised "
 	       "EXC_BAD_INSTRUCTION code %d against itself, and the machine is "
-	       "still running to say so — cpu %s%s\n",
-	       NONCANONICAL, arm_six_code, vendor,
-	       is_intel(vendor) ? ", where an unguarded sysret would have died"
-			        : ", where sysret does not fault at CPL 0: this "
-				  "shows the outcome and not the guard");
-	return 1;
+	       "still running to say so — cpu %s\n",
+	       NONCANONICAL, arm_six_code, vendor);
+	return looked_before_iretq("[6]");
 }
 
 /* ----------------------------------------------------------------
@@ -2729,8 +2733,10 @@ arm_eleven_abort_a_thread_that_keeps_asking(void)
  * ⚠️ The window is a few instructions wide, so a boot rarely meets it: what
  * makes this a test is ablations/687-widen-port-held.patch, which holds the
  * port longer whenever a thread is parked on it and not yet asleep, and says
- * so.  At one processor the status call cannot run while the RPC parks, and
- * a yield follows each, so that the RPCs get to run at all.
+ * so.  At one processor the status call runs while an RPC parks only where the
+ * clock has cut one of the two in half, and a yield follows each, so that the
+ * RPCs get to run at all: five boots there had one look in 2000 RPCs, and the
+ * arm says NOT ASKED (#1123).
  */
 #define ARM12_RPCS		2000
 #define ARM12_REQUEST_ID	1200
@@ -2793,6 +2799,13 @@ arm_twelve_look_at_the_reply_port(void)
 	(void) mach_port_destroy(mach_task_self(), arm_twelve.port);
 	(void) mach_port_destroy(mach_task_self(), arm_twelve.reply_port);
 
+	if (alone) {
+		printf("act_test: [12] NOT ASKED — at one processor a look at "
+		       "the reply port comes between two RPCs, and not as one "
+		       "parks there: %d RPCs, %d looks (#687, #1123)\n",
+		       ARM12_RPCS, looks);
+		return -1;
+	}
 	printf("act_test: [12] %d RPCs shaped for the hot path both ways, with "
 	       "their reply port's status read %d times while they were made: "
 	       "each ended with its own reply (#687)\n", ARM12_RPCS, looks);
@@ -8878,7 +8891,7 @@ arm_seventeen_start_at_a_noncanonical_rip(void)
 	       "resume each time, and the machine is still running to say so "
 	       "— cpu %s (#780)\n", NONCANONICAL, arm_seventeen_code,
 	       arm_seventeen_seen, vendor);
-	return 1;
+	return looked_before_iretq("[17]");
 }
 
 static void *
@@ -8928,9 +8941,10 @@ arm_eighteen_stopped_in_a_trap(void)
 	/*
 	 * ⚠️ Stopped INSIDE ITS LOOP, and asked rather than assumed.  The
 	 * spinner made one system call before it began to spin, and a thread
-	 * stopped inside one leaves through SYSRET, whose check is #518's: the
-	 * arm would pass, and the ablation of trap_common's check would stay
-	 * green without saying why.  A rip in this function's own code means
+	 * stopped inside one leaves by the tail that arm seventeen's leaves by
+	 * (#1198): the arm would pass, and the ablation of trap_common's check
+	 * would stay green without saying why.  A rip in this function's own
+	 * code means
 	 * the thread was stopped where only an interrupt could have stopped it;
 	 * anywhere else, it is let go and stopped again.
 	 */
@@ -9014,7 +9028,7 @@ arm_eighteen_stopped_in_a_trap(void)
 	       "code %d against itself, and the machine is still running to say "
 	       "so — cpu %s (#780)\n", stopped_at, NONCANONICAL,
 	       arm_eighteen_code, vendor);
-	return 1;
+	return looked_before_iretq("[18]");
 }
 
 /* ----------------------------------------------------------------
@@ -15738,7 +15752,11 @@ main(int argc, char **argv)
 	passed += timed(9, arm_nine_refused_create_running);
 	passed += timed(10, arm_ten_abort_an_rpc_with_its_reply_on_the_way);
 	passed += timed(11, arm_eleven_abort_a_thread_that_keeps_asking);
-	passed += timed(12, arm_twelve_look_at_the_reply_port);
+	r = timed(12, arm_twelve_look_at_the_reply_port);
+	if (r < 0)		/* not asked is not passed (arm eight) */
+		arms--;
+	else
+		passed += r;
 	r = timed(13, arm_thirteen_message_to_a_receiver_being_read);
 	if (r == ARM13_NOT_ASKED)	/* not asked is not passed (arm eight) */
 		arms--;
@@ -15957,15 +15975,27 @@ main(int argc, char **argv)
 	 * that caused it, nothing after this line runs.  Everything the other
 	 * arms have to say is already printed by the time it is provoked.
 	 */
-	passed += timed(6, arm_six_non_canonical_return);
+	r = timed(6, arm_six_non_canonical_return);
+	if (r < 0)			/* under TCG: looked_before_iretq() */
+		arms--;
+	else
+		passed += r;
 
 	/*
 	 * And the two IRETQ returns after it (#780), for the same reason: each
 	 * can stop the machine on a kernel without the fix, and does nothing to
 	 * one with it.
 	 */
-	passed += timed(17, arm_seventeen_start_at_a_noncanonical_rip);
-	passed += timed(18, arm_eighteen_stopped_in_a_trap);
+	r = timed(17, arm_seventeen_start_at_a_noncanonical_rip);
+	if (r < 0)
+		arms--;
+	else
+		passed += r;
+	r = timed(18, arm_eighteen_stopped_in_a_trap);
+	if (r < 0)
+		arms--;
+	else
+		passed += r;
 
 	/*
 	 * The last thing arm one is owed, asked now that the two arms after it
