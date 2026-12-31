@@ -38,9 +38,11 @@
  *       worker that made the switch first scrolled VT 2 and left VT 3 live.
  *       VT 1 put back after, as [6] does;
  *   [8] text_sync answers once what was sent before it is drawn (#1100):
- *       gpu_server's count of the chunks its worker took, asked before and
- *       after SYNC_CHUNKS chunks on VT 3, on the screen, and a text_sync --
- *       the count moved by SYNC_CHUNKS at least, or the answer came first;
+ *       gpu_server's count of the chunks its worker has drawn, asked before
+ *       and after SYNC_CHUNKS chunks on VT 3, on the screen, and a text_sync --
+ *       the count moved by SYNC_CHUNKS at least, or the answer came first --
+ *       and after each of SYNC_ALONE more, one at a time, whose text_sync goes
+ *       out once the worker has taken it, with nothing queued behind (#1125);
  *   [9] a capability its manifest does not grant -- VT 2's surface, which
  *       this test only shows -- is refused by cap_server (#204): RESOURCE_GPU
  *       is a type it models, where the tag 'GPU\0' was issued to anyone;
@@ -91,6 +93,8 @@
 #define VT3_CHUNKS	3	/* [7]: with the scroll and the switch, a port queue's 5 */
 #define SCROLL_ROWS	12	/* [7]: as Shift+PgUp scrolls, CONSOLE_SCROLL_STEP */
 #define SYNC_CHUNKS	3	/* [8]: with text_sync, a port queue's 4 of 5 */
+#define SYNC_ALONE	10	/* [8]: and as many by themselves (#1125) */
+#define SYNC_LOOKS	20000	/* [8]: for one to be taken, a few us each */
 #define WAIT_MS		10000
 #define STEP_MS		100
 
@@ -225,6 +229,19 @@ let_go(mach_port_t *h)
 	if (MACH_PORT_VALID(*h))
 		(void)mach_port_deallocate(mach_task_self(), *h);
 	*h = MACH_PORT_NULL;
+}
+
+/* [8]: thirty lines for VT 3, which scroll it; how many bytes they are. */
+static size_t
+thirty_lines(char *big, size_t size, const char *what, unsigned int c)
+{
+	size_t		used = 0;
+	unsigned int	k;
+
+	for (k = 0; k < 30; k++)
+		used += (size_t)snprintf(big + used, size - used,
+					 "vt3 %s %u.%02u\n", what, c, k);
+	return used;
 }
 
 /* gpu_server's counters, on device 1's handle; 0 when read. */
@@ -495,13 +512,18 @@ main(int argc, char **argv)
 	 * the dispatch thread's.  A text_sync answered at once is back with the
 	 * worker on its first chunk, and the count short.  The counters are read
 	 * on device 1's handle, opened for GPU_CAP_DEV_ADMIN (#204).
+	 *
+	 * Then a chunk alone, and its text_sync once the worker has taken it:
+	 * with nothing queued and the chunk half drawn, who waits for the queue
+	 * to be empty and no more answers there (#1125).  A chunk that was
+	 * drawn before this task could ask, as at one processor every one is,
+	 * asks nothing.
 	 */
 	{
 		struct gpu_stats	st;
-		unsigned long long	before = 0, after = 0;
+		unsigned long long	before = 0, after = 0, was;
 		char			big[1024];
-		size_t			used;
-		unsigned int		c, k;
+		unsigned int		c, k, in_hand = 0, early = 0;
 
 		gpu_console_set_active_surface(3);
 		kr = gpu_console_sync();
@@ -510,12 +532,9 @@ main(int argc, char **argv)
 		if (kr == KERN_SUCCESS)
 			before = st.text_render_chunks_processed;
 		for (c = 0; kr == KERN_SUCCESS && c < SYNC_CHUNKS; c++) {
-			for (used = 0, k = 0; k < 30; k++)
-				used += (size_t)snprintf(big + used,
-							 sizeof(big) - used,
-							 "vt3 sync %u.%02u\n",
-							 c, k);
-			gpu_console_puts_surface(3, big, used);
+			gpu_console_puts_surface(3, big,
+						 thirty_lines(big, sizeof(big),
+							      "sync", c));
 		}
 		if (kr == KERN_SUCCESS)
 			kr = gpu_console_sync();
@@ -523,16 +542,58 @@ main(int argc, char **argv)
 			kr = KERN_FAILURE;
 		if (kr == KERN_SUCCESS)
 			after = st.text_render_chunks_processed;
-		if (kr == KERN_SUCCESS && after - before >= SYNC_CHUNKS) {
+		for (c = 0; kr == KERN_SUCCESS && c < SYNC_ALONE; c++) {
+			was = st.text_render_chunks_processed;
+			gpu_console_puts_surface(3, big,
+						 thirty_lines(big, sizeof(big),
+							      "alone", c));
+			for (k = 0; k < SYNC_LOOKS && kr == KERN_SUCCESS &&
+			     st.text_render_chunks_taken == was; k++)
+				if (stats_now(&st) != 0)
+					kr = KERN_FAILURE;
+			if (st.text_render_chunks_taken == was + 1 &&
+			    st.text_render_chunks_processed == was)
+				in_hand++;
+			if (kr == KERN_SUCCESS)
+				kr = gpu_console_sync();
+			if (kr == KERN_SUCCESS && stats_now(&st) != 0)
+				kr = KERN_FAILURE;
+			if (kr == KERN_SUCCESS &&
+			    st.text_render_chunks_processed == was)
+				early++;
+		}
+		if (kr == KERN_SUCCESS && after - before >= SYNC_CHUNKS &&
+		    early == 0) {
 			printf("gpu_test: [8] %u chunks on VT 3, on the screen, "
 			       "and text_sync answered once gpu_server's worker "
-			       "had taken them: its count moved by %llu "
+			       "had drawn them: its count moved by %llu "
 			       "(#1100)\n", SYNC_CHUNKS, after - before);
+			if (in_hand != 0)
+				printf("gpu_test: [8] and once it had drawn "
+				       "one sent alone, %u times of %u asked "
+				       "while it was drawing it (#1125)\n",
+				       in_hand, SYNC_ALONE);
+			else
+				printf("gpu_test: [8] NOT ASKED while the "
+				       "worker was drawing a chunk sent "
+				       "alone: each of %u was drawn before "
+				       "this task could ask\n", SYNC_ALONE);
 			passed++;
-		} else
-			printf("gpu_test: [8] %u chunks on VT 3 and text_sync: "
-			       "gpu_server's count of chunks taken moved by %llu, "
-			       "0x%x -- WRONG\n", SYNC_CHUNKS, after - before, kr);
+		} else {
+			if (kr != KERN_SUCCESS || after - before < SYNC_CHUNKS)
+				printf("gpu_test: [8] %u chunks on VT 3 and "
+				       "text_sync: gpu_server's count of "
+				       "chunks drawn moved by %llu, 0x%x -- "
+				       "WRONG\n", SYNC_CHUNKS, after - before,
+				       kr);
+			if (early != 0)
+				printf("gpu_test: [8] text_sync answered "
+				       "before the one chunk sent before it "
+				       "was drawn, %u times of %u, %u of them "
+				       "asked while gpu_server's worker was "
+				       "drawing it -- WRONG\n", early,
+				       SYNC_ALONE, in_hand);
+		}
 		gpu_console_set_active_surface(1);
 		(void)gpu_console_sync();
 	}
