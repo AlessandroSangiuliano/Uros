@@ -255,10 +255,9 @@ set_target_properties(bootfb_module PROPERTIES
 # ===========================================================================
 #
 # What it asks is disk_probe/, which virtio_blk_probe asks as well, and probe/, which
-# every probe of a driver asks.  What drives
-# the controller is ahci/, which the module that serves disks will be made of too
-# (#966); the registers' names are block_device_server's, for as long
-# as it is there.  Built into modules/probe, a pool that no class of devices has by itself
+# every probe of a driver asks.  What drives the controller is ahci/, which ahci_disks,
+# the module that serves disks, is made of too (#966).  Built into modules/probe, a pool
+# that no class of devices has by itself
 # (#965): the module that serves the same disks is in modules/disk, and of two that
 # declare a device alike the HAL starts neither.  A list that wants the probes says so on
 # the HAL's line, --pool 0x01=probe.
@@ -277,8 +276,7 @@ target_compile_definitions(ahci_probe_module PRIVATE MACH_IPC_COMPAT=0)
 target_include_directories(ahci_probe_module PRIVATE ${CHORA_INCLUDE_DIRS}
   ${CMAKE_CURRENT_SOURCE_DIR}/ahci
   ${CMAKE_CURRENT_SOURCE_DIR}/disk_probe
-  ${CMAKE_CURRENT_SOURCE_DIR}/probe
-  ${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci)
+  ${CMAKE_CURRENT_SOURCE_DIR}/probe)
 
 set_target_properties(ahci_probe_module PROPERTIES
   OUTPUT_NAME "ahci_probe"
@@ -492,8 +490,7 @@ target_compile_options(ahci_disks_module PRIVATE
 target_compile_definitions(ahci_disks_module PRIVATE MACH_IPC_COMPAT=0)
 
 target_include_directories(ahci_disks_module PRIVATE ${CHORA_INCLUDE_DIRS}
-  ${CMAKE_CURRENT_SOURCE_DIR}/ahci
-  ${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci)
+  ${CMAKE_CURRENT_SOURCE_DIR}/ahci)
 
 set_target_properties(ahci_disks_module PROPERTIES
   OUTPUT_NAME "ahci_disks"
