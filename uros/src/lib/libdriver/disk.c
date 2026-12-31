@@ -909,6 +909,8 @@ blkq_S_about(mach_port_t port, blkq_about_t *what)
 	what->is = v->number == 0 ? BLKQ_A_DISK :
 		   v->ours ? BLKQ_UROS_VOLUME : BLKQ_ANOTHERS_VOLUME;
 	memcpy(what->serial, k->serial, sizeof what->serial);
+	what->identity = v->name[v->number == 0 ? BY_SERIAL : BY_ID].id;
+	what->device = the_driver->bdf;
 	return KERN_SUCCESS;
 }
 

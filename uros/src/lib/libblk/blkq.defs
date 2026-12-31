@@ -41,7 +41,7 @@ import "blkq_types.h";
 
 type blkq_cap_t = struct[15] of unsigned64;	/* struct uros_cap */
 type blkq_u64_t = unsigned64 ctype: uint64_t;
-type blkq_about_t = struct[7] of unsigned64;	/* struct blkq_about */
+type blkq_about_t = struct[9] of unsigned64;	/* struct blkq_about */
 
 /*
  * The whole of a disk or a partition, asked on its port, for `ops': CAP_OP_BLK_READ,

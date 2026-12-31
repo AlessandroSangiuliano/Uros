@@ -60,7 +60,6 @@ open_by_messages(const char *name, mach_port_t port, const struct uros_cap *cap)
 	blk_ask_size(port, &rec_size, &capacity);
 	kr = device_open_cap(port, MACH_PORT_NULL, D_READ | D_WRITE, none,
 			     (char *)name, (char *)cap, sizeof *cap, &handle);
-	(void)mach_port_deallocate(mach_task_self(), port);
 	if (kr != KERN_SUCCESS) {
 		printf("blk: '%s' was not opened with a capability for it (kr=%d)\n",
 		       name, kr);
@@ -72,11 +71,10 @@ open_by_messages(const char *name, mach_port_t port, const struct uros_cap *cap)
 	return dev;
 }
 
-struct blk_dev *
-blk_open_cap(mach_port_t name_server_port, mach_port_t device_port, const char *name,
-	     int wait)
+/* What is at `port', which has that name. */
+static struct blk_dev *
+open_at(mach_port_t port, const char *name, mach_port_t device_port)
 {
-	mach_port_t	port = blk_find(name_server_port, name, wait);
 	uint32_t	type = RESOURCE_BLK_DEVICE;
 	uint64_t	ops = CAP_OP_BLK_READ | CAP_OP_BLK_WRITE;
 	struct blk_dev	*dev;
@@ -84,8 +82,6 @@ blk_open_cap(mach_port_t name_server_port, mach_port_t device_port, const char *
 	kern_return_t	kr;
 	int		queued;
 
-	if (!MACH_PORT_VALID(port))
-		return NULL;
 	queued = blk_is_queued(port, &type, &ops);
 	kr = cap_request(type, cap_name_hash(name), ops, 0 /* no expiry */, &cap);
 	/* Another system's partition, which this task's manifest does not say that it may
@@ -94,7 +90,6 @@ blk_open_cap(mach_port_t name_server_port, mach_port_t device_port, const char *
 		kr = cap_request(type, cap_name_hash(name), CAP_OP_VOLUME_READ, 0, &cap);
 	if (kr != KERN_SUCCESS) {
 		printf("blk: no capability for '%s' (kr=%d)\n", name, kr);
-		(void)mach_port_deallocate(mach_task_self(), port);
 		return NULL;
 	}
 	if (queued)
@@ -112,6 +107,28 @@ blk_open_cap(mach_port_t name_server_port, mach_port_t device_port, const char *
 		give_back(cap.cap_id);
 	memset(&cap, 0, sizeof cap);
 	return dev;
+}
+
+struct blk_dev *
+blk_open_cap(mach_port_t name_server_port, mach_port_t device_port, const char *name,
+	     int wait)
+{
+	for (;;) {
+		mach_port_t		port = blk_find(name_server_port, name, wait);
+		mach_port_type_t	is = 0;
+		struct blk_dev		*dev;
+
+		if (!MACH_PORT_VALID(port))
+			return NULL;
+		dev = open_at(port, name, device_port);
+		(void)mach_port_type(mach_task_self(), port, &is);
+		(void)mach_port_deallocate(mach_task_self(), port);
+		if (dev != NULL || !wait || !(is & MACH_PORT_TYPE_DEAD_NAME))
+			return dev;
+		/* The one who waits for a driver to come waits for the next (#968). */
+		printf("blk: the driver of '%s' ended as it was asked for it, and another "
+		       "is waited for (#968)\n", name);
+	}
 }
 
 /*
@@ -154,6 +171,7 @@ blk_lend(struct blk_dev *dev, vm_address_t va, vm_size_t bytes, uint64_t region,
 	if (dev->bd_n_lent == BLK_LENT_MAX || n == 0 || bytes % 4096 != 0)
 		return KERN_INVALID_ARGUMENT;
 	memset(l, 0, sizeof *l);
+	l->region = region;
 	if (dev->bd_way == NULL) {
 		l->pages = malloc(n * sizeof *l->pages);
 		if (l->pages == NULL)

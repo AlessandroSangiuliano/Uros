@@ -23,7 +23,7 @@
 int		blk_is_queued(mach_port_t port, uint32_t *cap_type, uint64_t *all_ops);
 
 /* The disk, or the partition, that `port' is known for, opened by `cap', for what that
- * allows.  The port's send right is this call's to let go of. */
+ * allows. */
 struct blk_dev	*blk_open_queued(const char *name, mach_port_t port,
 				 const struct uros_cap *cap, mach_port_t device_port);
 

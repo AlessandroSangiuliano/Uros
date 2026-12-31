@@ -31,7 +31,9 @@
 
 #define LOOKS		64		/* at the ring before sleeping: a disk takes
 					 * longer than any number of them */
-#define LISTEN_MS	1000		/* and then, whether the driver is there */
+#define LISTEN_MS	100		/* and then, whether the driver is there: nothing
+					 * else says to who sleeps on its ring that it
+					 * has died (#968) */
 
 struct blk_queue {
 	mach_port_t		window;
