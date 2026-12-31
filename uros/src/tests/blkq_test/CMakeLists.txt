@@ -31,7 +31,7 @@ add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/lib/libblk/blkq.defs ${_BQ_OUT}
                         BQ_BLKQ)
 list(APPEND BQ_MIG_GENERATED ${BQ_BLKQ_GENERATED})
 
-add_executable(blkq_test_bin blkq_test.c ${BQ_MIG_GENERATED})
+add_executable(blkq_test_bin blkq_test.c disk_use.c ${BQ_MIG_GENERATED})
 
 target_compile_options(blkq_test_bin PRIVATE
   ${UROS_ARCH_FLAGS} -std=gnu11 -fno-builtin

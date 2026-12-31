@@ -218,6 +218,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   blkq      the harness's verdict, of entry 87's blkq.conf, and blkq_test's fifteen
 #             questions of the queues that chora serves disks by, asked of an AHCI
 #             controller's and of virtio's and passed, all thirty (#965)
+#   volumes   the harness's verdict, of entry 89's volumes.conf, and volume_test's ten
+#             questions of the partitions of chora's disks, all passed; and what the
+#             host reads on those disks after the boot, where another system's
+#             partitions are what they were (#967)
 #   blkfs     the harness's verdict, of entry 88's blkfs.conf: ext_server has the
 #             three disks of --queue-root by their queues, "/" among them, and
 #             xfile_test wrote on the second, was told of the third that a sync
@@ -545,6 +549,10 @@ ENTRIES="
 88 blkfs --queue-root_ahci 1
 88 blkfs --queue-root_virtio_--iommu_intel
 88 blkfs --queue-root_ahci_--iommu_amd
+89 volumes --volume-disks
+89 volumes --volume-disks 1
+89 volumes --volume-disks_--iommu_intel
+89 volumes --volume-disks_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1412,6 +1420,12 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	blkq)	harness_ended "$h" &&
 		grep -aq 'blkq_test: 30 of 30 arms passed' "$f" &&
 		NOTE="blkq_test: 30 of 30 arms passed" ;;
+	# #967: and what the host read on the disks afterwards.
+	volumes) harness_ended "$h" &&
+		grep -aq 'volume_test: 10 of 10 arms passed' "$f" &&
+		grep -aq '^volume-disks: .* before the boot: the same' "$f" &&
+		grep -aq '^volume-disks: what volume_test wrote, .*: there' "$f" &&
+		NOTE="volume_test: 10 of 10 arms passed; other systems' partitions as they were" ;;
 	blkfs)	harness_ended "$h" &&
 		[ "$(grep -acE "^blk: 'serial:UROS-(ROOT|DISK2|DISK3)' is open .* by its queue" "$f")" = 3 ] &&
 		grep -aq 'ext2: mount registered at "/"' "$f" &&

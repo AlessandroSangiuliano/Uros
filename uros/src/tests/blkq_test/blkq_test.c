@@ -68,6 +68,7 @@
 #include "blkq.h"			/* blkq.defs's client half */
 #include "cap_server.h"			/* how many capabilities there are */
 #include "device_master.h"
+#include "disk_use.h"
 
 #define PAGE		4096u
 #define ALL		(CAP_OP_BLK_READ | CAP_OP_BLK_WRITE)
@@ -78,7 +79,6 @@
 #define APART		64u		/* blocks: QEMU makes one read of two of virtio's
 					 * where one begins as the other ends */
 
-static mach_port_t	master;
 static int		asked, passed;
 
 static void
@@ -88,65 +88,7 @@ arm(int ok)
 	passed += ok != 0;
 }
 
-/* ---- the clock, buffers and what is in them ---- */
-
-static int64_t
-now_us(void)
-{
-	static mach_port_t	clk;
-	tvalspec_t		t = { 0, 0 };
-
-	if (clk == MACH_PORT_NULL)
-		(void) host_get_clock_service(mach_host_self(), URMACH_CAP_CLOCK, &clk);
-	(void) clock_get_time(clk, &t);
-	return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
-}
-
-static void
-rest(int ms)
-{
-	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, ms);
-}
-
-/* Pages that a disk may be lent. */
-struct buffer {
-	uint8_t		*va;
-	uint64_t	region;
-	vm_address_t	kva;		/* zero: none, or given back */
-	vm_size_t	size;
-	uint64_t	at;		/* where the first is */
-};
-
-static kern_return_t
-buffer_get(struct buffer *b, unsigned int pages)
-{
-	vm_address_t		kva = 0, uva = 0, *list = NULL;
-	mach_msg_type_number_t	n = 0;
-	kern_return_t		kr;
-
-	memset(b, 0, sizeof *b);
-	kr = device_dma_alloc_sg(master, DEVICE_DMA_NO_BDF, pages, mach_task_self(),
-				 &kva, &uva, &list, &n, &b->region);
-	if (kr != KERN_SUCCESS)
-		return kr;
-	b->va = (uint8_t *)uva;
-	b->kva = kva;
-	b->size = pages * PAGE;
-	b->at = list[0];
-	(void) vm_deallocate(mach_task_self(), (vm_address_t)list, n * sizeof *list);
-	return KERN_SUCCESS;
-}
-
-static kern_return_t
-buffer_put(struct buffer *b)
-{
-	kern_return_t	kr = KERN_SUCCESS;
-
-	if (b->kva != 0)
-		kr = device_dma_free(master, DEVICE_DMA_NO_BDF, b->kva, b->size);
-	b->kva = 0;
-	return kr;
-}
+/* ---- what is in a buffer ---- */
 
 /* What a sector holds, by where it is and who wrote it: no two alike. */
 static void
@@ -208,28 +150,6 @@ window_on(const char *name, uint32_t ops, mach_port_t *w)
 	return open_as(name, name, ops, ops, w);
 }
 
-/* A window with a queue, and one buffer lent to it. */
-struct used {
-	struct blk_queue	*q;
-	struct buffer		b;
-	uint32_t		number;
-};
-
-static kern_return_t
-use(mach_port_t window, unsigned int depth, unsigned int pages, struct used *u)
-{
-	kern_return_t	kr;
-
-	memset(u, 0, sizeof *u);
-	kr = blk_queue_open(window, depth, &u->q);
-	if (kr != KERN_SUCCESS)
-		return kr;
-	kr = buffer_get(&u->b, pages);
-	if (kr == KERN_SUCCESS)
-		kr = blk_queue_lend(u->q, u->b.region, &u->number);
-	return kr;
-}
-
 static kern_return_t
 use_disk_for(uint32_t ops, const char *name, unsigned int depth, unsigned int pages,
 	     struct used *u)
@@ -246,27 +166,6 @@ static kern_return_t
 use_disk(const char *name, unsigned int depth, unsigned int pages, struct used *u)
 {
 	return use_disk_for(ALL, name, depth, pages, u);
-}
-
-static void
-let_go(struct used *u)
-{
-	if (u->q != NULL)
-		blk_queue_close(u->q);
-	(void) buffer_put(&u->b);
-	u->q = NULL;
-}
-
-/* One request, waited for. */
-static kern_return_t
-one(struct used *u, uint32_t op, uint64_t block, uint32_t bytes, uint64_t offset)
-{
-	struct blk_request	r = { .op = op, .buffer = u->number, .offset = offset,
-				      .block = block, .bytes = bytes };
-	struct blk_request	*it = &r;
-	kern_return_t		kr = blk_carry_out(u->q, &it, 1);
-
-	return kr == KERN_SUCCESS ? r.kr : kr;
 }
 
 /* ---- [1] ---- */
