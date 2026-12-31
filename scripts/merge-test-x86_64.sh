@@ -228,6 +228,9 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             xfile_test wrote on the second, was told of the third that a sync
 #             of it had not reached the disk, and was asked both -- where a disk
 #             is not mounted it says NOT ASKED, and "harness" would pass it (#965)
+#   large     the harness's verdict, of entry 90's large.conf: xfile_test wrote in a
+#             file system of 5 GiB past its first four, and the host read it back
+#             there; and a file was made as large as one may be, and no larger (#725)
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -554,6 +557,8 @@ ENTRIES="
 89 volumes --volume-disks 1
 89 volumes --volume-disks_--iommu_intel
 89 volumes --volume-disks_--iommu_amd
+90 large --queue-root_large
+90 large --queue-root_large 1
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1429,12 +1434,21 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		NOTE="volume_test: 10 of 10 arms passed; other systems' partitions as they were" ;;
 	blkfs)	harness_ended "$h" &&
 		[ "$(grep -acE "^blk: '(serial:UROS-(ROOT|DISK3)|part:disk2)' is open .* by its queue" "$f")" = 3 ] &&
-		grep -aqE "^ext2: part:fourth (has 5120 MiB, .* not mounted|is another system's, and is not mounted)" "$f" &&
+		grep -aqE "^ext2: (part:fourth is another system's, and is not mounted|the file system has [0-9]+ blocks of its device's, and there are [0-9]+ )" "$f" &&
+		! grep -aq 'ext2: mount registered at "/mnt/disk1"' "$f" &&
 		grep -aq 'ext2: mount registered at "/"' "$f" &&
 		grep -aqE 'xfile_write: ([0-9]+) of \1 arms passed' "$f" &&
 		grep -aqE 'xfile_unkept: ([0-9]+) of \1 arms passed' "$f" &&
 		grep -aqE 'xfile-verify: ([0-9]+) of \1 checks passed' "$f" &&
 		NOTE="ext_server's three disks by their queues; $(grep -aoE 'xfile_write: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1), $(grep -aoE 'xfile_unkept: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1), $(grep -aoE 'xfile-verify: [0-9]+ of [0-9]+ checks' "$f" | tail -n 1)" ;;
+	# #725: written past 4 GiB, read back there by the host, and no file made larger than
+	# one may be.
+	large)	harness_ended "$h" &&
+		grep -aqE '^xfile_write: ([0-9]+) of \1 arms passed' "$f" &&
+		grep -aqE '^xfile_large: ([0-9]+) of \1 arms passed' "$f" &&
+		grep -aqE '^past-4-gib: ([0-9]+) of \1 checks passed' "$f" &&
+		grep -aqE '^xfile-verify: ([0-9]+) of \1 checks passed' "$f" &&
+		NOTE="$(grep -aoE 'past-4-gib: \[2\] the [0-9]+ blocks .*' "$f" | tail -n 1 | tr -d '\r'); $(grep -aoE 'xfile_large: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1)" ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&

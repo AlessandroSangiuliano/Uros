@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|volume_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|volume_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|xfile_large: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1818,6 +1818,9 @@ must_report 'xfile_write: started' 'xfile_write: \([0-9]* of [0-9]* arms passed\
 must_report 'xfile_unkept: started' 'xfile_unkept: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 	'It waits for ext_server like the other two, and syncs a disk that refuses to write out its own cache: silence is a sync that never came back (#965).' \
 	'xfile_test (unkept)'
+must_report 'xfile_large: started' 'xfile_large: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+	'It waits for ext_server like the other two, and syncs a disk that refuses to write out its own cache: silence is a sync that never came back (#965).' \
+	'xfile_test (large)'
 must_report 'xfile_write: \[1\] wrote' 'xfile-verify: [0-9]* of [0-9]* checks passed' \
 	'The host reads the disk image back after the run with e2fsck and debugfs (#498).  Without that line nobody but the writer has looked, and the writer once reported a clean sync over a file of zeros (#573).'
 must_report 'xfile_write: \[1\] wrote' 'ext2-times: [0-9]* of [0-9]* checks passed' \
@@ -2152,12 +2155,16 @@ while :; do
 		# each, whole and with no table, found by their serial numbers; the
 		# second's is in a partition, found by its name (#967).  And in one of a
 		# fourth there is what ext_server is not to mount: with `ahci' a file
-		# system of 5 GiB, more than it reaches (#725), and with `virtio' one
-		# whose partition is of Linux's type.
+		# system that has more blocks than its partition (#725), and with
+		# `virtio' one whose partition is of Linux's type.
+		# `large' is for entry 90 (#725): the root as with `ahci', and on
+		# virtio's disk, in a partition, a file system of 5 GiB whose first four
+		# have no room (scripts/past_4_gib.py), so that what the boot writes is
+		# past them.
 		QUEUE_ROOT=${2:-}
 		case $QUEUE_ROOT in
-		ahci|virtio)	shift 2 ;;
-		*)		echo "run-x86_64.sh: --queue-root ahci or virtio, not '$QUEUE_ROOT' (#965)" >&2
+		ahci|virtio|large)	shift 2 ;;
+		*)		echo "run-x86_64.sh: --queue-root ahci, virtio or large, not '$QUEUE_ROOT' (#965)" >&2
 				exit 2 ;;
 		esac ;;
 	--probe-net)
@@ -2963,6 +2970,11 @@ fi
 XFILE_DISK=$AHCI_DISK2
 if [ -n "${QUEUE_ROOT:-}" ]; then
 	XFILE_DISK=$DISKDIR/queue-disk2.img
+	QUEUE_DISKS_OF="root disk2 disk3 fourth"
+	if [ "$QUEUE_ROOT" = large ]; then
+		XFILE_DISK=$DISKDIR/queue-large.img
+		QUEUE_DISKS_OF="root large"
+	fi
 	printf '[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n' \
 		> "$DISKDIR/queue-unkept.conf" &&
 	python3 "$REPO/scripts/disk_image.py" first-partition \
@@ -2972,11 +2984,14 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
 		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros disk2 &&
 	case $QUEUE_ROOT in
-	ahci)	rm -f "$DISKDIR/queue-fourth.fs" && truncate -s 5G "$DISKDIR/queue-fourth.fs" &&
-		mke2fs -q -F -t ext2 -b 4096 -N 4096 "$DISKDIR/queue-fourth.fs" &&
+	ahci)	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+			"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-fourth.img" uros fourth 20480 ;;
+	large)	rm -f "$DISKDIR/queue-large.fs" && truncate -s 5G "$DISKDIR/queue-large.fs" &&
+		mke2fs -q -F -t ext2 -b 4096 -N 4096 "$DISKDIR/queue-large.fs" &&
 		python3 "$REPO/scripts/disk_image.py" in-a-gpt \
-			"$DISKDIR/queue-fourth.fs" "$DISKDIR/queue-fourth.img" uros fourth &&
-		rm -f "$DISKDIR/queue-fourth.fs" ;;
+			"$DISKDIR/queue-large.fs" "$DISKDIR/queue-large.img" uros large &&
+		rm -f "$DISKDIR/queue-large.fs" &&
+		python3 "$REPO/scripts/past_4_gib.py" fill "$DISKDIR/queue-large.img" ;;
 	*)	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
 			"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-fourth.img" linux fourth ;;
 	esac || {
@@ -2986,11 +3001,11 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	PROBE_ARGS="$PROBE_ARGS
 	-device ich9-ahci,id=queue1"
 	n=0
-	for disk in root disk2 disk3 fourth; do
+	for disk in $QUEUE_DISKS_OF; do
 		img=$DISKDIR/queue-$disk.img
 		[ $disk = disk3 ] && img=blkdebug:$DISKDIR/queue-unkept.conf:$img
 		case $QUEUE_ROOT$n in
-		ahci0|virtio[123])	dev=ide-hd,bus=queue1.$n ;;
+		ahci0|large0|virtio[123])	dev=ide-hd,bus=queue1.$n ;;
 		*)			dev=virtio-blk-pci,disable-legacy=on,iommu_platform=on ;;
 		esac
 		PROBE_ARGS="$PROBE_ARGS
@@ -3407,6 +3422,7 @@ expected_reports() {
 		'=== ext2 filesystem server' "ext2: ready, entering message loop\\|ext_server' task terminated" \
 		'xfile_read: started'   'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'xfile_write: started'  'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+		'xfile_large: started'  'xfile_large: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'xfile_unkept: started' 'xfile_unkept: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'chora_test: started'   'chora_test: [0-9]* of [0-9]* arms passed' \
 		'bootfb_test: started'  'bootfb_test: [0-9]* of [0-9]* arms passed' \
@@ -3637,6 +3653,11 @@ XFILE_PATH=$(sed -n 's/^xfile_write: \[1\] wrote [0-9]* bytes to \([^ ]*\) in .*
 if [ -n "$XFILE_PATH" ]; then
 	case "$XFILE_PATH" in
 	/mnt/disk2/*)
+		# #725: first, for it puts back what said that there was no room.
+		if [ "${QUEUE_ROOT:-}" = large ]; then
+			python3 "$REPO/scripts/past_4_gib.py" check "$XFILE_DISK" \
+				"${XFILE_PATH#/mnt/disk2}" 2>&1 | tee -a "$LOG" || true
+		fi
 		python3 "$REPO/scripts/xfile-verify.py" "$XFILE_DISK" \
 			"${XFILE_PATH#/mnt/disk2}" --writer x86_64 2>&1 \
 			| tee -a "$LOG" || true

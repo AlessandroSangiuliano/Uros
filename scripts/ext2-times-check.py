@@ -38,7 +38,6 @@ import os
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
 sys.dont_write_bytecode = True		# nothing left in scripts/
@@ -73,67 +72,64 @@ def main(argv):
     if part is None:
         print(f"ext2-times: {image} has no file system to check")
         return 2
-    pstart, pcount = part
+    fs = disk_image.in_place(image, part[0])
 
     failed = 0
-    with tempfile.TemporaryDirectory(prefix="ext2-times-") as tmp:
-        fs = os.path.join(tmp, "part.img")
-        disk_image.copy_out(image, pstart, pcount, fs)
-        with open(fs, "rb") as f:
-            f.seek(1024)
-            sb = f.read(1024)
-        if len(sb) != 1024:
-            print("ext2-times: the partition is too short for a superblock")
-            return 2
-        mtime, wtime = struct.unpack_from("<II", sb, 44)
-        magic, state = struct.unpack_from("<HH", sb, 56)
-        if magic != EXT2_SUPER_MAGIC:
-            print(f"ext2-times: no ext2 superblock (magic 0x{magic:04x})")
-            return 2
+    with open(image, "rb") as f:
+        f.seek(part[0] * disk_image.SECTOR + 1024)
+        sb = f.read(1024)
+    if len(sb) != 1024:
+        print("ext2-times: the partition is too short for a superblock")
+        return 2
+    mtime, wtime = struct.unpack_from("<II", sb, 44)
+    magic, state = struct.unpack_from("<HH", sb, 56)
+    if magic != EXT2_SUPER_MAGIC:
+        print(f"ext2-times: no ext2 superblock (magic 0x{magic:04x})")
+        return 2
 
-        lo, hi = start - MARGIN, end + MARGIN
-        window = f"the boot ran from {utc(start)} to {utc(end)}"
+    lo, hi = start - MARGIN, end + MARGIN
+    window = f"the boot ran from {utc(start)} to {utc(end)}"
 
-        if lo <= mtime <= hi:
-            print(f"ext2-times: [1] the mount time is {utc(mtime)}, within "
-                  f"the boot -- set by the mount (#290)")
-        else:
-            failed += 1
-            said = "never set" if mtime == 0 else utc(mtime)
-            print(f"ext2-times: [1] WRONG — the mount time is {said}, and "
-                  f"{window} (#290)")
+    if lo <= mtime <= hi:
+        print(f"ext2-times: [1] the mount time is {utc(mtime)}, within "
+              f"the boot -- set by the mount (#290)")
+    else:
+        failed += 1
+        said = "never set" if mtime == 0 else utc(mtime)
+        print(f"ext2-times: [1] WRONG — the mount time is {said}, and "
+              f"{window} (#290)")
 
-        if lo <= wtime <= hi and wtime >= mtime:
-            print(f"ext2-times: [2] the write time is {utc(wtime)}, within "
-                  f"the boot and not before the mount (#290)")
-        else:
-            failed += 1
-            print(f"ext2-times: [2] WRONG — the write time is {utc(wtime)} "
-                  f"and the mount time {utc(mtime)}, and {window} (#290)")
+    if lo <= wtime <= hi and wtime >= mtime:
+        print(f"ext2-times: [2] the write time is {utc(wtime)}, within "
+              f"the boot and not before the mount (#290)")
+    else:
+        failed += 1
+        print(f"ext2-times: [2] WRONG — the write time is {utc(wtime)} "
+              f"and the mount time {utc(mtime)}, and {window} (#290)")
 
-        is_clean = (state & EXT2_VALID_FS) != 0
-        if is_clean == clean:
-            print(f"ext2-times: [3] the volume is "
-                  f"{'clean' if clean else 'in use'} (state 0x{state:04x}), "
-                  f"as a boot that {'unmounted' if clean else 'did not unmount'} "
-                  f"leaves it (#284)")
-        else:
-            failed += 1
-            print(f"ext2-times: [3] WRONG — the volume is "
-                  f"{'clean' if is_clean else 'in use'} (state 0x{state:04x}), "
-                  f"after a boot that "
-                  f"{'unmounted' if clean else 'did not unmount'} (#284)")
+    is_clean = (state & EXT2_VALID_FS) != 0
+    if is_clean == clean:
+        print(f"ext2-times: [3] the volume is "
+              f"{'clean' if clean else 'in use'} (state 0x{state:04x}), "
+              f"as a boot that {'unmounted' if clean else 'did not unmount'} "
+              f"leaves it (#284)")
+    else:
+        failed += 1
+        print(f"ext2-times: [3] WRONG — the volume is "
+              f"{'clean' if is_clean else 'in use'} (state 0x{state:04x}), "
+              f"after a boot that "
+              f"{'unmounted' if clean else 'did not unmount'} (#284)")
 
-        # In English whatever the host speaks: the words are what is looked for.
-        fsck = subprocess.run(["e2fsck", "-fn", fs], capture_output=True,
-                              text=True, env=dict(os.environ, LC_ALL="C"))
-        said = fsck.stdout + fsck.stderr
-        future = [l for l in said.splitlines() if "in the future" in l]
-        if not future:
-            print("ext2-times: [4] e2fsck -fn finds no time in the future")
-        else:
-            failed += 1
-            print(f"ext2-times: [4] WRONG — e2fsck -fn: {future[0].strip()}")
+    # In English whatever the host speaks: the words are what is looked for.
+    fsck = subprocess.run(["e2fsck", "-fn", fs], capture_output=True,
+                          text=True, env=dict(os.environ, LC_ALL="C"))
+    said = fsck.stdout + fsck.stderr
+    future = [l for l in said.splitlines() if "in the future" in l]
+    if not future:
+        print("ext2-times: [4] e2fsck -fn finds no time in the future")
+    else:
+        failed += 1
+        print(f"ext2-times: [4] WRONG — e2fsck -fn: {future[0].strip()}")
 
     print(f"ext2-times: {4 - failed} of 4 checks passed")
     return 1 if failed else 0

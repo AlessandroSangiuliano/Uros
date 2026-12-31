@@ -7,11 +7,12 @@
 # or a file system made a partition (run-x86_64.sh --queue-root, #965, #967):
 #
 #   scripts/disk_image.py first-partition IMAGE OUT
-#   scripts/disk_image.py in-a-gpt FILESYSTEM OUT uros|linux NAME
+#   scripts/disk_image.py in-a-gpt FILESYSTEM OUT uros|linux NAME [SECTORS]
 #
 # The first writes what the first partition of IMAGE holds to OUT, which is then a whole disk
 # with a file system and no table.  The second makes OUT a disk with a GPT that sfdisk writes,
-# whose one partition, of Uros's type or of Linux's, is what FILESYSTEM holds.
+# whose one partition, of Uros's type or of Linux's, is what FILESYSTEM holds, or no more of it
+# than SECTORS.
 #
 #   scripts/disk_image.py ext2-partitions IMAGE...
 #
@@ -77,6 +78,12 @@ def file_system(image):
     return None
 
 
+def in_place(image, start):
+    """The file system that begins at sector `start' of IMAGE, as e2fsprogs' programs take
+    its name: a copy of one of 5 GiB is not made to read a file of it (#725)."""
+    return f"{image}?offset={start * SECTOR}" if start else image
+
+
 def copy_out(image, start, count, out):
     with open(image, "rb") as src, open(out, "wb") as dst:
         src.seek(start * SECTOR)
@@ -90,8 +97,10 @@ def copy_out(image, start, count, out):
     return True
 
 
-def in_a_gpt(fs, out, kind, name):
+def in_a_gpt(fs, out, kind, name, sectors=None):
     size = os.path.getsize(fs)
+    if sectors is not None:
+        size = min(size, int(sectors) * SECTOR)
     with open(out, "wb") as f:
         f.truncate(2048 * SECTOR + size + 1024 * 1024)
     r = subprocess.run(["sfdisk", "--quiet", "--no-reread", out], capture_output=True, text=True,
@@ -102,7 +111,7 @@ def in_a_gpt(fs, out, kind, name):
     # What is not zero, so that a large one takes no more room than it did.
     with open(fs, "rb") as src, open(out, "r+b") as dst:
         for at in range(0, size, 1 << 20):
-            chunk = src.read(1 << 20)
+            chunk = src.read(min(1 << 20, size - at))
             if chunk.strip(b"\0"):
                 dst.seek(2048 * SECTOR + at)
                 dst.write(chunk)
@@ -113,11 +122,11 @@ def main(argv):
     if len(argv) > 1 and argv[1] == "ext2-partitions":
         print(sum(ext2_partitions(image) for image in argv[2:]))
         return 0
-    if len(argv) == 6 and argv[1] == "in-a-gpt" and argv[4] in TYPES:
+    if len(argv) in (6, 7) and argv[1] == "in-a-gpt" and argv[4] in TYPES:
         return in_a_gpt(*argv[2:])
     if len(argv) != 4 or argv[1] != "first-partition":
         print("usage: disk_image.py first-partition IMAGE OUT\n"
-              "       disk_image.py in-a-gpt FILESYSTEM OUT uros|linux NAME\n"
+              "       disk_image.py in-a-gpt FILESYSTEM OUT uros|linux NAME [SECTORS]\n"
               "       disk_image.py ext2-partitions IMAGE...", file=sys.stderr)
         return 2
     part = first_partition(argv[2])
