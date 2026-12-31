@@ -660,8 +660,10 @@ mapfile -t SCREEN < <(for p in "${EXPANDED[@]}"; do header "$p" Screen; done)
 # with that script of the arm's own tree, its build in UROS_BUILD_DIR and
 # its arm's accelerator, --kvm under KVM and --tcg under TCG (#1118), and
 # Expect: is matched against what it printed, and the log of a boot it made
-# through run-x86_64.sh beside it (#1102).  For what no single run's log can
-# show: a run interrupted, and what it left behind.
+# through run-x86_64.sh beside it (#1102).  Other files that it keeps go in a
+# directory of its own beside that log, whose name it has in UROS_X86_64_LOG
+# (#975).  For what no single run's log can show: a run interrupted, and what it
+# left behind.
 mapfile -t SCRIPT < <(for p in "${EXPANDED[@]}"; do header "$p" Script; done)
 [ ${#SCREEN[@]} -gt 0 ] && [ ${#SCRIPT[@]} -gt 0 ] &&
 	die 2 "the patches have both Screen: and Script: lines: an arm is run one way"

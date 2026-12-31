@@ -349,6 +349,10 @@
 #              was asked, and held, is a pass where no row is long enough for
 #              the log; an answer is looked for after the typing; and an option
 #              that the run would not look at is refused; nothing is booted
+#   scriptfiles  a Script: of ablate.sh's that keeps files keeps them beside its
+#              arm's log, which is where a sweep's job uploads them from, and
+#              boot-log-disk-x86_64.sh its image and disks elsewhere (#975);
+#              nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
 # ASKED.  The boots are entry 6's, which halts once its own test has ended --
@@ -386,9 +390,13 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,boardcpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,boardcpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays,scriptfiles
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
+# #975: run as a Script: of ablate.sh, which names the arm's own log in
+# UROS_X86_64_LOG (#591), its files go beside that log, as the merge test's do:
+# a sweep's job uploads what is there, and the runner's home goes with it.
+[ -z "${UROS_X86_64_LOG:-}" ] || OUT=${UROS_X86_64_LOG%.log}-lifecycle
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -5001,6 +5009,58 @@ if wanted screensays; then
 		say "screensays stops" "--freeze: at the monitor before the wait, and the stop $sc_ms ms after the text at the fourth of seven" PASS
 	else
 		say "screensays stops" "--freeze: at the monitor before the wait in $sc_first runs of 7, and the stop $sc_ms ms after the text at the fourth, where 2 are asked ($SC/stops)" WRONG
+	fi
+fi
+
+# ── scriptfiles ───────────────────────────────────────────────────────
+# #975: a Script: of ablate.sh's that keeps files keeps them beside its arm's
+# log, which it is told in UROS_X86_64_LOG: that is what a sweep's job uploads.
+# This script and census-release-check.sh kept theirs in the home directory,
+# which stayed on the runner, and boot-log-disk-x86_64.sh in the arm's build,
+# which ablate.sh takes away as it ends: 36 of the .out files of the sweep of
+# 22/11 name files that nobody has.  Each is run as ablate.sh runs it, but with a
+# home of this check's own and a qemu that does not start, and is asked for a
+# directory beside that log and for nothing at home.  boot-log-disk's image and
+# disks are to be in the build all the same: they are two hundred megabytes.
+if wanted scriptfiles; then
+	SF=$OUT/scriptfiles
+	mkdir -p "$SF/home"
+	no_qemu "$SF/bin"
+	sf_builds=$(ls "$BUILD/log-disk" 2>/dev/null)
+	for k in "lifecycle harness-lifecycle-check.sh --only sweepsays" \
+		"census-release census-release-check.sh" "log-disk boot-log-disk-x86_64.sh"; do
+		read -r dir tool args <<< "$k"
+		# shellcheck disable=SC2086
+		HOME=$SF/home PATH=$SF/bin:$PATH UROS_X86_64_LOG=$SF/arm.log \
+			timeout 300 "$REPO/scripts/$tool" $args > "$SF/$dir.out" 2>&1
+		rc=$?
+		left=""
+		[ -d "$SF/arm-$dir" ] || left="; no directory of its own beside the arm's log"
+		[ ! -e "$SF/home/uros-tests" ] ||
+			left="$left; at home: $(cd "$SF/home/uros-tests" && ls -d ./*/* | tr '\n' ' ')"
+		rm -rf "$SF/home/uros-tests"
+		if [ -n "$left" ]; then
+			say "scriptfiles $tool" "as a Script:, told its arm's log, it ended by $rc$left ($SF/$dir.out)" WRONG
+		else
+			say "scriptfiles $tool" "as a Script:, its files beside its arm's log, and none at home" PASS
+		fi
+	done
+	sf_beside=$(find "$SF/arm-log-disk" -name '*.img' -o -name '*.iso' -o -name 'log-after-*' 2>/dev/null | wc -l)
+	sf_built=0
+	for d in "$BUILD"/log-disk/*/; do
+		[ -d "$d" ] || continue
+		grep -qxF "$(basename "$d")" <<< "$sf_builds" && continue
+		sf_built=$((sf_built + $(find "$d" -name '*.img' -o -name '*.iso' | wc -l)))
+		drop_images "$d"
+		rmdir "$d" 2>/dev/null
+	done
+	drop_images "$SF/arm-log-disk"
+	if [ "$sf_beside" != 0 ]; then
+		say "scriptfiles images" "boot-log-disk-x86_64.sh left $sf_beside images beside its arm's log, where a sweep's job would upload them" WRONG
+	elif [ "$sf_built" = 0 ]; then
+		say "scriptfiles images" "boot-log-disk-x86_64.sh made no image: $(tail -n 1 "$SF/log-disk.out" | cut -c1-150) ($SF/log-disk.out)" "NOT ASKED"
+	else
+		say "scriptfiles images" "boot-log-disk-x86_64.sh's image and disks, $sf_built files, in the build and not beside its arm's log" PASS
 	fi
 fi
 

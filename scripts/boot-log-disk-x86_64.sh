@@ -22,7 +22,9 @@
 # Usage:  scripts/boot-log-disk-x86_64.sh [-o DIR] [--kvm|--tcg] [-smp N]
 #             [--ports A,B,C] [--boots N] [BUDGET]
 #   -o DIR   where the image, the disks and the log go (a NEW directory;
-#            default: the build's log-disk/<date-time>)
+#            default: the build's log-disk/<date-time>; as a Script: of
+#            ablate.sh the log and what is read off the disks go beside the
+#            arm's log, and the image and the disks to the default)
 #   --ports  the AHCI ports of the three disks, in order (default 0,1,2);
 #            lapsus has them on 0, 3 and 5, with the ports between empty
 #   --boots  boots one after another on the same disks (default 1): the Nth
@@ -76,6 +78,16 @@ done
 [ "$P0" != "$P1" ] && [ "$P0" != "$P2" ] && [ "$P1" != "$P2" ] ||
 	{ echo "boot-log-disk: --ports names one port twice: $PORTS" >&2; exit 2; }
 
+# #975: run as a Script: of ablate.sh, which names the arm's own log in
+# UROS_X86_64_LOG (#591), what it says goes beside that log, where a sweep's job
+# uploads it from.  The image and the disks, two hundred megabytes, stay in the
+# arm's build, and go with it.
+IMG=""
+if [ -z "$OUT" ] && [ -n "${UROS_X86_64_LOG:-}" ]; then
+	OUT=${UROS_X86_64_LOG%.log}-log-disk
+	IMG=$BUILD/log-disk/$(date +%Y%m%d-%H%M%S)
+fi
+
 for cmd in qemu-system-x86_64 sfdisk mke2fs e2fsck debugfs truncate dd md5sum xorriso; do
 	command -v "$cmd" >/dev/null || { echo "boot-log-disk: $cmd is missing" >&2; exit 2; }
 done
@@ -94,13 +106,15 @@ run_lock_take boot-log-disk || exit 2
 [ -n "$OUT" ] || OUT=$BUILD/log-disk/$(date +%Y%m%d-%H%M%S)
 [ ! -e "$OUT" ] || { echo "boot-log-disk: $OUT already exists: give a new directory" >&2; exit 2; }
 mkdir -p "$OUT" || exit 2
+IMG=${IMG:-$OUT}
+mkdir -p "$IMG" || exit 2
 
 LABEL=$(sed -n 's/^UROS_LOG_LABEL:STRING=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
 [ -n "$LABEL" ] || { echo "boot-log-disk: no UROS_LOG_LABEL in $BUILD/CMakeCache.txt" >&2; exit 2; }
 
 # The image: the log bundle, -b with the budget as its deadline.
 UROS_BUILD_DIR=$BUILD "$REPO/scripts/make-baremetal-x86_64.sh" --log \
-	-o "$OUT/log.iso" --entry "-b reset_after=$BUDGET" > "$OUT/iso.txt" 2>&1 || {
+	-o "$IMG/log.iso" --entry "-b reset_after=$BUDGET" > "$OUT/iso.txt" 2>&1 || {
 	echo "boot-log-disk: the image could not be made, see $OUT/iso.txt" >&2; exit 2; }
 
 SECT=512
@@ -114,35 +128,35 @@ part() {
 
 # Disk 0, Windows's: two NTFS entries over zeros, which the block server does
 # not publish (it publishes 0x83 and 0x82 alone).
-truncate -s 64M "$OUT/disk0-ntfs.img"
-sfdisk --quiet "$OUT/disk0-ntfs.img" <<EOF || exit 2
+truncate -s 64M "$IMG/disk0-ntfs.img"
+sfdisk --quiet "$IMG/disk0-ntfs.img" <<EOF || exit 2
 label: dos
 start=$START, size=40960, type=7
 type=7
 EOF
 
 # Disk 1, the Linux that runs there: an ext4 root and a swap.
-truncate -s 128M "$OUT/disk1-linux.img"
-sfdisk --quiet "$OUT/disk1-linux.img" <<EOF || exit 2
+truncate -s 128M "$IMG/disk1-linux.img"
+sfdisk --quiet "$IMG/disk1-linux.img" <<EOF || exit 2
 label: dos
 start=$START, size=196608, type=83
 type=82
 EOF
-part "$OUT/root.part" 196608 -t ext4 -L linuxroot || exit 2
-dd if="$OUT/root.part" of="$OUT/disk1-linux.img" bs=$SECT seek=$START conv=notrunc status=none
+part "$IMG/root.part" 196608 -t ext4 -L linuxroot || exit 2
+dd if="$IMG/root.part" of="$IMG/disk1-linux.img" bs=$SECT seek=$START conv=notrunc status=none
 
 # Disk 2, the one given to Uros: the log partition, as lapsus's was made.
-truncate -s 64M "$OUT/disk2-log.img"
-sfdisk --quiet "$OUT/disk2-log.img" <<EOF || exit 2
+truncate -s 64M "$IMG/disk2-log.img"
+sfdisk --quiet "$IMG/disk2-log.img" <<EOF || exit 2
 label: dos
 start=$START, type=83
 EOF
-part "$OUT/log.part" $(( 64 * 2048 - START )) -t ext2 -b 4096 -I 256 -r 1 \
+part "$IMG/log.part" $(( 64 * 2048 - START )) -t ext2 -b 4096 -I 256 -r 1 \
 	-O none,filetype -L "$LABEL" || exit 2
-dd if="$OUT/log.part" of="$OUT/disk2-log.img" bs=$SECT seek=$START conv=notrunc status=none
-rm -f "$OUT/root.part" "$OUT/log.part"
+dd if="$IMG/log.part" of="$IMG/disk2-log.img" bs=$SECT seek=$START conv=notrunc status=none
+rm -f "$IMG/root.part" "$IMG/log.part"
 
-md5sum "$OUT"/disk*.img > "$OUT/md5-before.txt"
+md5sum "$IMG"/disk*.img > "$OUT/md5-before.txt"
 
 ACCEL="-accel tcg"
 [ "$KVM" = 1 ] && ACCEL="-enable-kvm"
@@ -156,13 +170,13 @@ while [ $b -le "$BOOTS" ]; do
 	LOG=$OUT/serial-$b.log
 	# shellcheck disable=SC2086
 	qemu-system-x86_64 -cpu max $ACCEL -smp "$SMP" -m 1G \
-		-cdrom "$OUT/log.iso" -boot d \
+		-cdrom "$IMG/log.iso" -boot d \
 		-device ich9-ahci,id=ahci0 \
-		-drive if=none,id=d0,file="$OUT/disk0-ntfs.img",format=raw \
+		-drive if=none,id=d0,file="$IMG/disk0-ntfs.img",format=raw \
 		-device ide-hd,drive=d0,bus=ahci0.$P0 \
-		-drive if=none,id=d1,file="$OUT/disk1-linux.img",format=raw \
+		-drive if=none,id=d1,file="$IMG/disk1-linux.img",format=raw \
 		-device ide-hd,drive=d1,bus=ahci0.$P1 \
-		-drive if=none,id=d2,file="$OUT/disk2-log.img",format=raw \
+		-drive if=none,id=d2,file="$IMG/disk2-log.img",format=raw \
 		-device ide-hd,drive=d2,bus=ahci0.$P2 \
 		-display none -monitor none -serial file:"$LOG" -no-reboot \
 		> "$OUT/qemu-$b.out" 2>&1 &
@@ -202,8 +216,8 @@ while [ $b -le "$BOOTS" ]; do
 	# The log partition as the boot left it, read as Linux would: e2fsck, and
 	# the file bootlog made.  The partition is mounted AT /log, so bootlog's
 	# /log/boot-N.txt is the partition's /boot-N.txt.
-	dd if="$OUT/disk2-log.img" of="$OUT/log-after-$b" bs=$SECT skip=$START status=none
-	e2fsck -fn "$OUT/log-after-$b" > "$OUT/e2fsck-$b.txt" 2>&1
+	dd if="$IMG/disk2-log.img" of="$IMG/log-after-$b" bs=$SECT skip=$START status=none
+	e2fsck -fn "$IMG/log-after-$b" > "$OUT/e2fsck-$b.txt" 2>&1
 	erc=$?
 	if [ $erc -lt 4 ]; then
 		say "boot $b: e2fsck -fn on the log partition: exit $erc, no error"
@@ -211,8 +225,8 @@ while [ $b -le "$BOOTS" ]; do
 		say "WRONG -- boot $b: e2fsck -fn on the log partition: exit $erc, see $OUT/e2fsck-$b.txt"
 		rc=1
 	fi
-	debugfs -R 'ls -l /' "$OUT/log-after-$b" > "$OUT/log-ls-$b.txt" 2>/dev/null
-	debugfs -R "cat /boot-$b.txt" "$OUT/log-after-$b" > "$OUT/boot-$b.txt" 2>/dev/null
+	debugfs -R 'ls -l /' "$IMG/log-after-$b" > "$OUT/log-ls-$b.txt" 2>/dev/null
+	debugfs -R "cat /boot-$b.txt" "$IMG/log-after-$b" > "$OUT/boot-$b.txt" 2>/dev/null
 	if grep -aq "^bootlog: boot $b, " "$OUT/boot-$b.txt" &&
 	   grep -aq '^blk_write_label_test: 3 of 3 arms passed' "$OUT/boot-$b.txt"; then
 		say "boot $b: /log/boot-$b.txt is on the disk, $(wc -c < "$OUT/boot-$b.txt") bytes, $(wc -l < "$OUT/boot-$b.txt") lines, with bootlog's head and blk_write_label_test's count"
@@ -222,7 +236,7 @@ while [ $b -le "$BOOTS" ]; do
 	fi
 	k=1
 	while [ $k -lt $b ]; do
-		debugfs -R "cat /boot-$k.txt" "$OUT/log-after-$b" > "$OUT/boot-$k-after-$b.txt" 2>/dev/null
+		debugfs -R "cat /boot-$k.txt" "$IMG/log-after-$b" > "$OUT/boot-$k-after-$b.txt" 2>/dev/null
 		if cmp -s "$OUT/boot-$k.txt" "$OUT/boot-$k-after-$b.txt"; then
 			say "boot $b: /log/boot-$k.txt byte for byte as boot $k left it"
 		else
@@ -234,7 +248,7 @@ while [ $b -le "$BOOTS" ]; do
 	b=$(( b + 1 ))
 done
 
-md5sum "$OUT"/disk*.img > "$OUT/md5-after.txt"
+md5sum "$IMG"/disk*.img > "$OUT/md5-after.txt"
 for d in disk0-ntfs disk1-linux; do
 	if [ "$(grep "/$d.img" "$OUT/md5-before.txt" | cut -d' ' -f1)" = \
 	     "$(grep "/$d.img" "$OUT/md5-after.txt" | cut -d' ' -f1)" ]; then
