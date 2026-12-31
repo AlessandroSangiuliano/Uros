@@ -126,9 +126,10 @@
 #              -J over a log with the lines it asks for, as it should be
 #              beside a harness that passed the boot and WRONG beside one that
 #              FAILED it.  Nothing is booted
-#   toolsdisk  the six tools that make a disk of their own exit 2, saying it,
-#              when make-disk-x86_64.sh cannot (#1120): each run with
-#              UROS_GRUB_I386_PC naming no GRUB, and nothing booted
+#   toolsdisk  the six tools that make a disk of their own, and
+#              run-x86_64.sh, exit 2, saying it, when make-disk-x86_64.sh
+#              cannot (#1120): each run with UROS_GRUB_I386_PC naming no
+#              GRUB, and nothing booted
 #   refstale   ablate.sh refuses a reference build whose cache disagrees with
 #              the preset (#1116): two references configured from this tree's
 #              preset, one with gpu_server off, nothing built; entry 74's
@@ -2196,6 +2197,15 @@ if wanted toolsdisk; then
 			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|Error|Traceback' "$TD/$t.out" || echo 'nothing said') ($TD/$t.out)" WRONG
 		fi
 	done
+	# And the harness itself, whose status a sweep reads boot by boot: a full
+	# file system on omen had it say 1, "the kernel failed", of every boot.
+	UROS_GRUB_I386_PC="$TD/no-grub" "$REPO/scripts/run-x86_64.sh" --kvm --entry 14 5 > "$TD/run-x86_64.sh.out" 2>&1
+	trc=$?
+	if [ $trc = 2 ] && grep -q 'could not make the disks -- nothing was booted' "$TD/run-x86_64.sh.out"; then
+		say "toolsdisk run-x86_64.sh" "the disks make-disk-x86_64.sh could not make: exit 2, saying that nothing was booted" PASS
+	else
+		say "toolsdisk run-x86_64.sh" "the disks make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|nothing was booted' "$TD/run-x86_64.sh.out" || echo 'nothing said') ($TD/run-x86_64.sh.out)" WRONG
+	fi
 fi
 
 # ── refstale ──────────────────────────────────────────────────────────

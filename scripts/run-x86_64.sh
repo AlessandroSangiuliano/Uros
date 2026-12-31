@@ -2747,6 +2747,17 @@ if [ -n "$SLOT" ]; then
 	UROS_X86_64_DISK=$DISKDIR/disk-x86_64.img
 	export UROS_X86_64_DISK
 fi
+
+# A disk that could not be made is a boot not made (#1120).  Under set -e it
+# ended this script with make-disk-x86_64.sh's status, 1, the one that says the
+# kernel failed: on a machine whose file system was full, ablate.sh read fixed
+# trees FAILED and ablated ones NOT CAUGHT, of boots that never were.
+no_disks()
+{
+	echo "run-x86_64.sh: make-disk-x86_64.sh could not make the disks --" \
+	     "nothing was booted" >&2
+	exit 2
+}
 if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
 	if [ ! -f "$UROS_X86_64_AHCI2_IMAGE" ]; then
 		echo "run-x86_64.sh: UROS_X86_64_AHCI2_IMAGE=$UROS_X86_64_AHCI2_IMAGE" \
@@ -2754,12 +2765,12 @@ if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
 		exit 2
 	fi
 	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img" \
-		"$REPO/scripts/make-disk-x86_64.sh" >&2
+		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
 elif [ -n "$SLOT" ]; then
 	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img $DISKDIR/disk-x86_64-ahci2.img" \
-		"$REPO/scripts/make-disk-x86_64.sh" >&2
+		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
 else
-	"$REPO/scripts/make-disk-x86_64.sh" >&2
+	"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
 fi
 
 # 🔴 `bootindex' on both, because with two disks the boot device stops being
