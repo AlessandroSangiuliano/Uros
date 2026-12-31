@@ -10774,9 +10774,14 @@ arm_forty_four_index_zero_name(void)
  * it, by the hot path too.  A port with a limit of one, a server parked by the
  * hot path, and a thread that sends two messages: the first is handed to the
  * server and fills the count, the second parks until the server runs.  With no
- * wakeup it stays parked on a port with room.  At one processor that happens by
- * itself; at more, the server is there first unless
- * ablations/881-widen-receiver-held.patch holds it, and then nothing was asked.
+ * wakeup it stays parked on a port with room.
+ *
+ * So the server must not run in between, and left to itself it does, at one
+ * processor as at more: this arm said NOT ASKED in every boot but over a widen
+ * that held the server in the kernel (#1123).  Suspending it would not do: a
+ * suspended thread takes its message and stops on its way out.  So it is given
+ * the worst priority that a timesharing thread can have, and every processor
+ * has a thread that never sleeps, until the sender is seen parked.
  *
  * The second send has no timeout, and that is the point of it.  A timeout would
  * end the wait, and ipc_mqueue_send() goes round once more when it does, finds
@@ -10792,6 +10797,27 @@ arm_forty_four_index_zero_name(void)
  * takes that reply as it would any message, the slow way, and that wakes the
  * sender, which then says nothing of the hot path's wakeup.  So the first round
  * makes no such call.
+ *
+ * The second makes eight such calls.  One for which there is no buffer in its
+ * processor's cache goes the slow way, and never comes to the hot path's reply:
+ * when there was one call in all, and it did, the arm said OK with #881's
+ * assert put back (#1123).  And each answer is looked at: a server that was
+ * still on its way to its receive as the first message came was not handed it,
+ * it lies in the queue, and the call answers with it.  Such a round has asked
+ * nothing, and is made again.
+ *
+ * So is one in which the server ran all the same.  It seldom does, and mostly
+ * for a moment: it takes the first message in the kernel, which makes room, and
+ * the sender, going on, has the processor back before the server has left it.
+ * The second message is in then, and the sender waits for room at its third: so
+ * a sender is parked where its second send has not come back, and one that is
+ * seen to wait is not enough.  Where that comes as the calls are made, the
+ * sender has gone on by the end of them, whether or not a call was answered
+ * with one of its messages.  A kernel whose replies let a sender go has it so
+ * in every round that has one parked, and five such rounds are WRONG where no
+ * sender stayed: of five in a row one may have seen none parked, and with five
+ * to be made in all the arm was NOT ASKED of that kernel.
+ *
  * A limit of 0, which mach_port.defs rules out, is refused.
  */
 #define	A45_RPC		4500
@@ -10799,13 +10825,54 @@ arm_forty_four_index_zero_name(void)
 #define	A45_TWO		4502
 #define	A45_FIN		4503
 #define	A45_NO_SUCH_ID	999999	/* the kernel answers it with MIG_BAD_ID */
+#define	A45_RPCS	8	/* of them, to a port with a sender parked */
+#define	A45_ROUNDS	10	/* of each question, until one has asked it */
+#define	A45_ALL_GO	5	/* rounds that let a sender go, and it is so */
+#define	A45_MISSED	(-1)	/* one that has not: no sender seen parked, */
+#define	A45_QUEUED	(-2)	/* the first message was not handed over, or */
+#define	A45_LET_GO	(-3)	/* the sender went on as the replies came */
+#define	A45_NOT_BACK	(-1)	/* of the second send, until it has answered */
 #define	A45_TIMEOUT	500
+#define	A45_WORST	29	/* and usage makes no thread's worse */
+#define	A45_HOLDERS	64	/* as many processors as the kernel has */
 #define	A45_PARKED_MS	20000	/* how long it may stay parked (#1009: by the clock) */
 
 static mach_port_t	a45_port;
 static volatile mach_port_t a45_server_thread, a45_sender_thread;
 static volatile mach_msg_return_t a45_second;
 static volatile int	a45_second_next, a45_done;
+static volatile int	a45_held;	/* the processors are not free */
+static unsigned		a45_holders;	/* the threads of the last round */
+
+/* One for each processor. */
+static void *
+a45_holder(void *arg)
+{
+	(void) arg;
+	while (a45_held)
+		__asm__ volatile("pause");
+	return NULL;
+}
+
+/* The server's base priority from now on; what it was goes in *was. */
+static kern_return_t
+a45_server_base(int base, int *was)
+{
+	policy_timeshare_info_data_t	now;
+	policy_timeshare_base_data_t	new;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
+	kern_return_t			kr;
+
+	kr = thread_info(a45_server_thread, THREAD_SCHED_TIMESHARE_INFO,
+			 (thread_info_t) &now, &n);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	*was = now.base_priority;
+	new.base_priority = base;
+	return thread_policy(a45_server_thread, POLICY_TIMESHARE,
+			     (integer_t *) &new, POLICY_TIMESHARE_BASE_COUNT,
+			     FALSE);
+}
 
 static void *
 a45_server(void *arg)
@@ -10867,14 +10934,15 @@ a45_sender(void *arg)
 	return NULL;
 }
 
-/* The answer to a combined call to `dest', received on a45_port's name. */
+/* The answer to a combined call to `dest', received on `rcv', and its id. */
 static mach_msg_return_t
-a45_rpc(mach_port_t dest, mach_port_t rcv, int id)
+a45_rpc(mach_port_t dest, mach_port_t rcv, int id, int *answered)
 {
 	union {
 		mach_msg_header_t	h;
 		char			bytes[128];
 	} m;
+	mach_msg_return_t	mr;
 
 	m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
 				       MACH_MSG_TYPE_MAKE_SEND_ONCE);
@@ -10883,27 +10951,45 @@ a45_rpc(mach_port_t dest, mach_port_t rcv, int id)
 	m.h.msgh_local_port = rcv;
 	m.h.msgh_reserved = 0;
 	m.h.msgh_id = id;
-	return mach_msg(&m.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.h, sizeof m,
-			rcv, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	mr = mach_msg(&m.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.h, sizeof m,
+		      rcv, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	*answered = m.h.msgh_id;
+	return mr;
+}
+
+/*
+ * Whether the sender waits for room at its second send.  That it has not come
+ * back is read last: it waited there, then, when it was seen to wait.
+ */
+static int
+a45_sender_parked(void)
+{
+	struct thread_basic_info	info;
+	mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+
+	return a45_second_next &&
+	       thread_info(a45_sender_thread, THREAD_BASIC_INFO,
+			   (thread_info_t) &info, &n) == KERN_SUCCESS &&
+	       info.run_state == TH_STATE_WAITING &&
+	       a45_second == A45_NOT_BACK;
 }
 
 /*
  * Answers 1 for a sender seen parked that went on, 0 for one that did not, and
- * -1 if it was never seen parked.
+ * for a round that has not asked, the `nth' of its question, one of the A45_
+ * above.  `with_rpc' says which question it is.
  */
 static int
-a45_round(int with_rpc)
+a45_round(int with_rpc, int nth)
 {
-	const char		*round = with_rpc ? ", around a kernel RPC" : "";
 	mach_port_t		task = mach_task_self(), reply;
 	mach_port_limits_t	l;
-	struct thread_basic_info info;
-	mach_msg_type_number_t	n;
 	mach_msg_return_t	mr = MACH_MSG_SUCCESS;
-	pthread_t		server, sender;
+	pthread_t		server, sender, holder[A45_HOLDERS];
 	kern_return_t		kr;
-	unsigned		i;
-	int			parked = 0, gone = 0, ok = 1;
+	unsigned		i, holders = 0, all = processors();
+	int			parked = 0, gone = 0, ok = 1, base, unused;
+	int			id, unasked = 0;
 	struct act_window	held_w;
 
 	a45_port = arm_own_port(45);
@@ -10931,7 +11017,7 @@ a45_round(int with_rpc)
 	}
 
 	a45_server_thread = a45_sender_thread = MACH_PORT_NULL;
-	a45_second = -1;
+	a45_second = A45_NOT_BACK;
 	a45_second_next = a45_done = 0;
 	if (pthread_create(&server, NULL, a45_server, NULL) != 0) {
 		printf("act_test: [45] pthread_create failed — WRONG\n");
@@ -10939,49 +11025,66 @@ a45_round(int with_rpc)
 	}
 	/* Until the server sits in a combined call, parked by the hot path. */
 	for (i = 0; i < 3 && mr == MACH_MSG_SUCCESS; i++)
-		mr = a45_rpc(a45_port, reply, A45_RPC);
+		mr = a45_rpc(a45_port, reply, A45_RPC, &id);
 	if (mr != MACH_MSG_SUCCESS || !arm_thread_waiting(&a45_server_thread)) {
 		printf("act_test: [45] the server did not come to wait: 0x%x — "
 		       "WRONG\n", (int) mr);
 		return 0;
 	}
 
+	/* From here the server does not run: see above. */
+	kr = a45_server_base(A45_WORST, &base);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [45] the server's priority was refused: 0x%x "
+		       "— WRONG\n", (int) kr);
+		return 0;
+	}
+	a45_held = 1;
+	while (holders < all && holders < A45_HOLDERS &&
+	       pthread_create(&holder[holders], NULL, a45_holder, NULL) == 0)
+		holders++;
+
 	if (pthread_create(&sender, NULL, a45_sender, NULL) != 0) {
+		a45_held = 0;
 		printf("act_test: [45] pthread_create failed — WRONG\n");
 		return 0;
 	}
 	for (i = 0; i < 4000 && !a45_done && !parked; i++) {
-		n = THREAD_BASIC_INFO_COUNT;
-		if (a45_second_next &&
-		    thread_info(a45_sender_thread, THREAD_BASIC_INFO,
-				(thread_info_t) &info, &n) == KERN_SUCCESS &&
-		    info.run_state == TH_STATE_WAITING)
-			parked = 1;
-		else	/* a tick: 4000 of them, 40 s (#1025) */
+		parked = a45_sender_parked();
+		if (!parked)	/* a tick: 4000 of them, 40 s (#1025) */
 			(void) thread_switch(MACH_PORT_NULL,
 					     SWITCH_OPTION_WAIT, 10);
 	}
-	if (with_rpc && parked && !a45_done) {
-		/* A reply to this port, with the sender parked on it. */
-		mr = a45_rpc(task, a45_port, A45_NO_SUCH_ID);
-		if (mr != MACH_MSG_SUCCESS && mr != MACH_RCV_TOO_LARGE) {
-			printf("act_test: [45] a kernel RPC with this reply port "
-			       "answered 0x%x — WRONG (#881)\n", (int) mr);
-			ok = 0;
+	if (with_rpc && parked) {
+		/* Replies to this port, with the sender parked on it. */
+		for (i = 0; i < A45_RPCS && ok && !unasked; i++) {
+			mr = a45_rpc(task, a45_port, A45_NO_SUCH_ID, &id);
+			if (mr == MACH_MSG_SUCCESS && id == A45_ONE)
+				unasked = A45_QUEUED;
+			else if (mr == MACH_MSG_SUCCESS &&
+				 (id == A45_TWO || id == A45_FIN))
+				unasked = A45_LET_GO;
+			else if (mr != MACH_MSG_SUCCESS ||
+				 id != A45_NO_SUCH_ID + 100) {
+				printf("act_test: [45] a kernel RPC with this "
+				       "reply port answered 0x%x, id %d — "
+				       "WRONG (#881)\n", (int) mr, id);
+				ok = 0;
+			}
 		}
-		n = THREAD_BASIC_INFO_COUNT;
-		if (thread_info(a45_sender_thread, THREAD_BASIC_INFO,
-				(thread_info_t) &info, &n) == KERN_SUCCESS &&
-		    info.run_state == TH_STATE_WAITING) {
+		if (a45_sender_parked()) {
 			(void) mach_port_destroy(task, a45_port);
 			gone = 1;
-		}
+		} else if (ok && !unasked)
+			unasked = A45_LET_GO;
 	}
+	/* The server's turn, with the priority that it had. */
+	a45_held = 0;
+	(void) a45_server_base(base, &unused);
+
 	/*
-	 * In time, and not in polls: a depressed thread_switch() comes back at
-	 * once with nothing else to run, and 4000 of those are over before the
-	 * sender has got anywhere under the widen.  #1009: and the time by the
-	 * clock, not 2000 waits of a tick, which since 963ca2cc last two.
+	 * #1009: the time by the clock, not 2000 waits of a tick, which since
+	 * 963ca2cc last two.
 	 */
 	act_window_start(&held_w, 1);
 	while (!a45_done && !act_window_over(&held_w, A45_PARKED_MS))
@@ -11003,23 +11106,54 @@ a45_round(int with_rpc)
 		(void) mach_port_destroy(task, a45_port);
 	(void) mach_port_destroy(task, reply);
 	(void) pthread_join(server, NULL);
+	for (i = 0; i < holders; i++)
+		(void) pthread_join(holder[i], NULL);
 	(void) mach_port_deallocate(task, a45_sender_thread);
 	(void) mach_port_deallocate(task, a45_server_thread);
+	a45_holders = holders;
 	if (!ok)
 		return 0;
-	if (!parked) {
-		printf("act_test: [45] the server took the first message before "
-		       "the second was sent%s — NOT ASKED\n", round);
-		return -1;
-	}
+	if (unasked)
+		return unasked;
+	if (!parked)
+		return A45_MISSED;
 	if (gone)
-		printf("act_test: [45] a sender stayed parked through a kernel "
-		       "reply on its port, and the port's death let it go — "
-		       "OK\n");
+		printf("act_test: [45] a sender stayed parked through %d "
+		       "kernel replies on its port, and the port's death let "
+		       "it go, in round %d — OK\n", A45_RPCS, nth);
 	else
 		printf("act_test: [45] a sender parked by a message the hot path "
-		       "held went on when it was taken%s — OK\n", round);
+		       "held went on when it was taken, in round %d%s — OK\n",
+		       nth, with_rpc ? " around a kernel RPC" : "");
 	return 1;
+}
+
+/* One of the two questions, in rounds until one has asked it. */
+static int
+a45_ask(int with_rpc)
+{
+	int	missed = 0, queued = 0, let_go = 0, i, r;
+
+	for (i = 1; i <= A45_ROUNDS && let_go < A45_ALL_GO; i++) {
+		r = a45_round(with_rpc, i);
+		if (r == 0 || r == 1)
+			return r;
+		missed += r == A45_MISSED;
+		queued += r == A45_QUEUED;
+		let_go += r == A45_LET_GO;
+	}
+	if (let_go == A45_ALL_GO) {
+		printf("act_test: [45] in %d rounds a sender parked on a full "
+		       "port went on as the kernel's replies came to it, and "
+		       "in none did one stay — WRONG (#881)\n", let_go);
+		return 0;
+	}
+	printf("act_test: [45] the sender%s, with %u threads on %u processors "
+	       "to keep the server from running: in %d rounds not seen parked "
+	       "%d, the first message in the queue %d, let go meanwhile %d — "
+	       "NOT ASKED\n", with_rpc ? ", around a kernel RPC" : "",
+	       a45_holders, processors(), A45_ROUNDS, missed, queued, let_go);
+	return -1;
 }
 
 static int
@@ -11027,10 +11161,10 @@ arm_forty_five_parked_sender(void)
 {
 	int	alone, around;
 
-	alone = a45_round(0);
+	alone = a45_ask(0);
 	if (alone == 0)
 		return 0;
-	around = a45_round(1);
+	around = a45_ask(1);
 	if (around == 0)
 		return 0;
 	return (alone > 0 || around > 0) ? 1 : -1;
