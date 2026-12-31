@@ -361,12 +361,13 @@ STAY_RE='startup: staying up on request \(-S\)'
 # defect of what it counts -- a stack kept, a glyph drawn in an interrupt, a
 # thread that waited for the idle loop's printing -- is said in its report and
 # nowhere else, and the report comes when cpu 0 has been idle for a second in
-# all.  When it came after some passes of the idle loop, and #738 made those
-# fewer, entry 41 ended before the first: the boot passed, and an ablation read
-# from that line was not caught.  Every development boot says callout_test's
-# start (#1025), so each is waited for until the census has spoken, and judged by
-# it; a boot that stops the machine itself, or dies, says no report and is asked
-# for none.  Grep's own expressions, for the pairs below.
+# all, before ring 3 whatever the kernel's own checks leave of it
+# (quiet_first_report()).  When it came after some passes of the idle loop, and
+# #738 made those fewer, entry 41 ended before the first: the boot passed, and an
+# ablation read from that line was not caught.  Every development boot says
+# callout_test's start (#1025), so each is waited for until the census has
+# spoken, and judged by it; a boot that stops the machine itself, or dies, says no
+# report and is asked for none.  Grep's own expressions, for the pairs below.
 CENSUS_OPENS='callout_test: starting'
 CENSUS_SAID='quiet_census: passes=\|halting the machine\|the machine restarts\|restarting the machine\|panic(cpu [0-9]'
 
