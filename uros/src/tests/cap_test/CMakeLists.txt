@@ -3,9 +3,8 @@ project(cap_test C)
 
 # device_master.defs, user half: #432 gave the device master an access check
 # of its own -- a device has ONE driver -- and proving a REFUSAL needs a task
-# that is not the driver.  This one holds the master device port and starts
-# after the block server has claimed the disks, which is what makes it the
-# place the check can be seen to fire.
+# that is not the driver.  This one holds the master device port and drives
+# nothing, which is what makes it the place the check can be seen to fire.
 #
 # ⚠️ add_mig_userland and NOT scripts/mig: that wrapper routes a flag it does
 # not know to the C preprocessor, so `-target x86_64' would reach cc instead of
@@ -14,7 +13,6 @@ project(cap_test C)
 set(UROS_MIG_USERLAND_INCLUDES
     -I${UROS_ARCH_INCLUDE}
     -I${CMAKE_SOURCE_DIR}/src/mach_kernel
-    -I${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci
     -I${CMAKE_SOURCE_DIR}/src/mach_services/include/servers
     -I${CMAKE_SOURCE_DIR}/src/servers/exec_server
     -I${CMAKE_SOURCE_DIR}/src/servers/proc_server)
@@ -24,14 +22,23 @@ set(CT_MIG_GENERATED)
 add_mig_userland(${UROS_UAPI_DIR}/device/device_master.defs ${_CT_OUT} CT_MIG)
 list(REMOVE_ITEM CT_MIG_GENERATED ${_CT_OUT}/device_master_server.c)
 
-# ahci_batch.defs, user half: device_read_phys is how a client asks a disk to
-# DMA into pages the CLIENT owns, and #432 made that the interesting case --
+# The arms on block_device_server, where there is one: on i386 (#968).  With
+# them ahci_batch.defs, user half: device_read_phys is how a client asks a disk
+# to DMA into pages the CLIENT owns, and #432 made that the interesting case --
 # the pages belong to a task with no device, and the disk is confined.
-set(CT_BATCH_GENERATED)
-add_mig_userland(${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci/ahci_batch.defs
-                 ${_CT_OUT} CT_BATCH)
-list(REMOVE_ITEM CT_BATCH_GENERATED ${_CT_OUT}/ahci_batch_server.c)
-list(APPEND CT_MIG_GENERATED ${CT_BATCH_GENERATED})
+set(CT_BLOCK_SERVER 0)
+set(CT_DISKS)
+if(UROS_TARGET_ARCH STREQUAL "i386")
+  set(CT_BLOCK_SERVER 1)
+  list(APPEND UROS_MIG_USERLAND_INCLUDES
+       -I${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci)
+  set(CT_BATCH_GENERATED)
+  add_mig_userland(${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci/ahci_batch.defs
+                   ${_CT_OUT} CT_BATCH)
+  list(REMOVE_ITEM CT_BATCH_GENERATED ${_CT_OUT}/ahci_batch_server.c)
+  list(APPEND CT_MIG_GENERATED ${CT_BATCH_GENERATED})
+  set(CT_DISKS cap_test_disks.c)
+endif()
 
 # service.defs, user half (#744): [34] asks bootstrap for a registered port's
 # receive right that is not this task's to take, on both ports it could ask on.
@@ -54,7 +61,7 @@ add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/proc_server/proc.defs
 list(APPEND CT_MIG_GENERATED ${CT_PROC_GENERATED})
 
 add_executable(cap_test_server
-  cap_test.c ${CT_MIG_GENERATED}
+  cap_test.c ${CT_DISKS} ${CT_MIG_GENERATED}
 )
 
 add_dependencies(cap_test_server mig_mach_public_headers libcap)
@@ -70,11 +77,13 @@ target_compile_options(cap_test_server PRIVATE
 
 target_compile_definitions(cap_test_server PRIVATE
   MACH_IPC_COMPAT=0
+  CAP_TEST_BLOCK_SERVER=${CT_BLOCK_SERVER}
 )
 
 target_include_directories(cap_test_server PRIVATE
   ${_CT_OUT}
-  ${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  $<$<STREQUAL:${UROS_TARGET_ARCH},i386>:${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci>
   ${CMAKE_SOURCE_DIR}/uapi
   ${CMAKE_SOURCE_DIR}/src/lib/libpthreads
   ${CMAKE_BINARY_DIR}/generated/include
