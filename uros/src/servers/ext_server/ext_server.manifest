@@ -22,6 +22,15 @@ name ext_server
 # decision, and the capability it is issued names the instance.
 required 4 any 0x3
 
+# RESOURCE_VOLUME (15), any partition of a disk that chora serves, READ|WRITE (0x3)
+# (#967).
+#
+# 🔑 Not OTHERS (0x4): a partition that its disk's table does not say is Uros's is
+# only read, and this server does not mount it.  One that it is to write all the same
+# has a line of its own, by a name that is that partition's and no other's:
+#	required 15 name:partuuid:ID 0x7
+required 15 any 0x3
+
 # RESOURCE_DMA_BUFFER (10), any buffer, the device may READ and WRITE it (0x3)
 # (#599).
 #

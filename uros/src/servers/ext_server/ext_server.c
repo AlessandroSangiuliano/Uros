@@ -2062,6 +2062,13 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 			printf("ext2: %s was not opened\n", driver_name);
 		return -1;
 	}
+	/* #967: this server writes what it mounts, if only to say that it has. */
+	if (blk_read_only(bd)) {
+		printf("ext2: %s is another system's, and is not mounted: no line of this "
+		       "server's manifest says that it may write it\n", driver_name);
+		blk_close(bd);
+		return -1;
+	}
 	mnt->dev.blk = bd;
 	mnt->dev.dev_port = blk_port(bd);
 	mnt->dev.rec_size = blk_rec_size(bd);
@@ -2091,6 +2098,7 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 		fs_private_t priv;
 		struct ext2fs_file *fp;
 		int rc, blksz;
+		uint64_t bytes;
 
 		rc = ext2fs_open_file(&mnt->dev, "/", &priv);
 		if (rc != 0) {
@@ -2106,8 +2114,23 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 		printf("ext2: %s is ext2 with %d-byte blocks, root directory "
 		       "%u bytes\n", driver_name, blksz,
 		       (unsigned int)ext2fs_file_size(priv));
+		bytes = (uint64_t)fp->f_fs->s_blocks_count * (unsigned int)blksz;
 		ext2fs_close_file(priv);
 		free(priv);
+		/*
+		 * 🔴 PAST 4 GiB A BLOCK IS TAKEN FOR ONE 4 GiB BEFORE IT, the first
+		 * superblock among others (#725).  Until it is not, a file system
+		 * that has any there is not to be written.
+		 */
+		if (bytes > (uint64_t)1 << 32) {
+			printf("ext2: %s has %llu MiB, and this server reaches no more "
+			       "than 4096 of a file system (#725) -- not mounted\n",
+			       driver_name, (unsigned long long)(bytes >> 20));
+			blk_close(bd);
+			mnt->dev.blk = NULL;
+			mnt->dev.dev_port = MACH_PORT_NULL;
+			return -1;
+		}
 
 		/* A DMA-backed cache first, with the write-back. */
 		{
