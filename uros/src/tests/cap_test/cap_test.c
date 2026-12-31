@@ -8162,6 +8162,30 @@ us_between(const tvalspec_t *t0, const tvalspec_t *t1)
 }
 
 /*
+ * #1123: by how much a timed wait may end early, with the clock read before it
+ * and after it by the thread that waits: a read that comes late makes the wait
+ * longer and never shorter.  By nothing on x86-64, whose timeouts and whose
+ * clock of time since boot (URMACH_CAP_CLOCK) are both the timebase's; by a
+ * tick on i386, whose timeouts end at one.
+ */
+#if defined(__x86_64__)
+#define CT_EARLY_US	0
+#else
+#define CT_EARLY_US	10000
+#endif
+
+/* Whether a thread of this task waits, as the kernel says. */
+static int
+ct_waits(mach_port_t thread)
+{
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t   n = THREAD_BASIC_INFO_COUNT;
+
+    return thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&info, &n)
+           == KERN_SUCCESS && info.run_state == TH_STATE_WAITING;
+}
+
+/*
  * #708: [30] a futex's timeout, rounded down to a tick.
  *
  * The futex turned its milliseconds into ticks rounding down, with one tick
@@ -8384,33 +8408,64 @@ a_waitv_takes_no_late_wake(void)
  * to wait that long on a port a second thread sends to after 0.3 s, and must
  * come back with the message, not with MACH_RCV_TIMED_OUT.
  *
+ * 🔑 #1123: THE 0.3 S BEGIN ONCE THE SENDER HAS SEEN THE RECEIVER WAIT, and it
+ * looks again as they end: between the two looks the receive was waiting, and
+ * no clock of the receiver's says so.  One did: it was read after the sender
+ * had been made, and 67 ms of it, with the message there, were WRONG (#708).
+ * Either the sender's 0.3 s, a receive's timeout themselves, had ended early,
+ * or the clock had been read late, and the arm could not say which.  They are
+ * timed on both sides now, and a timeout that came early is said on a line of
+ * its own, for it is another defect.  A receiver that is not seen waiting, both
+ * times, is NOT ASKED.
+ *
  * ⚠️ If the send fails the sender destroys the port, so that the receive ends
  * either way: with the conversion right it would otherwise wait for its
  * twelve hours, and a test that hangs reports nothing.
  */
 #define IPC_TIMEOUT_WRAPS	42949673u	/* x 100 is 2^32 + 4 */
+#define CT31_MS			300
+#define CT31_LOOKS		1000		/* 10 ms apart */
 
 struct late_sender {
     mach_port_t   port;
+    mach_port_t   receiver;		/* the thread that waits on it */
+    mach_port_t   clk;
     kern_return_t idle_kr;
     kern_return_t send_kr;
+    int           waited;		/* as the 0.3 s began, and ended */
+    long          us;			/* that they lasted */
 };
+
+/* So long, by a receive on a port that nobody sends to. */
+static kern_return_t
+ct31_wait(mach_port_t idle, mach_msg_timeout_t ms)
+{
+    struct { mach_msg_header_t head; char room[64]; } got;
+
+    return mach_msg(&got.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+                    sizeof(got), idle, ms, MACH_PORT_NULL);
+}
 
 static void *
 send_after_a_while(void *arg)
 {
     struct late_sender *s = arg;
-    struct { mach_msg_header_t head; char room[64]; } idle_msg;
     mach_msg_header_t m;
     mach_port_t   idle = MACH_PORT_NULL;
+    tvalspec_t    t0, t1;
+    int           look;
 
-    /* 0.3 s by a receive nobody sends to, short enough for either way. */
     s->idle_kr = mach_port_allocate(mach_task_self(),
                                     MACH_PORT_RIGHT_RECEIVE, &idle);
     if (s->idle_kr == KERN_SUCCESS) {
-        s->idle_kr = mach_msg(&idle_msg.head,
-                              MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-                              sizeof(idle_msg), idle, 300, MACH_PORT_NULL);
+        for (look = 0; look < CT31_LOOKS && !ct_waits(s->receiver); look++)
+            (void)ct31_wait(idle, 10);
+        s->waited = look < CT31_LOOKS;
+        (void)clock_get_time(s->clk, &t0);
+        s->idle_kr = ct31_wait(idle, CT31_MS);
+        (void)clock_get_time(s->clk, &t1);
+        s->us = us_between(&t0, &t1);
+        s->waited = s->waited && ct_waits(s->receiver);
         (void)mach_port_destroy(mach_task_self(), idle);
     }
 
@@ -8434,18 +8489,17 @@ a_long_receive_timeout_is_long(void)
     struct late_sender s;
     mach_port_t   host = mach_host_self(), clk = MACH_PORT_NULL;
     pthread_t     sender;
-    tvalspec_t    t0, t1;
     kern_return_t kr;
-    long          ms;
     boolean_t     ok = 1;
 
-    kr = host_get_clock_service(host, REALTIME_CLOCK, &clk);
+    kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
     (void)mach_port_deallocate(mach_task_self(), host);
     if (kr != KERN_SUCCESS) {
         printf("cap_test: [31] host_get_clock_service FAIL kr=%d\n", (int)kr);
         return 0;
     }
-    s.port = MACH_PORT_NULL;
+    memset(&s, 0, sizeof(s));
+    s.clk = clk;
     s.idle_kr = s.send_kr = KERN_FAILURE;
     kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
                             &s.port);
@@ -8454,28 +8508,41 @@ a_long_receive_timeout_is_long(void)
         (void)mach_port_deallocate(mach_task_self(), clk);
         return 0;
     }
+    s.receiver = mach_thread_self();
     if (pthread_create(&sender, NULL, send_after_a_while, &s) != 0) {
         printf("cap_test: [31] pthread_create FAIL\n");
+        (void)mach_port_deallocate(mach_task_self(), s.receiver);
         (void)mach_port_destroy(mach_task_self(), s.port);
         (void)mach_port_deallocate(mach_task_self(), clk);
         return 0;
     }
 
     memset(&got, 0, sizeof(got));
-    (void)clock_get_time(clk, &t0);
     kr = mach_msg(&got.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(got),
                   s.port, IPC_TIMEOUT_WRAPS, MACH_PORT_NULL);
-    (void)clock_get_time(clk, &t1);
-    ms = us_between(&t0, &t1) / 1000;
     (void)pthread_join(sender, NULL);
+    (void)mach_port_deallocate(mach_task_self(), s.receiver);
 
-    if (kr != MACH_MSG_SUCCESS || got.head.msgh_id != 708 || ms < 150) {
-        printf("cap_test: [31] a receive told %u ms answered 0x%x after %ld "
-               "ms -- WRONG (#708)\n", IPC_TIMEOUT_WRAPS, (unsigned)kr, ms);
+    if (kr != MACH_MSG_SUCCESS || got.head.msgh_id != 708) {
+        printf("cap_test: [31] a receive told %u ms answered 0x%x, and not "
+               "with the message that was sent to it -- WRONG (#708)\n",
+               IPC_TIMEOUT_WRAPS, (unsigned)kr);
         ok = 0;
-    } else
-        printf("cap_test: [31] a receive told %u ms had the message sent "
-               "after 0.3 s, after %ld ms (#708)\n", IPC_TIMEOUT_WRAPS, ms);
+    } else if (!s.waited)
+        printf("cap_test: [31] a receive told %u ms was not seen waiting, "
+               "before the sender's 0.3 s and after them -- NOT ASKED "
+               "(#1123)\n", IPC_TIMEOUT_WRAPS);
+    else
+        printf("cap_test: [31] a receive told %u ms waited for the message, "
+               "sent %ld ms after it was seen waiting (#708)\n",
+               IPC_TIMEOUT_WRAPS, s.us / 1000);
+    if (s.idle_kr == MACH_RCV_TIMED_OUT &&
+        s.us < CT31_MS * 1000L - CT_EARLY_US) {
+        printf("cap_test: [31] a receive told %d ms timed out after %ld us "
+               "-- WRONG, a timeout that came early (#1123)\n", CT31_MS,
+               s.us);
+        ok = 0;
+    }
     if (s.idle_kr != MACH_RCV_TIMED_OUT || s.send_kr != MACH_MSG_SUCCESS) {
         printf("cap_test: [31] the sender's wait answered 0x%x and its send "
                "0x%x -- FAIL\n", (unsigned)s.idle_kr, (unsigned)s.send_kr);
@@ -8502,7 +8569,8 @@ a_long_receive_timeout_is_long(void)
  * this one waits 300 ms on T, which nobody signals.  The first wait must
  * answer KERN_SUCCESS or KERN_OPERATION_TIMED_OUT, with the signal counted
  * once -- taken by the wait, or left in S's count -- and the second must time
- * out, after 250 ms or more.
+ * out.  A wait that somebody ended says so, KERN_ABORTED; one that timed out
+ * before its 300 ms is another defect, and has a line of its own (#1123).
  *
  * ⚠️ The window is two adjacent statements at splsched, so this arm catches
  * the defect only with ablations/707-widen-signal.patch holding the signaller
@@ -8549,11 +8617,11 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
     struct sema_signaller sig;
     pthread_t     signaller;
     kern_return_t kr, first, second, left;
-    long          ms, ms_min = 0, ms_max = 0;
+    long          us, ms, ms_min = 0, ms_max = 0;
     boolean_t     ok = 1;
     int           round, taken = 0;
 
-    kr = host_get_clock_service(host, REALTIME_CLOCK, &clk);
+    kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
     (void)mach_port_deallocate(mach_task_self(), host);
     if (kr != KERN_SUCCESS) {
         printf("cap_test: [32] host_get_clock_service FAIL kr=%d\n", (int)kr);
@@ -8579,7 +8647,8 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
         (void)clock_get_time(clk, &t0);
         second = semaphore_timedwait(t_sema, told);
         (void)clock_get_time(clk, &t1);
-        ms = us_between(&t0, &t1) / 1000;
+        us = us_between(&t0, &t1);
+        ms = us / 1000;
         (void)pthread_join(signaller, NULL);
         left = semaphore_timedwait(s_sema, zero);
 
@@ -8594,10 +8663,15 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
                    first == KERN_SUCCESS ? "twice" : "never");
             ok = 0;
         }
-        if (second != KERN_OPERATION_TIMED_OUT || ms < 250) {
+        if (second != KERN_OPERATION_TIMED_OUT) {
             printf("cap_test: [32] round %d: the next wait, 300 ms on a "
                    "semaphore nobody signals, answered %d after %ld ms -- "
                    "WRONG (#707)\n", round, (int)second, ms);
+            ok = 0;
+        } else if (us < 300000L - CT_EARLY_US) {
+            printf("cap_test: [32] round %d: the next wait, 300 ms on a "
+                   "semaphore nobody signals, timed out after %ld us -- "
+                   "WRONG, a timeout that came early (#1123)\n", round, us);
             ok = 0;
         }
         if (sig.idle_kr != MACH_RCV_TIMED_OUT || sig.signal_kr != KERN_SUCCESS) {
