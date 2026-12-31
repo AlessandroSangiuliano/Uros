@@ -231,12 +231,21 @@ use(mach_port_t window, unsigned int depth, unsigned int pages, struct used *u)
 }
 
 static kern_return_t
-use_disk(const char *name, unsigned int depth, unsigned int pages, struct used *u)
+use_disk_for(uint32_t ops, const char *name, unsigned int depth, unsigned int pages,
+	     struct used *u)
 {
 	mach_port_t	w;
-	kern_return_t	kr = window_on(name, ALL, &w);
+	kern_return_t	kr = window_on(name, ops, &w);
 
+	memset(u, 0, sizeof *u);
 	return kr == KERN_SUCCESS ? use(w, depth, pages, u) : kr;
+}
+
+/* To read and write, which one at a time may have a disk opened for (#967). */
+static kern_return_t
+use_disk(const char *name, unsigned int depth, unsigned int pages, struct used *u)
+{
+	return use_disk_for(ALL, name, depth, pages, u);
 }
 
 static void
@@ -318,7 +327,7 @@ moves(const struct kind *k)
 
 	kr = use_disk(k->fast, 32, MOVE_PAGES, &w);
 	if (kr == KERN_SUCCESS)
-		kr = use_disk(k->fast, 32, MOVE_PAGES, &r);
+		kr = use_disk_for(CAP_OP_BLK_READ, k->fast, 32, MOVE_PAGES, &r);
 	if (kr != KERN_SUCCESS) {
 		arm(0);
 		printf("blkq_test: %s [2] no window to move by: 0x%x -- WRONG\n",
@@ -691,7 +700,7 @@ one_bad(const struct kind *k)
 	int			ok;
 
 	if (kr == KERN_SUCCESS
-	    && (kr = use_disk(k->bad, 16, 16, &v)) != KERN_SUCCESS)
+	    && (kr = use_disk_for(CAP_OP_BLK_READ, k->bad, 16, 16, &v)) != KERN_SUCCESS)
 		let_go(&u);
 	if (kr != KERN_SUCCESS) {
 		arm(0);
@@ -843,7 +852,7 @@ freed_under_way(const struct kind *k)
 
 	kr = use_disk(k->slow, 4, 1, &u);
 	if (kr == KERN_SUCCESS)
-		kr = use_disk(k->slow, 4, 3, &v);
+		kr = use_disk_for(CAP_OP_BLK_READ, k->slow, 4, 3, &v);
 	if (kr != KERN_SUCCESS) {
 		arm(0);
 		printf("blkq_test: %s [11] no two windows: 0x%x -- WRONG\n", k->what, kr);
@@ -1004,7 +1013,8 @@ client(int number)
 			struct blk_queue	*q;
 			uint32_t		n = 0;
 
-			if (window_on(kinds[o.kind].slow, ALL, &w) != KERN_SUCCESS
+			if (window_on(kinds[o.kind].slow, CAP_OP_BLK_READ, &w)
+			    != KERN_SUCCESS
 			    || blk_queue_open(w, 2, &q) != KERN_SUCCESS
 			    || blk_queue_lend(q, b.region, &n) != KERN_SUCCESS)
 				break;

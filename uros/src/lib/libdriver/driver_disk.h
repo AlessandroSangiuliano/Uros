@@ -8,9 +8,10 @@
  *
  * A module that drives a disk says how large it is and how it is given a command, and
  * serves it: driver_disk_serve() from its attach(), and driver_disks_demux as its
- * serve().  The rest is here: the ports and names, the windows and who may have them,
- * what each may ask, the buffers that are lent, and the rings that requests and answers go
- * by.  <blkq_types.h> and blkq.defs, in libblk, say what a client sees.
+ * serve().  The rest is here: the disk's partitions, by the table that is on it (#967), the
+ * ports and names, the windows and who may have them, what each may ask, the buffers that
+ * are lent, and the rings that requests and answers go by.  <blkq_types.h> and blkq.defs,
+ * in libblk, say what a client sees.
  *
  *	A client's ring -> its window's thread: read, checked, given a slot, given to the
  *	device -> the interrupt's thread: over, answered on the other ring.
@@ -22,7 +23,6 @@
 #include "libdriver.h"
 
 #define DRIVER_DISK_SEGMENTS	32	/* of one command, at the most */
-#define DRIVER_DISK_NAME_MAX	48
 
 enum driver_disk_what {
 	DRIVER_DISK_READ,
@@ -73,8 +73,8 @@ struct driver_disk {
 	/* And what is kept here. */
 	struct driver_disk		*next;
 	unsigned int			number;
-	mach_port_t			port;
-	char				name[2][DRIVER_DISK_NAME_MAX];
+	struct volume			*whole;		/* volumes.h; NULL: not served */
+	uint64_t			said;		/* of its table, in the log */
 };
 
 /*

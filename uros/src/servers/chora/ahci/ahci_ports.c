@@ -386,6 +386,7 @@ ata_string(char *to, const uint16_t *words, unsigned int n)
 	for (i = 2 * n; i > 0 && (to[i - 1] == ' ' || to[i - 1] == '\0'); i--)
 		;
 	to[i] = '\0';
+	driver_text(to);
 }
 
 /*

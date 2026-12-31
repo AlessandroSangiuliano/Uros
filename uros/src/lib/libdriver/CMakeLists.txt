@@ -49,7 +49,7 @@ list(APPEND DRV_MIG_GENERATED ${DRV_HAL_GENERATED})
 add_mig_userland_server(${CMAKE_SOURCE_DIR}/src/lib/libblk/blkq.defs ${_DRV_OUT}
                         DRV_BLKQ)
 
-add_library(libdriver STATIC libdriver.c commands.c lent.c disk.c partitions.c
+add_library(libdriver STATIC libdriver.c commands.c lent.c disk.c volumes.c partitions.c
             ${DRV_MIG_GENERATED} ${DRV_BLKQ_GENERATED})
 
 # libdriver.h includes <pthread.h>, whose <machine/pthread_impl.h> the build
