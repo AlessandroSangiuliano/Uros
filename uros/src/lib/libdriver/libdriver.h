@@ -540,7 +540,8 @@ void		driver_lent_hold(struct driver *d, struct driver_lent *b);
  * than *segments parts, and how many those are.  KERN_INVALID_ARGUMENT for any past its
  * end; KERN_PROTECTION_FAILURE for what the capability does not let; KERN_INVALID_ADDRESS
  * for one that is going; a CAP_ERR_* where it was withdrawn; KERN_RESOURCE_SHORTAGE for
- * a page that the device does not reach, or too many parts.  Refused, nothing is counted.
+ * a page that the device does not reach (driver_lent_carry()), or too many parts.
+ * Refused, nothing is counted.
  */
 kern_return_t	driver_lent_begin(struct driver *d, struct driver_lent *b,
 				  uint64_t op, uint64_t offset, uint32_t bytes,
@@ -549,6 +550,15 @@ kern_return_t	driver_lent_begin(struct driver *d, struct driver_lent *b,
 
 /* The device was seen to be done with one.  KERN_SUCCESS if the capability held. */
 kern_return_t	driver_lent_end(struct driver *d, struct driver_lent *b);
+
+/*
+ * What the device would have moved, moved by the kernel: `bytes' from `offset' on, to this
+ * task's memory at `at', or with `into' from there into the buffer (device_dma_copy_lent(),
+ * #417).  For a page past the device's reach: the device is given `at', which it reaches.
+ * By the capability that the buffer was lent on, and so refused where a transfer would be.
+ */
+kern_return_t	driver_lent_carry(struct driver *d, struct driver_lent *b, int into,
+				  uint64_t offset, uint32_t bytes, vm_address_t at);
 
 /* Let go of by one that held it: the client takes it back, or is gone, or a request is
  * over.  What is under way in it is waited for, and by nobody: whichever comes last, this

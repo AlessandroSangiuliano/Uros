@@ -333,6 +333,113 @@ slot_for(struct queue *q, int alone)
 	return slot;
 }
 
+/*
+ * ── A buffer that the device does not reach (#417) ───────────────────
+ *
+ * Where nothing translates, a client's memory lies where it lies, and a controller of 32
+ * bits reaches 4 GiB and no more.  What it does not reach goes through memory of this
+ * task's that it does, a piece at a time, and the kernel carries the bytes between that and
+ * the buffer: this task has no client's memory mapped.  block_device_server did so, and
+ * x86-64 has it no more (#968).
+ *
+ * It is seldom and slow, so it is kept simple: the window's thread does all of it and waits,
+ * and there is one such piece of memory for all of the device's disks.
+ */
+#define CARRIED_PAGES	16u		/* at a time, at the most */
+
+static struct {
+	pthread_mutex_t		lock;	/* held for as long as a request is carried */
+	struct driver_dma	through;	/* its size 0: there is none */
+	int			said;
+} carrier = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+/* With its lock held.  As large as can be had now. */
+static kern_return_t
+carrier_have(struct driver_disk *k)
+{
+	kern_return_t	kr = KERN_SUCCESS;
+	unsigned int	pages;
+
+	for (pages = CARRIED_PAGES; carrier.through.size == 0 && pages != 0; pages /= 2) {
+		kr = driver_dma_alloc(the_driver, pages * PAGE, &carrier.through);
+		if (kr != KERN_SUCCESS)
+			carrier.through.size = 0;
+	}
+	if (kr == KERN_SUCCESS && !carrier.said) {
+		carrier.said = 1;
+		driver_log(the_driver, "%s: a buffer that a client lent lies past the "
+			   "device's reach, 0x%llx: its bytes are carried by the kernel, "
+			   "%u at a time, now and whenever one does (#417)", called(k),
+			   (unsigned long long)the_driver->dma_reach,
+			   (unsigned)carrier.through.size);
+	}
+	return kr;
+}
+
+/* One command, slept for. */
+static kern_return_t
+moved(struct queue *q, const struct driver_disk_command *c, int alone)
+{
+	struct driver_disk	*k = q->w->disk;
+	kern_return_t		kr = KERN_FAILURE;
+	const int		slot = slot_for(q, alone);
+
+	if (slot < 0)
+		return KERN_FAILURE;
+	if (k->ops->write(k->arg, (unsigned int)slot, c)) {
+		driver_command_give(k->commands, (unsigned int)slot);
+		kr = driver_command_wait(k->commands, (unsigned int)slot, MOVE_MS);
+		if (kr == KERN_SUCCESS && k->ops->whole != NULL &&
+		    !k->ops->whole(k->arg, (unsigned int)slot, c))
+			kr = KERN_FAILURE;
+	}
+	driver_command_end(k->commands, (unsigned int)slot);
+	return kr;
+}
+
+static void
+carry(struct request *r)
+{
+	const int			reads = r->c.what == DRIVER_DISK_READ;
+	const uint32_t			block_bytes = r->q->w->disk->block_bytes;
+	struct driver_disk_command	c = r->c;
+	uint32_t			done;
+	kern_return_t			kr;
+
+	pthread_mutex_lock(&carrier.lock);
+	kr = carrier_have(r->q->w->disk);
+	for (done = 0; kr == KERN_SUCCESS && done < r->c.bytes; done += c.bytes) {
+		const vm_address_t	at = (vm_address_t)carrier.through.va;
+
+		c.bytes = r->c.bytes - done;
+		if (c.bytes > carrier.through.size)
+			c.bytes = (uint32_t)carrier.through.size;
+		c.block = r->c.block + done / block_bytes;
+		c.blocks = c.bytes / block_bytes;
+		c.segments = 1;
+		c.segment[0] = (struct driver_segment){ carrier.through.device_addr,
+							c.bytes, 0 };
+		if (!reads)
+			kr = driver_lent_carry(the_driver, r->lent, 0, r->offset + done,
+					       c.bytes, at);
+		if (kr != KERN_SUCCESS)
+			break;
+		kr = moved(r->q, &c, 0);
+		if (kr == KERN_FAILURE)
+			kr = moved(r->q, &c, 1);	/* for another's sake, it may be */
+		if (kr == KERN_OPERATION_TIMED_OUT) {
+			/* The disk's still: the next has another. */
+			driver_dma_leave(the_driver, &carrier.through);
+			carrier.through.size = 0;
+		}
+		if (kr == KERN_SUCCESS && reads)
+			kr = driver_lent_carry(the_driver, r->lent, 1, r->offset + done,
+					       c.bytes, at);
+	}
+	pthread_mutex_unlock(&carrier.lock);
+	finish(r, kr == KERN_FAILURE ? D_IO_ERROR : kr);
+}
+
 /* Given to the disk. */
 static void
 give(struct request *r)
@@ -350,9 +457,12 @@ give(struct request *r)
 				       ? CAP_OP_DMA_DEVICE_WRITE
 				       : CAP_OP_DMA_DEVICE_READ, r->offset,
 				       r->c.bytes, r->c.segment, &r->c.segments);
+		if (kr == KERN_RESOURCE_SHORTAGE) {
+			carry(r);	/* it has no more parts than it may: judge() */
+			return;
+		}
 		if (kr != KERN_SUCCESS) {
-			finish(r, kr == KERN_RESOURCE_SHORTAGE ? D_INVALID_SIZE
-							       : kr);
+			finish(r, kr);
 			return;
 		}
 	}
