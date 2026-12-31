@@ -45,7 +45,6 @@ SERVERS = {
     "hal_server": "owns the devices and starts their drivers",
     "block_device_server": "serves the disks",
     "ext_server": "serves an ext2 volume",
-    "ext_server_log": "the ext_server of the log's volume (#915)",
     "proc_server": "keeps the processes, their sessions and their signals",
     "pipe_server": "serves the pipes",
     "gpu_server": "serves the display's surfaces",
@@ -102,7 +101,8 @@ def bundles_of_cmake(path):
 
 
 def programs_of(where, text):
-    """The programs a bundle starts: the first word of each line that is not a flag."""
+    """The programs a bundle starts: of each line the second word that is not a flag, for the first is
+    the name that its manifest goes by, another one for ext_server where the log is on a disk (#915)."""
     progs = []
     for n, line in enumerate(text.split("\n"), 1):
         words = line.split()
@@ -112,7 +112,7 @@ def programs_of(where, text):
             continue
         if len(words) < 2:
             raise SystemExit(f"bundle-pairs: {where}, line {n}: a name with no program: {line.strip()}")
-        progs.append(words[0])
+        progs.append(os.path.basename(words[1]))
     return progs
 
 

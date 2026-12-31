@@ -4,20 +4,23 @@
 #
 # boot-log-disk-x86_64.sh -- the bundle for a real machine that keeps its boot
 # log on a disk (#915), booted in QEMU on three AHCI disks laid out as
-# lapsus's: one with two NTFS partitions, which the block server does not
-# publish; one with an ext4 and a swap, as the Linux that runs there; and one
-# with an ext2 labelled UROS_LOG_LABEL, made as lapsus's was (filetype alone).
+# lapsus's: one with two NTFS partitions; one with an ext4 and a swap, as the
+# Linux that runs there; and one with the volume that the build names,
+# UROS_LOG_VOLUME, an ext2 made as lapsus's was (filetype alone).  No partition is
+# of Uros's type, that one neither, so that nothing but the manifests' line for it by
+# its name lets it be written (#967).
 # The image is make-baremetal-x86_64.sh --log's with -b, so the machine
 # restarts after the boot's final census and qemu leaves (-no-reboot).
 #
 # The verdict is the boot's and the disks':
-#   - blk_write_label_test's count, all three arms;
+#   - disk_test's count, all arms passed: every disk is served and read back, and
+#     of the partitions the log's alone is had to be written;
 #   - the NTFS and the Linux disk byte for byte what they were before the boot,
 #     an oracle no part of the system under test computes;
 #   - the log partition read back as Linux would read it: e2fsck -fn finds no
 #     error, and /log/boot-1.txt -- the partition's /boot-1.txt, as it is
 #     mounted at /log -- is there with bootlog's head and the boot's own lines
-#     in it (blk_write_label_test's count).
+#     in it (disk_test's count).
 #
 # Usage:  scripts/boot-log-disk-x86_64.sh [-o DIR] [--kvm|--tcg] [-smp N]
 #             [--ports A,B,C] [--boots N] [BUDGET]
@@ -109,8 +112,16 @@ mkdir -p "$OUT" || exit 2
 IMG=${IMG:-$OUT}
 mkdir -p "$IMG" || exit 2
 
-LABEL=$(sed -n 's/^UROS_LOG_LABEL:STRING=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
-[ -n "$LABEL" ] || { echo "boot-log-disk: no UROS_LOG_LABEL in $BUILD/CMakeCache.txt" >&2; exit 2; }
+# The volume the build's log goes to: by a GPT's name, or by an MBR's signature and the
+# partition's number, 1 on the disk made here.
+VOLUME=$(sed -n 's/^UROS_LOG_VOLUME:STRING=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)
+case $VOLUME in
+part:?*)	TABLE=gpt; NAME=${VOLUME#part:} ;;
+partuuid:[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-01)
+		TABLE=dos; NAME=${VOLUME#partuuid:}; NAME=${NAME%-01} ;;
+*)	echo "boot-log-disk: UROS_LOG_VOLUME in $BUILD/CMakeCache.txt is '$VOLUME', and a disk is made here for part:NAME and for partuuid:SIGNATURE-01" >&2
+	exit 2 ;;
+esac
 
 # The image: the log bundle, -b with the budget as its deadline.
 UROS_BUILD_DIR=$BUILD "$REPO/scripts/make-baremetal-x86_64.sh" --log \
@@ -126,8 +137,7 @@ part() {
 	truncate -s $(( sects * SECT )) "$img" && mke2fs -q -F "$@" "$img"
 }
 
-# Disk 0, Windows's: two NTFS entries over zeros, which the block server does
-# not publish (it publishes 0x83 and 0x82 alone).
+# Disk 0, Windows's: two NTFS entries over zeros.
 truncate -s 64M "$IMG/disk0-ntfs.img"
 sfdisk --quiet "$IMG/disk0-ntfs.img" <<EOF || exit 2
 label: dos
@@ -145,19 +155,23 @@ EOF
 part "$IMG/root.part" 196608 -t ext4 -L linuxroot || exit 2
 dd if="$IMG/root.part" of="$IMG/disk1-linux.img" bs=$SECT seek=$START conv=notrunc status=none
 
-# Disk 2, the one given to Uros: the log partition, as lapsus's was made.
-truncate -s 64M "$IMG/disk2-log.img"
-sfdisk --quiet "$IMG/disk2-log.img" <<EOF || exit 2
-label: dos
-start=$START, type=83
-EOF
+# Disk 2, the one with the log: a Linux partition, by the name that the build has.
+truncate -s 65M "$IMG/disk2-log.img"
+if [ $TABLE = gpt ]; then
+	printf 'label: gpt\nstart=%s, size=%s, type=0fc63daf-8483-4772-8e79-3d69d8477de4, name="%s"\n' \
+		$START $(( 64 * 2048 - START )) "$NAME"
+else
+	printf 'label: dos\nlabel-id: 0x%s\nstart=%s, size=%s, type=83\n' "$NAME" $START $(( 64 * 2048 - START ))
+fi | sfdisk --quiet "$IMG/disk2-log.img" || exit 2
 part "$IMG/log.part" $(( 64 * 2048 - START )) -t ext2 -b 4096 -I 256 -r 1 \
-	-O none,filetype -L "$LABEL" || exit 2
+	-O none,filetype -L UROSLOG || exit 2
 dd if="$IMG/log.part" of="$IMG/disk2-log.img" bs=$SECT seek=$START conv=notrunc status=none
 rm -f "$IMG/root.part" "$IMG/log.part"
 
 md5sum "$IMG"/disk*.img > "$OUT/md5-before.txt"
 
+# Of the three disks, with every arm passed: the two numbers alike.
+COUNT='^disk_test: 3 disk(s) of [0-9]* controller(s): \([0-9]*\) of \1 arms passed'
 ACCEL="-accel tcg"
 [ "$KVM" = 1 ] && ACCEL="-enable-kvm"
 rc=0
@@ -205,11 +219,11 @@ while [ $b -le "$BOOTS" ]; do
 	fi
 	say "boot $b took $(( $(date +%s) - t0 )) s ($([ "$KVM" = 1 ] && echo KVM || echo TCG), -smp $SMP, disks on AHCI ports $PORTS)"
 
-	grep -a -E '^blk: (-W|  [a-z_0-9]+ \()|^blk_write_label_test: ' "$LOG" | tee -a "$OUT/verdict.txt"
-	if grep -aq '^blk_write_label_test: 3 of 3 arms passed' "$LOG"; then
-		say "boot $b: blk_write_label_test 3 of 3 arms passed"
+	grep -a -E '^disk_test: ' "$LOG" | tee -a "$OUT/verdict.txt"
+	if grep -aq "$COUNT" "$LOG" && grep -aq '^disk_test: \[5\]' "$LOG"; then
+		say "boot $b: disk_test passed all its arms, on the three disks"
 	else
-		say "WRONG -- boot $b: blk_write_label_test did not pass all three arms (or said nothing)"
+		say "WRONG -- boot $b: disk_test did not pass all its arms on three disks (or said nothing)"
 		rc=1
 	fi
 
@@ -228,10 +242,10 @@ while [ $b -le "$BOOTS" ]; do
 	debugfs -R 'ls -l /' "$IMG/log-after-$b" > "$OUT/log-ls-$b.txt" 2>/dev/null
 	debugfs -R "cat /boot-$b.txt" "$IMG/log-after-$b" > "$OUT/boot-$b.txt" 2>/dev/null
 	if grep -aq "^bootlog: boot $b, " "$OUT/boot-$b.txt" &&
-	   grep -aq '^blk_write_label_test: 3 of 3 arms passed' "$OUT/boot-$b.txt"; then
-		say "boot $b: /log/boot-$b.txt is on the disk, $(wc -c < "$OUT/boot-$b.txt") bytes, $(wc -l < "$OUT/boot-$b.txt") lines, with bootlog's head and blk_write_label_test's count"
+	   grep -aq "$COUNT" "$OUT/boot-$b.txt"; then
+		say "boot $b: /log/boot-$b.txt is on the disk, $(wc -c < "$OUT/boot-$b.txt") bytes, $(wc -l < "$OUT/boot-$b.txt") lines, with bootlog's head and disk_test's count"
 	else
-		say "WRONG -- boot $b: no /log/boot-$b.txt with bootlog's head and blk_write_label_test's count ($(wc -c < "$OUT/boot-$b.txt") bytes read)"
+		say "WRONG -- boot $b: no /log/boot-$b.txt with bootlog's head and disk_test's count ($(wc -c < "$OUT/boot-$b.txt") bytes read)"
 		rc=1
 	fi
 	k=1

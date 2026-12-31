@@ -1698,7 +1698,7 @@ must_report 'pthread_test: starting' '\[mach_print: cut at 255 bytes\]' \
 must_report 'fault_test: started' 'fault_test: [0-9]* of [0-9]* arms passed' \
 	'It is the last thing a bundle boot does, so it is also what tells this script the run is over (#489) -- a fault_test that starts and says nothing leaves the machine idling until the watchdog, which used to be reported as the run failing rather than as this test not answering.'
 
-# #1117: fperr_test's two instances, blk_write_label_test and hello_world were
+# #1117: fperr_test's two instances, a test since gone (#968) and hello_world were
 # in bundles with no pair, which scripts/bundle-pairs.py now finds of any
 # program a bundle starts; ci/job.sh and the merge test ask it before they boot.
 # fperr_test's arms end on PASS, NOT ASKED or FAIL, its own word for a failure,
@@ -1709,8 +1709,6 @@ must_report 'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKE
 must_report 'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
 	'The same with SIMD'"'"'s division by zero, whose #XF is a precise fault (#515).' \
 	'fperr_test (SIMD arm)'
-must_report 'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
-	'It waits for the block server to publish the log'"'"'s label, then asks every partition for a write open, which only the labelled one may give (#915); silence is a wait that never ended.'
 must_report 'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
 	'bootstrap starts it, and it prints one line and ends.  The line goes to char_server'"'"'s terminal, which most builds have not, so bootstrap'"'"'s two lines are its pair: a hello_world that never ends would otherwise pass by omission.' \
 	hello_world
@@ -1801,6 +1799,10 @@ must_report '=== ext2 filesystem server' 'ext2: inode table\( NOT ASKED\|: .*\(a
 # with three disks for two; this pair is what says why.
 must_report 'ahci: HBA reset OK' 'ahci: port 2: an ATAPI device' \
 	'The AHCI module reads each port'"'"'s signature once the device is ready, and the empty CD drive on port 2 is an ATAPI device, which it does not drive (#921).  No line means the drive was never told apart: taken for a disk, or never found.' 'ahci'
+
+# #968: every disk that a driver serves, read back, and its partitions.
+must_report 'disk_test: started' 'disk_test: [0-9]* disk(s) of [0-9]* controller(s): [0-9]* of [0-9]* arms passed' \
+	'It waits for each driver of the HAL'"'"'s, and for each partition that a table has, thirty seconds and no longer, so silence is a driver that does not answer who asks it, or a read that nobody answered.'
 
 must_report '=== ext2 filesystem server' 'ext2: ready, entering message loop' \
 	'It mounts ahci0a and serves it (#498).  Every way out of main() before that line is a failure -- a device it could not open, a capability it was refused, a superblock it could not read -- and each of them ends the task rather than printing a verdict.'
@@ -3392,7 +3394,7 @@ expected_reports() {
 		'fault_test: started'   'fault_test: [0-9]* of [0-9]* arms passed' \
 		'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
 		'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
-		'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+		'disk_test: started'    'disk_test: [0-9]* disk(s) of [0-9]* controller(s): [0-9]* of [0-9]* arms passed' \
 		'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
 		'act_test: started'     'act_test: [0-9]* of [0-9]* arms passed' \
 		'msg_server_test: started' 'msg_server_test: [0-9]* of [0-9]* arms passed' \

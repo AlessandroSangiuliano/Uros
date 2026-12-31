@@ -1,10 +1,12 @@
 # ext_server as the bundle for a real machine that keeps its boot log on a disk
-# starts it (#915): -p label:@UROS_LOG_LABEL@:/log, one partition, by its
-# label, at one path.  The block-device grant names that partition and no
-# other, so a mistake in the line cannot reach another disk through cap_server
-# either; the block server's -W is the other half.
+# starts it (#915): -P @UROS_LOG_VOLUME@:/log, one partition, by its name, at one path.
+#
+# RESOURCE_VOLUME (15): that one and no other, to be read and written (0x3), and though
+# its disk's table gives it to another system (0x4), as that of a machine that another
+# system runs on does (#967).  So a mistake in the line reaches no other partition: the
+# driver of its disk refuses to have it written, and cap_server to say that it may be.
 name ext_server_log
 
-required 4 name:label:@UROS_LOG_LABEL@ 0x3
+required 15 name:@UROS_LOG_VOLUME@ 0x7
 required 10 any 0x3
 required 3 name:/log 0x1
