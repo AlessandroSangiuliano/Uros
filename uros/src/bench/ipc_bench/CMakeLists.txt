@@ -198,6 +198,9 @@ target_include_directories(ipc_bench_server PRIVATE
   ${CMAKE_SOURCE_DIR}/src/servers/exec_server
   # proc_server (proc_types.h)
   ${CMAKE_SOURCE_DIR}/src/servers/proc_server
+  # libblk (blk.h), and libcap, for the raw disk suite
+  ${CMAKE_SOURCE_DIR}/src/lib/libblk
+  ${CMAKE_SOURCE_DIR}/src/lib/libcap
 )
 
 # Link against Mach userspace libraries.
@@ -210,6 +213,8 @@ target_link_libraries(ipc_bench_server PRIVATE
   libflipc2
   ${VFS_LIB}
   libgpu_console
+  libblk
+  $<$<STREQUAL:${UROS_TARGET_ARCH},x86_64>:libblkq>
   libcap
   -Wl,--end-group
 )

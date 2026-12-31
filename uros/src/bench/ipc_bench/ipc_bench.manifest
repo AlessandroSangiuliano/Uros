@@ -10,11 +10,16 @@
 # suite whose every request goes through the block server's handle check, and
 # #744 added a step to that check that wants measuring.
 #
-# ⚠️ The suite writes, so it writes where nobody else does: ahci0c, the scratch
-# partition cap_test writes for #596's reason -- never ahci0a, which ext_server
-# mounts as / on x86-64 (disk_bench.c).
+# ⚠️ The suite writes, so it writes where nobody else does (disk_bench.c): on
+# x86-64 the partition `scratch' that nobody mounts, and on i386 the block
+# server's ahci0c.
 
 name ipc_bench
 
 # RESOURCE_BLK_DEVICE (4), any, READ|WRITE (0x3) -- as cap_test's manifest.
 required 4 any 0x3
+
+# RESOURCE_VOLUME (15), that one partition, READ|WRITE (0x3); and
+# RESOURCE_DMA_BUFFER (10), the pages that libblk lends its disk (#965).
+required 15 name:part:scratch 0x3
+required 10 any 0x3

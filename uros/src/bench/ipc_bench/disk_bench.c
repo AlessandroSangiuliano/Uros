@@ -26,19 +26,23 @@
  * Measures end-to-end I/O performance through the Uros userspace
  * driver stack:
  *
- *   Raw read:  ipc_bench → device_read RPC → ahci_driver → AHCI DMA
- *   Raw write: ipc_bench → device_write RPC → ahci_driver → AHCI DMA
+ *   Raw read:  ipc_bench → libblk → the disk's driver → AHCI DMA
+ *   Raw write: the same
  *   FS read:   ipc_bench → ext2_read RPC → ext2_server
- *                        → device_read RPC → ahci_driver → AHCI DMA
+ *                        → libblk → the disk's driver → AHCI DMA
  *   FS write:  ipc_bench → ext2_write RPC → ext2_server
- *                        → device_write RPC → ahci_driver → AHCI DMA
+ *                        → libblk → the disk's driver → AHCI DMA
  *
- * Both ahci_driver and ext2_server are discovered via netname_look_up.
- * If either server is not running, the corresponding benchmarks are
- * skipped (not an error — allows running ipc_bench without --ahci).
+ * The driver is chora's on x86-64, by the queue that it serves (#965), and
+ * block_device_server on i386, by messages; libblk finds out which.
+ *
+ * Both are discovered by name.  If either is not running, the corresponding
+ * benchmarks are skipped (not an error — allows running ipc_bench without
+ * --ahci).
  */
 
 #include <mach.h>
+#include <mach/bootstrap.h>
 #include <mach/mach_port.h>
 #include <mach/clock.h>
 #include <mach/clock_types.h>
@@ -53,6 +57,8 @@
 
 #include <libcap.h>
 #include <mach/cap_types.h>
+
+#include <blk.h>
 
 #include "ext2fs_server.h"
 
@@ -92,15 +98,28 @@ delapsed_ns(const tvalspec_t *before, const tvalspec_t *after)
  * Server ports
  * =================================================================== */
 
-static mach_port_t	ahci_port;	/* ahci_driver service port */
+/*
+ * 🔴 THE RAW SUITE WRITES, SO IT TAKES A PARTITION NOBODY HOLDS (#744): the one
+ * that make-disk-x86_64.sh names `scratch', and on i386 the block server's
+ * third.  Without one, no raw suite, said; never a partition that somebody may
+ * have mounted.
+ */
+#ifdef __x86_64__
+#define RAW_DISK	"part:scratch"
+#else
+#define RAW_DISK	"ahci0c"
+#endif
+#define RAW_CHUNK_MAX	65536u
+
+static struct blk_dev	*raw_disk;
 static mach_port_t	ext2_port;	/* ext2_server service port */
 
 /* ===================================================================
- * Raw AHCI read benchmark
+ * Raw read benchmark
  *
  * Reads `total_sectors` sectors sequentially in `chunk_size`-byte
- * requests via device_read() to ahci_driver.  Measures latency per
- * request and throughput.
+ * requests, through libblk.  Measures latency per request and
+ * throughput.
  * =================================================================== */
 
 #define SECTOR_SIZE	512u
@@ -113,7 +132,7 @@ bench_raw_read(const char *label, unsigned int chunk_size,
 	unsigned long long	total_ns;
 	unsigned int		sectors_per_chunk, total_sectors;
 	unsigned int		lba, iters, i;
-	io_buf_ptr_t		buf;
+	static char		buf[RAW_CHUNK_MAX];
 	mach_msg_type_number_t	count;
 	kern_return_t		kr;
 
@@ -125,28 +144,28 @@ bench_raw_read(const char *label, unsigned int chunk_size,
 
 	/* Warmup: 4 reads */
 	for (i = 0; i < 4; i++) {
-		kr = device_read(ahci_port, 0, (recnum_t)i * sectors_per_chunk,
-				 (io_buf_len_t)chunk_size, &buf, &count);
+		kr = blk_read_overwrite(raw_disk, (recnum_t)i * sectors_per_chunk,
+					(io_buf_len_t)chunk_size,
+					(vm_offset_t)buf, &count);
 		if (kr != KERN_SUCCESS) {
-			printf("  %s: device_read warmup failed kr=%d\n",
+			printf("  %s: read warmup failed kr=%d\n",
 			       label, kr);
 			return;
 		}
-		vm_deallocate(mach_task_self(), (vm_offset_t)buf, count);
 	}
 
 	/* Timed sequential read */
 	dget_time(&t0);
 	lba = 0;
 	for (i = 0; i < iters; i++) {
-		kr = device_read(ahci_port, 0, (recnum_t)lba,
-				 (io_buf_len_t)chunk_size, &buf, &count);
+		kr = blk_read_overwrite(raw_disk, (recnum_t)lba,
+					(io_buf_len_t)chunk_size,
+					(vm_offset_t)buf, &count);
 		if (kr != KERN_SUCCESS) {
-			printf("  %s: device_read failed at lba=%u kr=%d\n",
+			printf("  %s: read failed at lba=%u kr=%d\n",
 			       label, lba, kr);
 			return;
 		}
-		vm_deallocate(mach_task_self(), (vm_offset_t)buf, count);
 		lba += sectors_per_chunk;
 	}
 	dget_time(&t1);
@@ -179,12 +198,12 @@ bench_raw_read(const char *label, unsigned int chunk_size,
 }
 
 /* ===================================================================
- * Raw AHCI write benchmark
+ * Raw write benchmark
  *
  * Writes `total_bytes` bytes sequentially in `chunk_size`-byte
- * requests via device_write() to ahci_driver.
- * Uses a dedicated range of sectors at the END of the disk to
- * avoid corrupting the ext2 filesystem at the beginning.
+ * requests, through libblk.  Uses a dedicated range of sectors at
+ * the END of the partition to avoid corrupting the ext2 filesystem
+ * at the beginning.
  * =================================================================== */
 
 static void
@@ -200,21 +219,8 @@ bench_raw_write(const char *label, unsigned int chunk_size,
 	io_buf_len_t		written;
 	unsigned int		disk_size_sects, write_start;
 
-	/* Query disk size to write at the end (safe area) */
-	{
-		int st[3];
-		mach_msg_type_number_t sc = 3;
-		kr = device_get_status(ahci_port, DEV_GET_SIZE,
-				       (dev_status_t)st, &sc);
-		if (kr != KERN_SUCCESS) {
-			printf("  %s: get_status failed kr=%d\n", label, kr);
-			return;
-		}
-		/* DEV_GET_SIZE_DEVICE_SIZE (st[0]) is the device size in BYTES,
-		 * not sectors — convert so write_start lands inside the device
-		 * (else recnum overshoots and AHCI returns D_INVALID_SIZE). */
-		disk_size_sects = (unsigned int)st[0] / SECTOR_SIZE;
-	}
+	/* Its size, to write at the end (safe area) */
+	disk_size_sects = blk_capacity_sectors(raw_disk);
 
 	sectors_per_chunk = chunk_size / SECTOR_SIZE;
 	total_sectors = total_bytes / SECTOR_SIZE;
@@ -241,13 +247,13 @@ bench_raw_write(const char *label, unsigned int chunk_size,
 
 	/* Warmup: 4 writes */
 	for (i = 0; i < 4; i++) {
-		kr = device_write(ahci_port, 0,
-				  (recnum_t)(write_start + i * sectors_per_chunk),
-				  (io_buf_ptr_t)write_buf,
-				  (mach_msg_type_number_t)chunk_size,
-				  &written);
+		kr = blk_write(raw_disk,
+			       (recnum_t)(write_start + i * sectors_per_chunk),
+			       (io_buf_ptr_t)write_buf,
+			       (mach_msg_type_number_t)chunk_size,
+			       &written);
 		if (kr != KERN_SUCCESS) {
-			printf("  %s: device_write warmup failed kr=%d\n",
+			printf("  %s: write warmup failed kr=%d\n",
 			       label, kr);
 			vm_deallocate(mach_task_self(), write_buf, chunk_size);
 			return;
@@ -258,12 +264,12 @@ bench_raw_write(const char *label, unsigned int chunk_size,
 	dget_time(&t0);
 	lba = write_start;
 	for (i = 0; i < iters; i++) {
-		kr = device_write(ahci_port, 0, (recnum_t)lba,
-				  (io_buf_ptr_t)write_buf,
-				  (mach_msg_type_number_t)chunk_size,
-				  &written);
+		kr = blk_write(raw_disk, (recnum_t)lba,
+			       (io_buf_ptr_t)write_buf,
+			       (mach_msg_type_number_t)chunk_size,
+			       &written);
 		if (kr != KERN_SUCCESS) {
-			printf("  %s: device_write failed at lba=%u kr=%d\n",
+			printf("  %s: write failed at lba=%u kr=%d\n",
 			       label, lba, kr);
 			break;
 		}
@@ -2176,64 +2182,28 @@ bench_cache_random_cold(const char *filename)
  * =================================================================== */
 
 void
-bench_disk_run(mach_port_t host_port, mach_port_t clock)
+bench_disk_run(mach_port_t clock)
 {
+	mach_port_t host = MACH_PORT_NULL, device = MACH_PORT_NULL;
+	mach_port_t wired, paged, security;
 	kern_return_t kr;
-	int have_ahci = 0, have_ext2 = 0;
+	int have_ext2 = 0;
 
 	bench_clock_port = clock;
 
 	/*
-	 * 🔴 THE RAW SUITE WRITES, SO IT TAKES A PARTITION NOBODY HOLDS (#744).
-	 * It took ahci0a, falling back to the legacy whole-disk "ahci_driver",
-	 * and ext_server mounts ahci0a as / on x86-64: the writes at its end
-	 * would have landed in a mounted filesystem whenever this task was given
-	 * a capability, and it was given none -- it had no manifest -- so the
-	 * suite was skipped instead, every boot since #511.  ahci0c is the
-	 * scratch partition cap_test writes for #596's reason.  Without one, no
-	 * raw suite, said; never a partition somebody may have mounted.
+	 * With this task's capability for it, which its manifest grants.  The
+	 * master device port, which main() gave back once its console was open
+	 * (#511), is asked for again: libblk has pages of the kernel's to lend the
+	 * disk.
 	 */
-	const char *ahci_name = "ahci0c";
-	kr = netname_look_up(name_server_port, "", "ahci0c", &ahci_port);
-	if (kr != KERN_SUCCESS)
-		printf("  raw bench: no scratch partition \"ahci0c\" (kr=%d), "
-		       "raw skipped -- it writes, and writes nowhere else "
-		       "(#744)\n", kr);
-	if (kr == KERN_SUCCESS) {
-		/*
-		 * Authenticate the partition port through the capability
-		 * system, exactly like ext_server / default_pager.  Without
-		 * this, raw device_read/device_write are rejected with
-		 * KERN_NO_ACCESS and the whole raw path is skipped (#267).
-		 */
-		struct uros_cap tok;
-		char tok_blob[CAP_TOKEN_MAX];
-		security_token_t null_sec = { { 0, 0 } };
-		mach_port_t authed = MACH_PORT_NULL;
-
-		kr = cap_request(RESOURCE_BLK_DEVICE, cap_name_hash(ahci_name),
-				 CAP_OP_BLK_READ | CAP_OP_BLK_WRITE,
-				 0 /* no expiry */, &tok);
-		if (kr == KERN_SUCCESS) {
-			memcpy(tok_blob, &tok, sizeof(tok));
-			kr = device_open_cap(ahci_port, MACH_PORT_NULL,
-					     D_READ | D_WRITE, null_sec,
-					     (char *)ahci_name, tok_blob,
-					     (mach_msg_type_number_t)sizeof(tok),
-					     &authed);
-			if (kr == KERN_SUCCESS) {
-				ahci_port = authed;
-				have_ahci = 1;
-			} else {
-				printf("  raw bench: device_open_cap(%s) "
-				       "failed kr=%d (raw skipped)\n",
-				       ahci_name, kr);
-			}
-		} else {
-			printf("  raw bench: cap_request(%s) failed kr=%d "
-			       "(raw skipped)\n", ahci_name, kr);
-		}
-	}
+	(void) bootstrap_ports(bootstrap_port, &host, &device, &wired, &paged,
+			       &security);
+	raw_disk = blk_open_cap(name_server_port, device, RAW_DISK, 0);
+	if (raw_disk == NULL)
+		printf("  raw bench: \"" RAW_DISK "\" was not opened, raw "
+		       "skipped -- it writes, and writes nowhere else "
+		       "(#744)\n");
 
 	/*
 	 * #599: waited for, within a minute.  It was asked once, and in a
@@ -2261,16 +2231,16 @@ bench_disk_run(mach_port_t host_port, mach_port_t clock)
 		}
 	}
 
-	if (!have_ahci && !have_ext2) {
+	if (raw_disk == NULL && !have_ext2) {
 		printf("--- Disk I/O benchmark: skipped "
-		       "(no ahci_driver or ext_server) ---\n");
+		       "(no raw disk or ext_server) ---\n");
 		return;
 	}
 
 	printf("--- Disk I/O benchmark ---\n");
 
-	if (have_ahci) {
-		printf("  ahci_driver: port=%d\n", ahci_port);
+	if (raw_disk != NULL) {
+		printf("  raw disk: " RAW_DISK "\n");
 
 		/* Sequential raw reads at different chunk sizes */
 		bench_raw_read("raw 1 KB seq read",   1024,  64 * 1024);
@@ -2281,7 +2251,12 @@ bench_disk_run(mach_port_t host_port, mach_port_t clock)
 		bench_raw_write("raw 1 KB seq write",   1024,  64 * 1024);
 		bench_raw_write("raw 4 KB seq write",   4096,  64 * 1024);
 		bench_raw_write("raw 64 KB seq write", 65536, 256 * 1024);
+		blk_close(raw_disk);
 	}
+	if (MACH_PORT_VALID(device))
+		(void) mach_port_deallocate(mach_task_self(), device);
+	if (MACH_PORT_VALID(host))
+		(void) mach_port_deallocate(mach_task_self(), host);
 
 	if (have_ext2) {
 		printf("  ext2_server: port=%d\n", ext2_port);
@@ -2339,11 +2314,6 @@ bench_disk_run(mach_port_t host_port, mach_port_t clock)
 		bench_cache_cold_warm("bench_4m.dat");
 		bench_cache_cold_warm("bench_large.dat");
 		bench_cache_random_cold("bench_rand.dat");	/* #599 */
-	}
-
-	if (have_ahci && have_ext2) {
-		printf("  (ext2 reads go: ipc_bench -> ext2_server "
-		       "-> ahci_driver -> AHCI HW)\n");
 	}
 
 	/* Multi-mount test: try all ext_server instances */
