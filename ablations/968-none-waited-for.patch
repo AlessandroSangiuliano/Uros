@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #968
+Takes out: the wait for the driver that is to come: a disk whose name nobody has at that moment is given up on, with the HAL's delay before the next driver still going
+Run: --entry 91 300 -smp 4
+Expect: driver_killed_test: \[[23]\] .* -- WRONG
+
+diff --git a/uros/src/lib/libblk/blk_driver.c b/uros/src/lib/libblk/blk_driver.c
+index b9d07ae90..df90e433b 100644
+--- a/uros/src/lib/libblk/blk_driver.c
++++ b/uros/src/lib/libblk/blk_driver.c
+@@ -63,9 +63,9 @@ blk_driver_of(uint32_t device)
+ 	switch (state) {
+ 	case HAL_DRIVER_RUNNING:
+ 		return serves(name) ? BLK_DRIVER_SERVES : BLK_DRIVER_TO_COME;
++	/* ablations/968-none-waited-for.patch */
+ 	case HAL_DRIVER_RESTARTING:
+ 	case HAL_DRIVER_UPDATING:
+-		return BLK_DRIVER_TO_COME;
+ 	default:
+ 		return BLK_DRIVER_NONE;
+ 	}

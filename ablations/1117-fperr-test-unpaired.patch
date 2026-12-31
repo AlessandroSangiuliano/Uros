@@ -8,10 +8,10 @@ Expect: lifecycle: bundlepairs tree: the tree's bundles: it came back 1 .*fperr_
 Premise: lifecycle: bundlepairs tree: every program of the tree's bundles
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index d44c359fd..dca648210 100755
+index 28f1e2ed6..cfa71bc86 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -1365,12 +1365,6 @@ must_report 'fault_test: started' 'fault_test: [0-9]* of [0-9]* arms passed' \
+@@ -1637,12 +1637,6 @@ must_report 'fault_test: started' 'fault_test: [0-9]* of [0-9]* arms passed' \
  # program a bundle starts; ci/job.sh and the merge test ask it before they boot.
  # fperr_test's arms end on PASS, NOT ASKED or FAIL, its own word for a failure,
  # which closes the pair and fails the boot as any FAIL line does.
@@ -21,15 +21,15 @@ index d44c359fd..dca648210 100755
 -must_report 'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
 -	'The same with SIMD'"'"'s division by zero, whose #XF is a precise fault (#515).' \
 -	'fperr_test (SIMD arm)'
- must_report 'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
- 	'It waits for the block server to publish the log'"'"'s label, then asks every partition for a write open, which only the labelled one may give (#915); silence is a wait that never ended.'
  must_report 'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
-@@ -2574,8 +2568,6 @@ expected_reports() {
+ 	'bootstrap starts it, and it prints one line and ends.  The line goes to char_server'"'"'s terminal, which most builds have not, so bootstrap'"'"'s two lines are its pair: a hello_world that never ends would otherwise pass by omission.' \
+ 	hello_world
+@@ -3268,8 +3262,6 @@ expected_reports() {
  		'boot_ports_test: asking bootstrap (both)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (both)' \
  		'pthread_test: starting' 'pthread_test: \(ALL [0-9]* TESTS PASSED\|SOME TESTS FAILED\)' \
  		'fault_test: started'   'fault_test: [0-9]* of [0-9]* arms passed' \
 -		'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
 -		'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
- 		'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+ 		'disk_test: started'    'disk_test: [0-9]* disk(s) of [0-9]* controller(s): [0-9]* of [0-9]* arms passed' \
  		'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
  		'act_test: started'     'act_test: [0-9]* of [0-9]* arms passed' \

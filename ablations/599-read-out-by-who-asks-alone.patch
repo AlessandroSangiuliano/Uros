@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #599
+Takes out: the thread that reads the engines out every 100 ms: only the idle loop does, and whoever asks, and on a machine whose processor is busy a refusal is known when somebody asks about it
+Run: --testdev --edu --iommu intel --entry 68 300 -smp 1
+Expect: edu_probe@[^ ]*: WRONG -- one more, and 2\^32 cycles of its driver.s processor
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+index 53713d4af..4b9b0631e 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
++++ b/uros/src/mach_kernel/x86_64/cpu/iommu_fault.c
+@@ -958,5 +958,6 @@ void iommu_fault_reporter_start(void)
+ 		       "#598)\n");
+ 		return;
+ 	}
+-	(void) kernel_thread(kernel_task, iommu_fault_reporter, (char *) 0);
++	/* ablations/599-read-out-by-who-asks-alone.patch */
++	(void) iommu_fault_reporter;
+ }

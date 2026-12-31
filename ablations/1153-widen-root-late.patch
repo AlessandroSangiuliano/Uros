@@ -7,6 +7,7 @@ Premise: cap_test: \[42\] /hello_exec, which asks for block devices READ\|WRITE 
 Note: two names cap_test checks in say where it is; no time is waited for in the ablated arm, whose [42] and [44] do not wait for "/"
 
 diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 0aaa26a04..2460c2d1b 100644
 --- a/uros/src/servers/ext_server/ext_server.c
 +++ b/uros/src/servers/ext_server/ext_server.c
 @@ -52,6 +52,7 @@
@@ -17,7 +18,7 @@ diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_ser
  
  #include <pthread.h>
  #include <ext2fs/ext2fs.h>
-@@ -2428,6 +2429,23 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
+@@ -2304,6 +2305,23 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
  			printf("ext2: cap_request(mount %s) failed (%d)\n",
  			       mount_path, kr);
  		} else {
@@ -42,9 +43,10 @@ diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_ser
  			kr = netname_check_in_mount(name_server_port,
  						    (char *)mount_path,
 diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index 827ae8fd6..a8e8bcf52 100644
 --- a/uros/src/tests/cap_test/cap_test.c
 +++ b/uros/src/tests/cap_test/cap_test.c
-@@ -3508,6 +3508,22 @@ root_is_mounted(unsigned int limit_ms)
+@@ -3354,6 +3354,22 @@ root_is_mounted(unsigned int limit_ms)
      return 1;
  }
  
@@ -67,8 +69,8 @@ diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_te
  static int rights_to(mach_port_t task, mach_port_t mine, mach_port_type_t need);
  static kern_return_t the_task_receiving_on(mach_port_t host_priv,
                                             mach_port_t port, mach_port_t *out);
-@@ -8992,10 +9008,12 @@ main(int argc, char **argv)
-                "where the count of a handle's holders is this task's (#713)\n");
+@@ -6758,10 +6774,12 @@ main(int argc, char **argv)
+ #endif
  
      /* #743: last, because exec_server starts well after this task. */
 +    widen_say("widen-1153-at-42");

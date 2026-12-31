@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #968
+Takes out: the refusal of a ninth buffer: it has the place of the first, whose name is another's memory from then on
+Run: --queue-disks --entry 87 200 -smp 4
+Expect: blkq_test: (AHCI|virtio) \[17\] .* -- WRONG
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..259cbe66f 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -1143,8 +1143,9 @@ blkq_S_lend(mach_port_t port, blkq_cap_t cap, unsigned int *buffer, uint64_t *by
+ 		return KERN_INVALID_ARGUMENT;
+ 	for (i = 0; i < BLKQ_BUFFERS && w->buffer[i] != NULL; i++)
+ 		;
++	/* ablations/968-ninth-buffer-in-place-of-one.patch */
+ 	if (i == BLKQ_BUFFERS)
+-		return KERN_NO_SPACE;
++		i = 0;
+ 	kr = driver_lent_take(the_driver, &cap, &b);
+ 	if (kr != KERN_SUCCESS)
+ 		return kr;

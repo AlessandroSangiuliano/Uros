@@ -1,21 +1,22 @@
 Kind: ablation
 Issue: #417
 Over: 417-widen-ahci-without-s64a.patch
-Takes out: the word to the kernel that an HBA without CAP.S64A reaches 4 GiB -- its engine translates, every address it is given begins there, and the disks behind it are gone
-Run: --iommu intel --entry 14 600 -smp 4
-Expect: ahci: the command table \(0x[0-9A-F]+\) or the data buffer \(0x[0-9A-F]+\) is past the 4 GiB this controller can address
+Takes out: what a controller without 64-bit addresses says of itself before it is given any: the engine places its memory from 4 GiB up, which such a controller would cut to 32 bits
+Run: --queue-disks --iommu intel --entry 87 200 -smp 4
+Expect: iommu: 00:05\.0 is now in a domain of its own, and sees its first buffer at 0x1[0-9a-f]{8} 
 
-diff --git a/uros/src/servers/block_device_server/ahci/ahci_module.c b/uros/src/servers/block_device_server/ahci/ahci_module.c
-index fb0679397..68adbd4b6 100644
---- a/uros/src/servers/block_device_server/ahci/ahci_module.c
-+++ b/uros/src/servers/block_device_server/ahci/ahci_module.c
-@@ -342,8 +342,7 @@ ahci_declare_reach(struct ahci_state *st)
- 	kern_return_t	kr;
+diff --git a/uros/src/servers/chora/ahci/ahci_ports.c b/uros/src/servers/chora/ahci/ahci_ports.c
+index 0cb35099a..15f6ca3f0 100644
+--- a/uros/src/servers/chora/ahci/ahci_ports.c
++++ b/uros/src/servers/chora/ahci/ahci_ports.c
+@@ -629,9 +629,7 @@ bring_up(struct ahci_hba *h)
  
- 	ahci_write(st, AHCI_GHC, ahci_read(st, AHCI_GHC) | GHC_AE);
--	if (ahci_read(st, AHCI_CAP) & CAP_S64A)
--		return 0;
-+	return 0;
+ 	/* Without S64A it reaches 4 GiB, and says so before its first buffer
+ 	 * (#417). */
+-	if (!(h->cap & CAP_S64A) &&
+-	    driver_dma_reach(d, AHCI_REACH_32) != KERN_SUCCESS)
+-		return -1;
++	/* ablations/417-ahci-reach-undeclared.patch */
  
- 	kr = device_dma_reach(st->master_device, AHCI_BDF(st), AHCI_REACH_32);
- 	if (kr != KERN_SUCCESS) {
+ 	/* Which ports have a device, and then memory for as many. */
+ 	for (i = 0; i < AHCI_MAX_PORTS; i++) {

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #968
+Takes out: the HAL's word that no driver is to come: whoever asks something of a disk whose driver was stopped on request waits for it, and hears nothing
+Run: --entry 91 300 -smp 4
+Expect: driver_killed_test: \[5\] .* -- WRONG
+
+diff --git a/uros/src/lib/libblk/blk_by_queue.c b/uros/src/lib/libblk/blk_by_queue.c
+index 57472215c..2fd7cb11b 100644
+--- a/uros/src/lib/libblk/blk_by_queue.c
++++ b/uros/src/lib/libblk/blk_by_queue.c
+@@ -191,7 +191,8 @@ found_again(const struct blk_dev *dev, const struct by_queue *w, int wait)
+ 
+ 		if (MACH_PORT_VALID(port))
+ 			return port;
+-		if (!wait || is != BLK_DRIVER_TO_COME)
++		/* ablations/968-waits-for-a-stopped-driver.patch */
++		if (!wait || is == BLK_DRIVER_SERVES)
+ 			return MACH_PORT_NULL;
+ 		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, LOOK_MS);
+ 	}

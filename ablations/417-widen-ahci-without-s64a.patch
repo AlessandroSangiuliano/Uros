@@ -1,31 +1,20 @@
 Kind: widen
 Issue: #417
-Holds open: an HBA without CAP.S64A, which QEMU has not -- the module reads the bit as clear, and the upper half of every address it programs is 0, as such an HBA treats it (AHCI 1.3.1, §3.1.1)
+Holds open: nothing, but has every AHCI controller say that it has no 64-bit addresses (CAP.S64A), as an old one: it is said to reach 4 GiB, and all that it is given has to lie below
+Run: --queue-disks --iommu intel --entry 87 200 -smp 4
+Premise: device: 00:05\.0's DMA reaches 0xffffffff, and every address it is given from now on lies below
 
-diff --git a/uros/src/servers/block_device_server/ahci/ahci.h b/uros/src/servers/block_device_server/ahci/ahci.h
-index fc1937818..665985d3c 100644
---- a/uros/src/servers/block_device_server/ahci/ahci.h
-+++ b/uros/src/servers/block_device_server/ahci/ahci.h
-@@ -65,7 +65,7 @@
- #define CAP_SNCQ		(1u << 30)	/* Supports NCQ */
- #define CAP_NCS_SHIFT		8		/* Number of Command Slots - 1 */
- #define CAP_NCS_MASK		0x1F
--#define CAP_S64A		(1u << 31)	/* 64-bit Addressing */
-+#define CAP_S64A		0u		/* widen: an HBA without it */
- #define AHCI_REACH_32		0xFFFFFFFFu	/* without it: the last byte it reaches */
- #define CAP_SSS			(1u << 27)	/* Supports Staggered Spin-up */
+diff --git a/uros/src/servers/chora/ahci/ahci_ports.c b/uros/src/servers/chora/ahci/ahci_ports.c
+index 910bb7205..0cb35099a 100644
+--- a/uros/src/servers/chora/ahci/ahci_ports.c
++++ b/uros/src/servers/chora/ahci/ahci_ports.c
+@@ -622,7 +622,8 @@ bring_up(struct ahci_hba *h)
+ 	if (driver_bus_master(d, 1) != KERN_SUCCESS)
+ 		return -1;
+ 	*hba_reg(h, AHCI_GHC) |= GHC_AE;
+-	h->cap = *hba_reg(h, AHCI_CAP);
++	/* ablations/417-widen-ahci-without-s64a.patch */
++	h->cap = *hba_reg(h, AHCI_CAP) & ~CAP_S64A;
+ 	h->slots = ((h->cap >> CAP_NCS_SHIFT) & CAP_NCS_MASK) + 1;
+ 	pi = *hba_reg(h, AHCI_PI);
  
-diff --git a/uros/src/servers/block_device_server/ahci/ahci_module.h b/uros/src/servers/block_device_server/ahci/ahci_module.h
-index 6913ccf88..c69d81358 100644
---- a/uros/src/servers/block_device_server/ahci/ahci_module.h
-+++ b/uros/src/servers/block_device_server/ahci/ahci_module.h
-@@ -202,7 +202,8 @@ static inline uint32_t ahci_pa_lo(vm_address_t pa)
- 
- static inline uint32_t ahci_pa_hi(vm_address_t pa)
- {
--	return (uint32_t)((uint64_t)pa >> 32);
-+	(void)pa;
-+	return 0;	/* widen: read-only and 0 to an HBA without S64A */
- }
- 
- /* ================================================================

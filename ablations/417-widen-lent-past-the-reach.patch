@@ -1,0 +1,20 @@
+Kind: widen
+Issue: #417
+Holds open: nothing, but has every page that a client lends a disk of chora's said to lie past what the device reaches, where nothing isolates the device: each request of the disks goes the way that is for an old controller in a large machine, which no board of the merge test is
+Run: --queue-root ahci --entry 88 300 -smp 4
+Premise: a buffer that a client lent lies past the device's reach, 0x[0-9a-f]+: its bytes are carried by the kernel
+
+diff --git a/uros/src/lib/libdriver/lent.c b/uros/src/lib/libdriver/lent.c
+index 5ac573fe0..103dc1ab7 100644
+--- a/uros/src/lib/libdriver/lent.c
++++ b/uros/src/lib/libdriver/lent.c
+@@ -176,7 +176,8 @@ parts(const struct driver *d, const struct driver_lent *b, uint64_t offset,
+ 		uint32_t	here = bytes < PAGE - in ? bytes
+ 							 : (uint32_t)(PAGE - in);
+ 
+-		if (at + here - 1 > d->dma_reach)
++		/* ablations/417-widen-lent-past-the-reach.patch */
++		if (at + here - 1 > d->dma_reach || at != 0)
+ 			return KERN_RESOURCE_SHORTAGE;
+ 		if (n != 0 && seg[n - 1].at + seg[n - 1].bytes == at)
+ 			seg[n - 1].bytes += here;

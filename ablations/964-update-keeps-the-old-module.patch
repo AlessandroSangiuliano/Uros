@@ -5,9 +5,10 @@ Run: --testdev --iommu intel --edu --entry 68 600 -smp 4
 Expect: chora_test: \[15\] WRONG -- edu.s driver updated through the HAL to edu_next \(0\): NO ANSWER
 
 diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_server/hal_modules.c
+index 8ff298679..b7aab8be9 100644
 --- a/uros/src/servers/hal_server/hal_modules.c
 +++ b/uros/src/servers/hal_server/hal_modules.c
-@@ -899,12 +899,7 @@
+@@ -1014,12 +1014,7 @@ hal_driver_update(unsigned int bus, unsigned int slot, unsigned int func,
  		       name, CHORA_MODULE_SUFFIX);
  		return KERN_INVALID_VALUE;
  	}
@@ -15,8 +16,8 @@ diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_se
 -		(void)vm_deallocate(mach_task_self(), r->given, r->given_len);
 -	r->given = data;
 -	r->given_len = len;
+-	r->updated = 1;
 -	(void)snprintf(r->file, sizeof r->file, "%s.so", name);
--	r->disk = 0;
 +	(void)vm_deallocate(mach_task_self(), data, len);
  	printf("hal: the driver of %s is updated on request: %s/%s, %u bytes "
  	       "given (#964)\n", where, r->pool, r->file, (unsigned)len);

@@ -1,9 +1,8 @@
 Kind: ablation
 Issue: #533
-Takes out: report_probe()'s record written only once the kernel has said the reporter holds the device -- it is written first, so a report the kernel's answer refuses is recorded all the same, as the reporter's, and the block server's refusal arm must say the HAL refused its claim and recorded the device as its own
+Takes out: report_probe()'s record written only once the kernel has said that the reporter holds the device -- it is written first, so a report that the kernel's answer refuses is recorded all the same, as the reporter's
 Run: --entry 14 600 -smp 4
-Premise: blk: the HAL refused this server's claim on 0:0\.0
-Expect: blk: WRONG — the HAL refused this server's claim on 0:0\.0 \(kr=5\) and recorded the device as this server's
+Expect: dma_reclaim: \[23\] the HAL asks the kernel, and takes no driver's word +FAIL
 
 diff --git a/uros/src/servers/hal_server/hal_mig.c b/uros/src/servers/hal_server/hal_mig.c
 index ae48c48cd..37d4dfef5 100644

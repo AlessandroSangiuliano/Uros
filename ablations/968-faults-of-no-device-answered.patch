@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #968
+Takes out: the refusal of a question about no device: how often what has no number was refused is answered as data, none (#599)
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[26\] what is no device has no faults to be told +FAIL
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 84502d210..f9ee0816b 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -5367,8 +5367,9 @@ ds_master_device_dma_faults(
+ 	 * #599: a bdf that is not a device is refused.  It was answered
+ 	 * "confined 0, count 0" -- a question about nothing, answered as data.
+ 	 */
+-	if (!device_md_dma_faults(bdf, &a))
+-		return KERN_INVALID_ARGUMENT;
++	/* ablations/968-faults-of-no-device-answered.patch */
++	memset(&a, 0, sizeof(a));
++	(void) device_md_dma_faults(bdf, &a);
+ 
+ 	*confined = (natural_t)device_md_dma_reach(bdf);	/* #610 */
+ 	*count = (natural_t)a.count;

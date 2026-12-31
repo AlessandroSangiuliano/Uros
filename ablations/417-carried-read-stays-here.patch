@@ -1,20 +1,21 @@
 Kind: ablation
 Issue: #417
-Over: 417-widen-lent-past-the-disks-reach.patch
-Takes out: the copy of what the disk read into the client's pages -- the read is answered with success, and the pages hold what they held
-Run: --entry 14 600 -smp 4
-Expect: cap_test: \[14\] WRONG — ahci[0-9][a-z] refused a request its pages DO cover: kr=0, 4096 bytes, \+1080 holds 0x0 rather than 0xef53
+Over: 417-widen-lent-past-the-reach.patch
+Takes out: the copy of what the disk read into the client's pages: the read is answered with success, and the pages hold what they held
+Run: --queue-root ahci --entry 88 300 -smp 4
+Expect: ext2: .*
 
-diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
-index b2650da2a..5da70383c 100644
---- a/uros/src/servers/block_device_server/block_device.c
-+++ b/uros/src/servers/block_device_server/block_device.c
-@@ -1796,8 +1796,6 @@ blk_phys_carried(struct blk_handle *h, uint32_t lba, unsigned int total,
- 		if (some != 0)
- 			(void) vm_deallocate(mach_task_self(), some, got);
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..dcd182dbc 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -432,7 +432,8 @@ carry(struct request *r)
+ 			driver_dma_leave(the_driver, &carrier.through);
+ 			carrier.through.size = 0;
+ 		}
+-		if (kr == KERN_SUCCESS && reads)
++		/* ablations/417-carried-read-stays-here.patch */
++		if (kr == KERN_SUCCESS && reads && done != 0)
+ 			kr = driver_lent_carry(the_driver, r->lent, 1, r->offset + done,
+ 					       c.bytes, at);
  	}
--	if (reads && kr == KERN_SUCCESS)
--		kr = blk_carry(h, pa, n, op, buf, total, refused);
- 	(void) vm_deallocate(mach_task_self(), buf, total);
- 
- 	if (kr == KERN_SUCCESS) {

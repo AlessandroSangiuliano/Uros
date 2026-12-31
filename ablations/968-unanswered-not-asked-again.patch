@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #968
+Takes out: what is asked again once a disk's driver has been started in the place of one that died: what the dead one had not answered is refused to whoever asked
+Run: --entry 91 300 -smp 4
+Expect: driver_killed_test: \[[23]\] .* -- WRONG
+
+diff --git a/uros/src/lib/libblk/blk_by_queue.c b/uros/src/lib/libblk/blk_by_queue.c
+index 57472215c..02e97c95e 100644
+--- a/uros/src/lib/libblk/blk_by_queue.c
++++ b/uros/src/lib/libblk/blk_by_queue.c
+@@ -345,8 +345,10 @@ ask(struct blk_dev *dev, struct blk_request **it, unsigned int n)
+ 			if (it[i]->kr == KERN_TERMINATED)
+ 				it[left++] = it[i];
+ 		n = left;
+-		if (n != 0 && !queue_lost(dev, which))
+-			return;
++		/* ablations/968-unanswered-not-asked-again.patch */
++		if (n != 0)
++			(void)queue_lost(dev, which);
++		return;
+ 	}
+ }
+ 
