@@ -2260,10 +2260,10 @@ a_revocation_is_kept_until_its_deadline(void)
  * A forgotten child left in the list would end the cascade at itself.  And a
  * revocation of a forgotten id is answered CAP_ERR_REVOKED, and of an id never
  * issued CAP_ERR_INVALID_TOKEN.  With a lifetime the arm comes nowhere near,
- * so that the kernel's five revocations are dated, and go.
+ * an hour, so that the kernel's five revocations are dated, and go.
  */
 #define CT57_ID		0x9742ULL
-#define CT57_MS		60000u
+#define CT57_MS		3600000u
 
 static int
 a_forgotten_child_leaves_the_list(void)
@@ -2418,9 +2418,11 @@ a_lifetime_counts_from_the_reply(void)
  * with a slot: a slot of a dead task is given back with the rest of it.
  *
  * Every capability asked for here has CT983_MS of lifetime, which no arm comes
- * near, so that what the kernel is told of is dated and goes (#974).
+ * near, so that what the kernel is told of is dated and goes (#974): an hour,
+ * which no boot takes.  With a minute, one short of memory that paged all the
+ * while found its first ones expired, half way through [58] (#975).
  */
-#define CT983_MS	60000u
+#define CT983_MS	3600000u
 #define CT983_WAIT	500		/* x 10 ms: a death's time */
 
 /* A capability for block device `id', READ, asked for on `port', kept. */
