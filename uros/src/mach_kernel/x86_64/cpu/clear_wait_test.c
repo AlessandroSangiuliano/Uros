@@ -14,6 +14,15 @@
  * the same event, and after every clear it looks, under its own lock, for a
  * wait left behind.  A round that finds one lets the waker finish before the
  * next, so that the test counts what assert_wait() would have panicked on.
+ *
+ * A round has asked where the waker came in that gap, which clear_wait_locked()
+ * counts, and a boot where none did is NOT ASKED (#1122).  It passed: the wait
+ * is in flight from the bucket's lock to the thread's, some tens of cycles, and
+ * in thirteen boots of seventeen at four processors none of the 20000 rounds
+ * met it.  So a second thread waits on the event, ahead of this one in the
+ * bucket.  The waker takes the two off at once and wakes that one first, and
+ * this one's wait is in flight for as long as that takes: some hundreds of the
+ * rounds meet it.
  */
 
 #include <stdint.h>
@@ -40,7 +49,25 @@ static volatile int	clear_wait_test_bound;	/* it is there */
 static volatile int	clear_wait_test_go;	/* both start */
 static volatile int	clear_wait_test_stop;	/* the rounds are over */
 static volatile int	clear_wait_test_done;	/* the waker has stopped */
+static volatile int	clear_wait_test_gone;	/* so has the one ahead */
 static volatile unsigned int clear_wait_test_wakeups;
+
+/*
+ * The one ahead, on the waker's processor: it waits again whenever the waker
+ * lets go of that.
+ */
+static void
+clear_wait_test_ahead(void)
+{
+	thread_bind(current_thread(), cpu_to_processor(clear_wait_test_cpu));
+	thread_block();
+	while (!clear_wait_test_stop) {
+		assert_wait((event_t) &clear_wait_test_event, FALSE);
+		thread_block();
+	}
+	clear_wait_test_gone = 1;
+	thread_terminate_self();
+}
 
 static void
 clear_wait_test_waker(void)
@@ -50,10 +77,10 @@ clear_wait_test_waker(void)
 	clear_wait_test_bound = 1;
 	while (!clear_wait_test_go)
 		cpu_pause();
-	while (!clear_wait_test_stop) {
+	while (!clear_wait_test_stop || !clear_wait_test_gone) {
 		thread_wakeup((event_t) &clear_wait_test_event);
 		clear_wait_test_wakeups++;
-		cpu_pause();
+		thread_block();		/* the one ahead waits again */
 	}
 	clear_wait_test_done = 1;
 	thread_terminate_self();
@@ -121,6 +148,7 @@ clear_wait_test(void)
 		thread_bind(self, PROCESSOR_NULL);
 		return;
 	}
+	(void) kernel_thread(kernel_task, clear_wait_test_ahead, (char *) 0);
 
 	printf("clear_wait_test: starting: processor %d asserts and clears its "
 	       "own wait %u times while processor %d wakes the same event "
@@ -161,6 +189,11 @@ clear_wait_test(void)
 		       "from processor %d was still in flight, and the next "
 		       "assert_wait() would have panicked (#599)\n", left,
 		       CLEAR_WAIT_TEST_ROUNDS, event, state, r);
+	else if (met == 0)
+		printf("clear_wait_test: NOT ASKED — none of %u wakeups from "
+		       "processor %d came as this thread was between its own "
+		       "lock and the bucket's, in %u rounds (#599, #1122)\n",
+		       clear_wait_test_wakeups, r, CLEAR_WAIT_TEST_ROUNDS);
 	else
 		printf("clear_wait_test: PASS — %u rounds against %u wakeups "
 		       "from processor %d, and every clear came back with no "

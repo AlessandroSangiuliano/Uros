@@ -3216,7 +3216,7 @@ if wanted endwrong; then
 			"$EW_STATE_START" \
 			'state_test: PASS — 11 checks through thread_get_state and thread_set_state on a stopped thread: the caller refused, the target held, and the registers out and back (#408)' \
 			"$EW_AST_START" \
-			'ast_test: PASS — 20 rounds with AST_APC pending across an outstanding assert_wait, on processor 0: a kernel-mode trap return deferred it instead of running the handler (#463)' \
+			"ast_test: PASS — AST_APC was still pending after an interrupt's return to ring 0 on processor 0 in 20 of 20 windows with a wait outstanding, and in 20 at preemption level zero (#463)" \
 			"$EW_SIG_START" '=== sig_test: 15 PASS, 0 FAIL ==='
 		ew_make sig "$EW_SIG_START" '  FAIL: SIGXCPU did not end a task with no signal port (line 446)' \
 			'=== sig_test: 14 PASS, 1 FAIL ==='
