@@ -204,6 +204,13 @@ int		clock_event_by_deadline(void);
  * clock_event_ticks_skipped()	the ticks that `cpu' has not taken so far,
  *				having nothing to run: with
  *				clock_event_ticks(), all that time held.
+ * clock_event_ticks_missing()	#1122: and the ticks that it was owed with
+ *				something to run and that never came, a late
+ *				one having come for those that it stood for.
+ * clock_event_missing_so_far()	and a line of them, begun by `who', with what
+ *				the tick's window now open has held: WRONG
+ *				where a processor's clock has stopped, else for
+ *				the log alone if `periodic'.
  * clock_event_tick_kept()	why no processor of this machine stops its
  *				tick, or null where an idle one does.
  * clock_event_first_ticks()	whether `cpu' is in the first tenth of a second
@@ -221,6 +228,8 @@ void		clock_event_idle(unsigned cpu);
 void		clock_event_idle_exit(unsigned cpu);
 int		clock_event_tick_off(unsigned cpu);
 uint64_t	clock_event_ticks_skipped(unsigned cpu);
+uint64_t	clock_event_ticks_missing(unsigned cpu);
+void		clock_event_missing_so_far(const char *who, int periodic);
 const char	*clock_event_tick_kept(void);
 int		clock_event_first_ticks(unsigned cpu);
 void		clock_event_tick_hold(void);

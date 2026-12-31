@@ -1158,6 +1158,8 @@ quiet_backstop_so_far(int periodic)
  * processor's timer has come, which a second after its deadline calls lost.
  * Built into one line of its own and printed with one call, as the
  * deferrals' is, and for the same reason (#1161).
+ *
+ * #1122: and the ticks that never came, in a line that clock_event.c makes.
  */
 static void
 quiet_timer_losses_so_far(int periodic)
@@ -1194,6 +1196,7 @@ quiet_timer_losses_so_far(int periodic)
 	put_u(&l, latest_cpu);
 	put_s(&l, "'s (#1061)");
 	printf_log_only_if(periodic, "%s\n", l.b);
+	clock_event_missing_so_far("quiet_census: ", periodic);
 }
 
 static void
