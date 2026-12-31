@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1125
+Takes out: the driver's port, as one that device_pci_config_read() takes -- it wants the master port, and refuses a driver before it looks at what the task has claimed
+Run: --entry 14 60 -smp 4
+Expect: driver_port_test: \[7\] .* on the driver's port: refused, 0x4; .* -- WRONG
+Note: any refusal passed until #1125, and this one says nothing of the claim.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9b07b9d7b..7590b07ae 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1363,7 +1363,7 @@ ds_master_device_pci_config_read(
+ #if NPCI > 0
+ 	kern_return_t kr;
+ 
+-	kr = check_driver_port(master_port);
++	kr = check_master_port(master_port);
+ 	if (kr != KERN_SUCCESS)
+ 		return kr;
+ 

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1125
+Takes out: device_framebuffer()'s look at who has claimed the device -- any task with the driver's port is told where the framebuffer of a claimed one is
+Run: --entry 76 600 -smp 4
+Expect: fb_test: \[3\] another task, asking about the display that this one has claimed, was answered 0x0 -- WRONG
+Note: a device that nobody has claimed is refused all the same, and that was the only one that [3] asked about until #1125.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9b07b9d7b..75966f60c 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -7890,7 +7890,7 @@ ds_master_device_framebuffer(
+ 	for (i = 0; i < n; i++)
+ 		if (device_claim[i].bdf == bdf)
+ 			break;
+-	if (i == n || device_claim[i].task != me) {
++	if (i == n) {
+ 		urmach_rcu_read_unlock();
+ 		printf("device_framebuffer: %u:%u.%u is not this task's\n",
+ 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),

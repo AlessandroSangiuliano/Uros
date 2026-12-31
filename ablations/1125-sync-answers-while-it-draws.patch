@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1125
+Takes out: text_sync's wait for the chunk that gpu_server's worker is drawing -- with nothing queued it answers at once, the last chunk half drawn
+Run: --entry 74 300 -smp 4
+Expect: gpu_test: \[8\] text_sync answered before the one chunk sent before it was drawn, [1-9][0-9]* times of 10, .* -- WRONG
+Note: gpu_server counted a chunk as its worker took it, until #1125, and by that count the chunk was done.
+
+diff --git a/uros/src/servers/gpu_server/text_render.c b/uros/src/servers/gpu_server/text_render.c
+index bc2972b6a..f0bbe71a3 100644
+--- a/uros/src/servers/gpu_server/text_render.c
++++ b/uros/src/servers/gpu_server/text_render.c
+@@ -412,7 +412,7 @@ gpu_text_render_sync(void)
+ 		return;
+ 	pthread_mutex_lock(&q_mutex);
+ 	while (q_head != q_tail || q_ops_head != q_ops_tail ||
+-	       q_pending_refresh || q_drawing)
++	       q_pending_refresh)
+ 		pthread_cond_wait(&q_idle, &q_mutex);
+ 	pthread_mutex_unlock(&q_mutex);
+ }

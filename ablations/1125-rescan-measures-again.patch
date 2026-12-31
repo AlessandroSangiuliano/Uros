@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1125
+Takes out: the HAL's look at whether it knows the device already, for a network card -- a rescan measures its regions again, with its decoding off meanwhile
+Run: --entry 14 600 -smp 4
+Expect: hal_bar: \[5\] a rescan leaves every region exactly as it was: WRONG . the HAL wrote in devices that it had measured already
+Note: a measurement puts back what it wrote, so every size and address is what it was, which was all that [5] asked until #1125.  A network card, for nobody drives it in that boot; a disk in use would stop.
+
+diff --git a/uros/src/servers/hal_server/hal_server.c b/uros/src/servers/hal_server/hal_server.c
+index 460e5a525..e72b2f5d2 100644
+--- a/uros/src/servers/hal_server/hal_server.c
++++ b/uros/src/servers/hal_server/hal_server.c
+@@ -126,7 +126,8 @@ hal_run_discovery(void)
+ 			 */
+ 			unsigned int regions = scan_buf[i].n_bars;
+ 
+-			if (rc != HAL_REGISTRY_ADD_NEW)
++			if (rc != HAL_REGISTRY_ADD_NEW &&
++			    PCI_CLASS_OF(scan_buf[i].class_rev) != 0x02)
+ 				continue;
+ 
+ 			/*
