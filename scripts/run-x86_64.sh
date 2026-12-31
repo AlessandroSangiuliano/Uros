@@ -1464,6 +1464,13 @@ must_report 'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
 must_report "$CENSUS_OPENS" "$CENSUS_SAID" \
 	'The boot ended before the quiet census had said its counts once: what it counts was asked by nobody (#1115).' \
 	'the census'"'"'s first report'
+# And a boot that a kernel test halts, its console's last figures.  They come
+# after the line that such a run ends at, and they are where two lines mixed as
+# the ring was turned off are said (#849); the run ended a second after that
+# line, whatever was still to come.
+must_report 'halting the machine' 'console: over this boot the ring was handed over' \
+	'The machine was to halt and its console never said its last figures: it did not get there, or the run ended first (#1115, #849).' \
+	'the halt'"'"'s last figures'
 must_report 'idle_queue_test: starting' 'idle_queue_test: \[requeue\] ' \
 	'idle_queue_test started and never said its [requeue]: a thread that it queued beside a processor going idle did not run (#1026).' \
 	idle_queue_test
@@ -3240,6 +3247,7 @@ expected_reports() {
 		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
 		'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
 		"$CENSUS_OPENS" "$CENSUS_SAID" \
+		'halting the machine' 'console: over this boot the ring was handed over' \
 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \
