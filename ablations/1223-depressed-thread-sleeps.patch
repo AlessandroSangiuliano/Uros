@@ -1,0 +1,30 @@
+Kind: ablation
+Issue: #1223
+Takes out: that a thread which depresses its priority with SWITCH_OPTION_IDLE goes on when nobody else wants the processor -- one that does it for five minutes or more, as act_test [65]'s alone, sleeps until the depression is over.  [65] waits for one that has to come to its receive, with a processor idle all the while, and must say WRONG once it has ended the depression and the thread has come
+Run: --entry 14 600 -smp 1
+Expect: act_test: \[65\] the thread had not come to its receive after [0-9]+ ms; the processors were idle for [0-9]+ ms of [0-9]+ — WRONG \(#1223\)
+
+diff --git a/uros/src/mach_kernel/kern/syscall_subr.c b/uros/src/mach_kernel/kern/syscall_subr.c
+index 31bc7e2d4..097bbeca0 100644
+--- a/uros/src/mach_kernel/kern/syscall_subr.c
++++ b/uros/src/mach_kernel/kern/syscall_subr.c
+@@ -288,6 +288,11 @@ syscall_thread_switch(
+ 	     *	Depress priority or go idle for a given time.
+ 	     */
+ 	    thread_depress_priority(cur_thread, option_time);
++	    /* 1223-depressed-thread-sleeps */
++	    if (option == SWITCH_OPTION_IDLE && option_time >= 300000) {
++		assert_wait((event_t) &cur_thread->depress_priority, TRUE);
++		thread_block();
++	    }
+ 	    break;
+ 
+ 	case SWITCH_OPTION_WAIT:
+@@ -628,6 +633,7 @@ thread_depress_abort(
+ 
+     kr = thread_depress_abort_fast(thread);
+     thread_mutex_unlock(thread);
++    thread_wakeup((event_t) &thread->depress_priority);
+     return(kr);
+ }
+ 

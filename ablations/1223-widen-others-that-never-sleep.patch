@@ -1,0 +1,158 @@
+Kind: widen
+Issue: #1223
+Holds open: the time in which others have the processor beside act_test [61], [62], [65] and [66] and musl_test [72] -- eight tasks that never sleep, made before each arm, or once the threads of [61] and [62] are there, and ended once it has said its verdict.  [61] and [62] pass: their threads stand two levels behind the main one, and the eight come behind them once they have used the processor for about a second.  The threads that the others wait for have a worse priority, on purpose, and at one processor they do not run: the patience is spent, and each arm says NOT ASKED.  It is ten naps in [66] and [72], since the eight would come behind those threads too after some seconds, and three seconds in [61] and [62]
+Run: --entry 14 900 -smp 1
+Premise: act_test: 1223: eight tasks that never sleep
+Premise: musl_test: 1223: eight processes that never sleep
+Measure: act_test: \[6[56]\] NOT ASKED|musl_test: \[72\] NOT ASKED
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 5ae393883..49b1bfad1 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -4884,6 +4884,41 @@ arm_fifty_eight_task_name(void)
+ 	return 1;
+ }
+ 
++/* 1223-widen-others-that-never-sleep */
++#define	W1223_TASKS	8
++
++static mach_port_t	w1223_task[W1223_TASKS];
++
++static void
++w1223_spin(mach_port_t unused)
++{
++	(void) unused;
++	for (;;)
++		__asm__ volatile("pause");
++}
++
++static void
++w1223_others(int on)
++{
++	mach_port_t	me = mach_task_self();
++	int		i;
++
++	for (i = 0; i < W1223_TASKS; i++)
++		if (w1223_task[i] != MACH_PORT_NULL) {
++			(void) task_terminate(w1223_task[i]);
++			(void) mach_port_deallocate(me, w1223_task[i]);
++			w1223_task[i] = MACH_PORT_NULL;
++		}
++	for (i = 0; on && i < W1223_TASKS; i++)
++		if (task_create(me, NULL, 0, TRUE, &w1223_task[i]) !=
++		    KERN_SUCCESS ||
++		    arm_fifty_seven_start(w1223_task[i], w1223_spin, 0) !=
++		    KERN_SUCCESS)
++			printf("act_test: 1223: one of them was not made\n");
++	if (on)
++		printf("act_test: 1223: eight tasks that never sleep\n");
++}
++
+ /*
+  * ── Arms sixty-one to sixty-four: threads that stop each other (#1192) ──
+  *
+@@ -5079,7 +5114,8 @@ ring_wait(unsigned answers, long *ms)
+ 
+ 	act_window_start(&w, RING_NAP_MS);
+ 	for (;;) {
+-		spent = act_window_spent(&w, RING_BACK_MS);
++		/* 1223-widen-others-that-never-sleep: not 10 s */
++		spent = act_window_spent(&w, 3000);
+ 		had = back = 0;
+ 		for (i = 0; i < ring->of; i++) {
+ 			had += ring->th[i].asked;
+@@ -5107,7 +5143,9 @@ arm_sixty_one_ring(int of)
+ 	long			ran, ms = 0;
+ 	int			i, few;
+ 
++	w1223_others(0);
+ 	kr = ring_start(of, &child);
++	w1223_others(1);
+ 	if (kr != KERN_SUCCESS) {
+ 		printf("act_test: [61] a child with %d threads that ask for "
+ 		       "each other's state could not be started (%d) — WRONG\n",
+@@ -5198,7 +5236,9 @@ arm_sixty_two_ended_as_they_stop_each_other(void)
+ 	int			round, i;
+ 
+ 	for (round = 0; round < ARM62_ROUNDS; round++) {
++		w1223_others(0);
+ 		kr = ring_start(2, &child);
++		w1223_others(1);
+ 		if (kr == KERN_SUCCESS && !ring_wait(ARM62_ANSWERS, &ms)) {
+ 			printf("act_test: [62] round %d: two threads that ask "
+ 			       "for each other's state had %s answers after "
+@@ -5754,7 +5794,7 @@ arm_sixty_five_a_stop_keeps_a_depression(void)
+ #define	ARM66_STEPS	32	/* times between two aborts, each longer */
+ #define	ARM66_SPIN	250	/* by so many turns of a loop */
+ #define	ARM66_NAP	1024	/* aborts between two naps, which let all run */
+-#define	ARM66_NAPS	1000	/* the patience, counted and not timed (#1009) */
++#define	ARM66_NAPS	10	/* 1223-widen-others-that-never-sleep */
+ #define	ARM66_QUIET_MS	500	/* not aborted, and nothing else changed */
+ #define	ARM66_NOT_ASKED	(-1)	/* no processor was free */
+ 
+@@ -15543,20 +15583,26 @@ main(int argc, char **argv)
+ 	passed += timed(58, arm_fifty_eight_task_name);
+ 	arms++;		/* arm sixty-one, #1192 */
+ 	passed += timed(61, arm_sixty_one_threads_stop_each_other);
++	w1223_others(0);
+ 	arms++;		/* arm sixty-two, #1192 */
+ 	passed += timed(62, arm_sixty_two_ended_as_they_stop_each_other);
++	w1223_others(0);
+ 	arms++;		/* arm sixty-three, #1192 */
+ 	passed += timed(63, arm_sixty_three_interrupted_stop_is_told);
+ 	arms++;		/* arm sixty-four, #1192 */
+ 	passed += timed(64, arm_sixty_four_ender_aborted_and_stopped);
+ 	arms++;		/* arm sixty-five, #1192 */
++	w1223_others(1);
+ 	r = timed(65, arm_sixty_five_a_stop_keeps_a_depression);
++	w1223_others(0);
+ 	if (r == ARM65_NOT_ASKED)	/* not asked is not passed */
+ 		arms--;
+ 	else
+ 		passed += r;
+ 	arms++;		/* arm sixty-six, #1192 */
++	w1223_others(1);
+ 	r = timed(66, arm_sixty_six_aborted_as_it_makes_threads);
++	w1223_others(0);
+ 	if (r == ARM66_NOT_ASKED)	/* not asked is not passed */
+ 		arms--;
+ 	else
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 81bbef0ff..ea0fbed56 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -5623,7 +5623,7 @@ extern int	host_processor_info(unsigned host, int flavor, unsigned *cpus,
+ #define AM_STEPS	32	/* times between two aborts, each longer */
+ #define AM_SPIN		250	/* by so many turns of a loop */
+ #define AM_NAP		1024	/* aborts between two naps, which let all run */
+-#define AM_NAPS		1000	/* the patience, counted and not timed (#1009) */
++#define AM_NAPS		10	/* 1223-widen-others-that-never-sleep */
+ #define AM_PRIORITY	28	/* the new threads' */
+ #define AM_QUIET_MS	500	/* not aborted, and nothing else changed */
+ #define AM_ALONE_MS	10000	/* and the maker's after that */
+@@ -8413,7 +8413,24 @@ main(int argc, char **argv)
+ 	arm_spawn_enoexec();
+ 	arm_spawn_early();
+ 	/* #1192: pthread_create(), in a thread that others abort. */
++	/* 1223-widen-others-that-never-sleep */
++	pid_t	w1223[8];
++
++	for (int i = 0; i < 8; i++) {
++		w1223[i] = fork();
++		if (w1223[i] == 0)
++			for (;;)
++				__asm__ volatile("pause");
++		if (w1223[i] < 0)
++			printf("musl_test: 1223: one of them was not made\n");
++	}
++	printf("musl_test: 1223: eight processes that never sleep\n");
+ 	arm_aborted_maker();
++	for (int i = 0; i < 8; i++)
++		if (w1223[i] > 0) {
++			(void)kill(w1223[i], SIGKILL);
++			(void)waitpid(w1223[i], NULL, 0);
++		}
+ 	/* #1171: a parent's pid, and the children that one leaves. */
+ 	arm_orphans();
+ 	/* #1205: processes killed as they make others. */

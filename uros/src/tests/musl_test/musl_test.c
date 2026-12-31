@@ -5591,6 +5591,13 @@ arm_spawn_enoexec(void)
  * new threads' priority is the worse, and why the time between two aborts is
  * not always the same, nor none.
  *
+ * Beside a task that never sleeps the naps can be spent at one processor with
+ * none of the new threads run (#1223).  Then the maker is left alone, for half
+ * a second with nothing else changed, and after that they have the priority
+ * they would have had: if it makes the rest, and no processor was idle before
+ * that, the arm is not asked, as [66] there, which says what the half second is
+ * for.
+ *
  * The calls are libmach's, whose headers are not a musl program's.
  */
 extern unsigned	mach_thread_self(void);
@@ -5601,9 +5608,16 @@ extern unsigned	mach_task_self(void);
 extern int	task_info(unsigned task, int flavor, int *info, unsigned *count);
 extern int	task_policy(unsigned task, int policy, int *base, unsigned count,
 			    int set_limit, int change);
+extern unsigned	mach_host_self(void);
+extern int	host_processor_info(unsigned host, int flavor, unsigned *cpus,
+				    int *info, unsigned *count);
 
 #define AM_TIMESHARE_BASE	10	/* TASK_SCHED_TIMESHARE_INFO */
 #define AM_TIMESHARE		1	/* POLICY_TIMESHARE */
+#define AM_CPU_LOAD		2	/* PROCESSOR_CPU_LOAD_INFO */
+#define AM_CPU_STATES		4	/* CPU_STATE_MAX: what it counts, */
+#define AM_CPU_IDLE		3	/* CPU_STATE_IDLE: the last */
+#define AM_INFO_MAX		512	/* PROCESSOR_INFO_ARRAY_MAX */
 
 #define AM_THREADS	64
 #define AM_STEPS	32	/* times between two aborts, each longer */
@@ -5611,6 +5625,9 @@ extern int	task_policy(unsigned task, int policy, int *base, unsigned count,
 #define AM_NAP		1024	/* aborts between two naps, which let all run */
 #define AM_NAPS		1000	/* the patience, counted and not timed (#1009) */
 #define AM_PRIORITY	28	/* the new threads' */
+#define AM_QUIET_MS	500	/* not aborted, and nothing else changed */
+#define AM_ALONE_MS	10000	/* and the maker's after that */
+#define AM_IDLE_MS	100	/* in all: act_test's ACT_IDLE_MS */
 
 static volatile unsigned	am_maker;
 static volatile int		am_start, am_made, am_error, am_done, am_go;
@@ -5644,13 +5661,58 @@ am_makes(void *arg)
 	return arg;
 }
 
+/*
+ * What the processors did, in ticks, read twice to say for how long they were
+ * idle in between (#1223), as act_test's act_idle_was() does for its [66].
+ */
+struct am_ticks {
+	unsigned	idle, all, cpus;	/* 0 if refused */
+	long long	at_ms;
+};
+
+static void
+am_ticks_read(struct am_ticks *t)
+{
+	int		cpu[AM_INFO_MAX];
+	unsigned	host = mach_host_self(), cpus = 0, n = AM_INFO_MAX, i;
+
+	memset(t, 0, sizeof *t);
+	t->at_ms = mono_ms();
+	if (host_processor_info(host, AM_CPU_LOAD, &cpus, cpu, &n) == 0 &&
+	    n == cpus * AM_CPU_STATES) {
+		t->cpus = cpus;
+		for (i = 0; i < n; i++) {
+			t->all += (unsigned)cpu[i];
+			if (i % AM_CPU_STATES == AM_CPU_IDLE)
+				t->idle += (unsigned)cpu[i];
+		}
+	}
+	(void)mach_port_deallocate(mach_task_self(), host);
+}
+
+/* The ms they were idle between the two, of *of; or -1. */
+static long long
+am_idle_ms(const struct am_ticks *a, const struct am_ticks *b, long long *of)
+{
+	unsigned	all = b->all - a->all;
+
+	*of = (b->at_ms - a->at_ms) * b->cpus;
+	if (a->cpus == 0 || b->cpus == 0 || all == 0)
+		return -1;
+	return *of * (b->idle - a->idle) / all;
+}
+
 static void
 arm_aborted_maker(void)
 {
 	pthread_t	maker;
+	struct mt_window w;
+	struct am_ticks	before, after;
 	unsigned	aborts = 0, naps = 0, round, n = 1;
 	volatile unsigned spin;
-	int		i, rc, kr, was = 0, worse = AM_PRIORITY;
+	int		i, rc, kr, was = 0, worse = AM_PRIORITY, spent, made;
+	long long	idle, of, quiet;
+	char		how[96], said[256];
 
 	kr = task_info(mach_task_self(), AM_TIMESHARE_BASE, &was, &n);
 	rc = pthread_create(&maker, NULL, am_makes, NULL);
@@ -5663,8 +5725,9 @@ arm_aborted_maker(void)
 		nap_ms(1);
 	/* Of the threads made from now on. */
 	kr = task_policy(mach_task_self(), AM_TIMESHARE, &worse, 1, 0, 0);
+	am_ticks_read(&before);
 	am_start = 1;
-	for (round = 1; !am_done && naps < AM_NAPS; round++) {
+	for (round = 1, naps = 0; !am_done && naps < AM_NAPS; round++) {
 		if (thread_abort(am_maker) == 0)
 			aborts++;
 		if (round % AM_NAP == 0) {
@@ -5675,12 +5738,25 @@ arm_aborted_maker(void)
 			continue;
 		(void)syscall_thread_switch(round % 8 == 0 ? am_maker : 0, 0, 0);
 	}
-	rc = task_policy(mach_task_self(), AM_TIMESHARE, &was, 1, 0, 0);
+	spent = !am_done;
+	mt_window_start(&w, 10);
+	while (!am_done && !mt_window_spent(&w, AM_QUIET_MS))
+		mt_window_pause(&w);
+	quiet = mt_window_ms(&w);
+	made = am_made;
+	am_ticks_read(&after);
+	idle = am_idle_ms(&before, &after, &of);
+	/* Of those it has made as well: each is waited for below. */
+	rc = task_policy(mach_task_self(), AM_TIMESHARE, &was, 1, 0, 1);
+	mt_window_start(&w, 10);
+	while (!am_done && !mt_window_spent(&w, AM_ALONE_MS))
+		mt_window_pause(&w);
 	am_go = 1;
 	if (!am_done) {
 		verdict(72, 0, "a thread aborted %u times had made %d of %d "
-			"threads and was still at it", aborts, am_made,
-			AM_THREADS);
+			"threads, and %d when it had been left alone for %lld "
+			"ms", aborts, made, AM_THREADS, am_made,
+			quiet + mt_window_ms(&w));
 		return;
 	}
 	(void)pthread_join(maker, NULL);
@@ -5693,9 +5769,27 @@ arm_aborted_maker(void)
 			am_error);
 	else if (kr != 0 || rc != 0)
 		verdict(72, 0, "task_policy() said 0x%x and 0x%x", kr, rc);
-	else
+	else if (!spent)
 		verdict(72, 1, "a thread aborted %u times as it made %d threads "
 			"made them all", aborts, am_made);
+	else {
+		if (idle < 0)
+			snprintf(how, sizeof how, "whether a processor was "
+				 "idle was not told");
+		else
+			snprintf(how, sizeof how, "the processors were idle "
+				 "for %lld ms of %lld", idle, of);
+		snprintf(said, sizeof said, "a thread aborted %u times had "
+			 "made %d of %d threads after %lld ms, the last %lld "
+			 "of them left alone; %s%s", aborts, made, AM_THREADS,
+			 after.at_ms - before.at_ms, quiet, how,
+			 made == AM_THREADS ? "" :
+			 "; it made the rest at this program's priority");
+		if (idle >= 0 && idle < AM_IDLE_MS)
+			not_asked(72, said);
+		else
+			verdict(72, 0, "%s", said);
+	}
 }
 
 /*

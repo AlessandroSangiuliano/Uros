@@ -3007,6 +3007,7 @@ arm_thirteen_message_to_a_receiver_being_read(void)
 #define	ARM14_RUN_MS		5
 #define	ARM14_ASK_MS		100	/* the most a round waits for its threads */
 #define	ARM14_BEHIND		2	/* levels: see arm_fourteen_behind_us() */
+#define	ARM14_WORST		29	/* and usage makes no thread's worse */
 #define	ARM14_TASK_INFO_ID	2098	/* task_info()'s msgh_id in mach.defs,
 					   as the generated mach_user.c sends it */
 #define	ARM14_DEPRESS_MS	1000	/* longer than a round: see below */
@@ -3058,6 +3059,8 @@ arm_fourteen_behind_us(mach_port_t child)
 	if (kr != KERN_SUCCESS)
 		return kr;
 	base.base_priority = now.cur_priority + ARM14_BEHIND;
+	if (base.base_priority > ARM14_WORST)
+		base.base_priority = ARM14_WORST;
 	return task_policy(child, POLICY_TIMESHARE, (integer_t *) &base,
 			   POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
 }
@@ -4916,8 +4919,6 @@ arm_fifty_eight_task_name(void)
 				   as the generated mach_user.c sends it */
 #define	RING_FRAME	4096	/* more than ring_asker() and what it calls take
 				   of a stack */
-#define	RING_PRIORITY	28	/* the base: a user program's is 12, and usage
-				   makes no thread's worse than 29 */
 
 struct ring_thread {
 	volatile mach_port_t	port;	/* the child's name for it */
@@ -5012,14 +5013,15 @@ ring_asker(mach_port_t place)
 }
 
 /*
- * A child with `of' threads in a ring, at a worse priority than this program's:
- * at one processor it would have the processor back only at the end of their
- * quanta, and [62] took 7 to 11 s there (victus, 25/12).
+ * A child with `of' threads in a ring, which stand behind this thread as
+ * [14]'s do: at one processor it would have the processor back only at the end
+ * of their quanta, and [62] took 7 to 11 s there (victus, 25/12).  They stood
+ * behind everybody, at 28, and beside others that never sleep they could do
+ * nothing for as long as the arms wait (#1223).
  */
 static kern_return_t
 ring_start(int of, mach_port_t *childp)
 {
-	policy_timeshare_base_data_t	base = { RING_PRIORITY };
 	mach_port_t	me = mach_task_self();
 	vm_address_t	page = (vm_address_t) ring;
 	kern_return_t	kr;
@@ -5039,8 +5041,7 @@ ring_start(int of, mach_port_t *childp)
 	ring->of = of;
 	kr = task_create(me, NULL, 0, TRUE, childp);
 	if (kr == KERN_SUCCESS)
-		kr = task_policy(*childp, POLICY_TIMESHARE, (integer_t *) &base,
-				 POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+		kr = arm_fourteen_behind_us(*childp);
 	for (i = 0; kr == KERN_SUCCESS && i < of; i++)
 		kr = arm_fifty_seven_start(*childp, ring_asker,
 					   (mach_port_t) i);
@@ -5482,6 +5483,70 @@ arm_sixty_four_ender_aborted_and_stopped(void)
 }
 
 /*
+ * ── Whether a processor was free as an arm waited (#1223) ──
+ *
+ * An arm that waits for a thread of a worse priority than the others' can spend
+ * its patience without that thread having run once: at one processor, beside a
+ * task that never sleeps, a nap gives the processor to that one.  It has read
+ * nothing of the kernel then.  So an arm whose patience is spent takes away
+ * what kept its thread behind the others, and sees whether it goes on.  One
+ * that does not is WRONG.  One that does had nowhere to run if no processor was
+ * idle meanwhile, and the arm is NOT ASKED; if one was, something else kept the
+ * thread, and that is WRONG too.
+ *
+ * The kernel counts for how many ticks a processor is idle (#1022), and says
+ * it is when what runs there is a thread whose priority is depressed.  A thread
+ * that is ready to run leaves none idle: where they were for ACT_IDLE_MS in
+ * all, more than any of these needs, it was waiting for something else.
+ */
+#define	ACT_IDLE_MS	100
+
+struct act_idle {
+	struct a56_load		before;
+	struct act_window	w;
+	int			read;
+	long			ms;	/* idle, -1 if the kernel did not say */
+	long			of;	/* of this, all processors together */
+};
+
+static void
+act_idle_start(struct act_idle *o)
+{
+	o->read = a56_load_read(&o->before) == 0;
+	act_window_start(&o->w, 1);
+}
+
+/* Whether a processor was free since then: -1 if the kernel did not say. */
+static int
+act_idle_was(struct act_idle *o)
+{
+	struct a56_load	after;
+	natural_t	ticks, busy;
+
+	o->of = act_window_ms(&o->w) * (long) processors();
+	o->ms = -1;
+	if (!o->read || a56_load_read(&after) != 0 ||
+	    (ticks = after.ticks - o->before.ticks) == 0)
+		return -1;
+	busy = after.busy - o->before.busy;
+	o->ms = (long) ((long long) o->of * (ticks - busy) / ticks);
+	return o->ms >= ACT_IDLE_MS;
+}
+
+/* The same, in the words of a verdict. */
+static const char *
+act_idle_words(const struct act_idle *o)
+{
+	static char	words[96];
+
+	if (o->ms < 0)
+		return "whether a processor was idle was not told";
+	snprintf(words, sizeof words, "the processors were idle for %ld ms of "
+		 "%ld", o->ms, o->of);
+	return words;
+}
+
+/*
  * ── Arm sixty-five: a stop leaves a thread's depression as it was (#1192) ──
  *
  * A thread that depresses its priority, with thread_switch(), runs last until
@@ -5491,14 +5556,19 @@ arm_sixty_four_ender_aborted_and_stopped(void)
  * its state to be read, and let go while still in it, did not: it went on at its
  * full priority.  Here one is asked for its state in a receive, and is depressed
  * still when it has come back from it.
+ *
+ * It runs last on the way to its receive too, and back from it, and beside a
+ * task that never sleeps it may do neither while the arm waits (#1223).
  */
-#define	ARM65_DEPRESS_MS	60000	/* longer than the arm */
+#define	ARM65_DEPRESS_MS	600000	/* longer than the arm can take */
+#define	ARM65_NOT_ASKED		(-1)	/* no processor was free */
 
 static int	arm_thread_waiting(volatile mach_port_t *thread);
 
 static struct {
 	mach_port_t		port;
-	volatile mach_port_t	thread;
+	volatile mach_port_t	self;	/* the thread, before it is depressed */
+	volatile mach_port_t	thread;	/* and once it is */
 	volatile int		back, stop;
 }	arm65;
 
@@ -5511,14 +5581,21 @@ arm_sixty_five_receiver(void *arg)
 	}	m;
 
 	(void) arg;
+	arm65.self = mach_thread_self();
 	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_IDLE,
 			     ARM65_DEPRESS_MS);
-	arm65.thread = mach_thread_self();
+	arm65.thread = arm65.self;
 	(void) mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof m, arm65.port,
 			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 	arm65.back = 1;
 	while (!arm65.stop)
 		__asm__ volatile("pause");
+	/*
+	 * Not back to the pool depressed, as a56_victim(): whoever has it next,
+	 * [66]'s maker to begin with, would run last until the depression's
+	 * time was over (#1223).
+	 */
+	(void) thread_depress_abort(arm65.self);
 	return NULL;
 }
 
@@ -5535,51 +5612,104 @@ arm_sixty_five_depressed(void)
 	return info.depressed != 0;
 }
 
-static int
-arm_sixty_five_a_stop_keeps_a_depression(void)
+/* The message that its receive waits for. */
+static void
+arm_sixty_five_send(void)
 {
-	mach_port_t			me = mach_task_self();
-	struct x86_64_thread_state	state;
-	mach_msg_type_number_t		n = x86_64_THREAD_STATE_COUNT;
-	mach_msg_header_t		m;
-	struct act_window		w;
-	pthread_t			t;
-	kern_return_t			kr;
-	int				before, after;
+	mach_msg_header_t	m;
 
-	memset((void *) &arm65, 0, sizeof(arm65));
-	if (arm_ten_port(&arm65.port, 1) != KERN_SUCCESS ||
-	    pthread_create(&t, NULL, arm_sixty_five_receiver, NULL) != 0) {
-		printf("act_test: [65] no port or no thread — WRONG\n");
-		return 0;
-	}
-	if (!arm_thread_waiting(&arm65.thread)) {
-		printf("act_test: [65] the thread did not come to its receive "
-		       "— WRONG\n");
-		return 0;
-	}
-	before = arm_sixty_five_depressed();
-	kr = thread_get_state(arm65.thread, x86_64_THREAD_STATE,
-			      (thread_state_t) &state, &n);
 	memset(&m, 0, sizeof m);
 	m.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
 	m.msgh_size = sizeof m;
 	m.msgh_remote_port = arm65.port;
 	(void) mach_msg(&m, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
 			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+}
+
+/* Whether it came back from its receive, before the patience was spent. */
+static int
+arm_sixty_five_back(int depressed)
+{
+	struct act_window	w;
+
 	act_window_start(&w, RING_NAP_MS);
-	while (!arm65.back && !act_window_spent(&w, RING_BACK_MS))
+	while (!arm65.back && !act_window_spent(&w, RING_BACK_MS)) {
+		/* Each time, for one that comes to depress itself only now. */
+		if (!depressed)
+			(void) thread_depress_abort(arm65.self);
 		(void) act_window_nap(&w);
-	after = arm65.back ? arm_sixty_five_depressed() : -1;
+	}
+	return arm65.back;
+}
+
+static void
+arm_sixty_five_end(pthread_t t)
+{
 	arm65.stop = 1;
-	if (!arm65.back) {
-		printf("act_test: [65] the thread did not come back from its "
-		       "receive — WRONG\n");
+	(void) pthread_join(t, NULL);
+	(void) mach_port_deallocate(mach_task_self(), arm65.self);
+	(void) mach_port_destroy(mach_task_self(), arm65.port);
+}
+
+/*
+ * The patience is spent, and the thread has not done `what'.  It goes on
+ * undepressed, and the message it needs is sent, or was.
+ */
+static int
+arm_sixty_five_behind(pthread_t t, struct act_idle *o, const char *what)
+{
+	long	ms = act_window_ms(&o->w);
+	int	idle = act_idle_was(o);
+
+	if (!arm_sixty_five_back(0)) {
+		arm65.stop = 1;		/* should it come back after all */
+		printf("act_test: [65] the thread had not %s after %ld ms, and "
+		       "did not once its depression was ended — WRONG\n", what,
+		       ms);
 		return 0;
 	}
-	(void) pthread_join(t, NULL);
-	(void) mach_port_deallocate(me, arm65.thread);
-	(void) mach_port_destroy(me, arm65.port);
+	arm_sixty_five_end(t);
+	if (idle != 0) {
+		printf("act_test: [65] the thread had not %s after %ld ms; "
+		       "%s — WRONG (#1223)\n", what, ms, act_idle_words(o));
+		return 0;
+	}
+	printf("act_test: [65] NOT ASKED — the thread runs last and had not "
+	       "%s after %ld ms; %s (#1223)\n", what, ms, act_idle_words(o));
+	return ARM65_NOT_ASKED;
+}
+
+static int
+arm_sixty_five_a_stop_keeps_a_depression(void)
+{
+	struct x86_64_thread_state	state;
+	mach_msg_type_number_t		n = x86_64_THREAD_STATE_COUNT;
+	struct act_idle			idle;
+	pthread_t			t;
+	kern_return_t			kr;
+	int				before, after;
+
+	memset((void *) &arm65, 0, sizeof(arm65));
+	act_idle_start(&idle);
+	if (arm_ten_port(&arm65.port, 1) != KERN_SUCCESS ||
+	    pthread_create(&t, NULL, arm_sixty_five_receiver, NULL) != 0) {
+		printf("act_test: [65] no port or no thread — WRONG\n");
+		return 0;
+	}
+	if (!arm_thread_waiting(&arm65.thread)) {
+		arm_sixty_five_send();
+		return arm_sixty_five_behind(t, &idle, "come to its receive");
+	}
+	before = arm_sixty_five_depressed();
+	kr = thread_get_state(arm65.thread, x86_64_THREAD_STATE,
+			      (thread_state_t) &state, &n);
+	act_idle_start(&idle);
+	arm_sixty_five_send();
+	if (!arm_sixty_five_back(1))
+		return arm_sixty_five_behind(t, &idle,
+					     "come back from its receive");
+	after = arm_sixty_five_depressed();
+	arm_sixty_five_end(t);
 	if (kr != KERN_SUCCESS || before != 1 || after != 1) {
 		printf("act_test: [65] a thread that had depressed its priority "
 		       "was%s depressed in its receive, and was%s once it had "
@@ -5611,6 +5741,13 @@ arm_sixty_five_a_stop_keeps_a_depression(void)
  * and an abort falls within them by chance.  The time between two aborts goes
  * from none to a few times those: with none the maker would wait for its own
  * lock, which each abort takes, and come to its question too late.
+ *
+ * The new threads run after everybody else's too, and the maker waits for each:
+ * the naps can be spent with none of them run (#1223).  Then nobody aborts the
+ * maker any more, and for half a second nothing else changes.  Until then this
+ * arm has kept the only processor busy itself, all but its naps: from now on an
+ * idle one says that the maker waits for something else.  After that all have
+ * the priority they would have had.
  */
 #define	ARM66_THREADS	100
 #define	ARM66_PRIORITY	28	/* the new threads' */
@@ -5618,6 +5755,8 @@ arm_sixty_five_a_stop_keeps_a_depression(void)
 #define	ARM66_SPIN	250	/* by so many turns of a loop */
 #define	ARM66_NAP	1024	/* aborts between two naps, which let all run */
 #define	ARM66_NAPS	1000	/* the patience, counted and not timed (#1009) */
+#define	ARM66_QUIET_MS	500	/* not aborted, and nothing else changed */
+#define	ARM66_NOT_ASKED	(-1)	/* no processor was free */
 
 static struct {
 	volatile mach_port_t	maker;
@@ -5660,10 +5799,12 @@ arm_sixty_six_aborted_as_it_makes_threads(void)
 	mach_msg_type_number_t		n = POLICY_TIMESHARE_BASE_COUNT;
 	pthread_t			maker;
 	struct act_window		w;
+	struct act_idle			idle;
 	unsigned			aborts = 0, round;
 	volatile unsigned		spin;
 	kern_return_t			kr, krb;
-	int				i;
+	long				ms, quiet;
+	int				i, was_idle, made, spent;
 
 	memset((void *) &arm66, 0, sizeof(arm66));
 	kr = task_info(mach_task_self(), TASK_SCHED_TIMESHARE_INFO,
@@ -5681,6 +5822,7 @@ arm_sixty_six_aborted_as_it_makes_threads(void)
 	base.base_priority = ARM66_PRIORITY;	/* of those made from now on */
 	kr = task_policy(mach_task_self(), POLICY_TIMESHARE, (integer_t *) &base,
 			 POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+	act_idle_start(&idle);
 	arm66.start = 1;
 	act_window_start(&w, 1);
 	for (round = 1; !arm66.done && !act_window_spent(&w, ARM66_NAPS);
@@ -5695,13 +5837,30 @@ arm_sixty_six_aborted_as_it_makes_threads(void)
 		(void) thread_switch(round % 8 == 0 ? arm66.maker :
 				     MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 	}
+	spent = !arm66.done;
+	act_window_start(&w, 10);
+	while (!arm66.done && !act_window_spent(&w, ARM66_QUIET_MS))
+		(void) act_window_nap(&w);
+	quiet = act_window_ms(&w);
+	ms = act_window_ms(&idle.w);
+	made = arm66.made;
+	was_idle = act_idle_was(&idle);
+	/*
+	 * Those it has made as well: each is waited for below, and goes back to
+	 * the pool with the priority it has.
+	 */
 	krb = task_policy(mach_task_self(), POLICY_TIMESHARE, (integer_t *) &was,
-			  POLICY_TIMESHARE_BASE_COUNT, FALSE, FALSE);
+			  POLICY_TIMESHARE_BASE_COUNT, FALSE, TRUE);
+	act_window_start(&w, 10);
+	while (!arm66.done && !act_window_spent(&w, RING_BACK_MS))
+		(void) act_window_nap(&w);
 	arm66.go = 1;
 	if (!arm66.done) {
 		printf("act_test: [66] a thread aborted %u times had made %d of "
-		       "%d threads after %ld ms — WRONG (#1192)\n", aborts,
-		       arm66.made, ARM66_THREADS, act_window_ms(&w));
+		       "%d threads after %ld ms, and %d when it had been left "
+		       "alone for %ld — WRONG (#1192)\n", aborts, made,
+		       ARM66_THREADS, ms, arm66.made, quiet +
+		       act_window_ms(&w));
 		return 0;
 	}
 	(void) pthread_join(maker, NULL);
@@ -5719,10 +5878,20 @@ arm_sixty_six_aborted_as_it_makes_threads(void)
 		       "WRONG\n", kr, krb);
 		return 0;
 	}
-	printf("act_test: [66] a thread aborted %u times in %ld ms as it made "
-	       "%d threads made them all (#1192)\n", aborts,
-	       act_window_ms(&w), arm66.made);
-	return 1;
+	if (!spent) {
+		printf("act_test: [66] a thread aborted %u times in %ld ms as "
+		       "it made %d threads made them all (#1192)\n", aborts, ms,
+		       arm66.made);
+		return 1;
+	}
+	printf("act_test: [66] %sa thread aborted %u times had made %d of %d "
+	       "threads after %ld ms, the last %ld of them left alone; %s%s%s "
+	       "(#1223)\n", was_idle == 0 ? "NOT ASKED — " : "", aborts, made,
+	       ARM66_THREADS, ms, quiet, act_idle_words(&idle),
+	       made == ARM66_THREADS ? "" :
+	       "; it made the rest at this program's priority",
+	       was_idle == 0 ? "" : " — WRONG");
+	return was_idle == 0 ? ARM66_NOT_ASKED : 0;
 }
 
 /*
@@ -15412,9 +15581,17 @@ main(int argc, char **argv)
 	arms++;		/* arm sixty-four, #1192 */
 	passed += timed(64, arm_sixty_four_ender_aborted_and_stopped);
 	arms++;		/* arm sixty-five, #1192 */
-	passed += timed(65, arm_sixty_five_a_stop_keeps_a_depression);
+	r = timed(65, arm_sixty_five_a_stop_keeps_a_depression);
+	if (r == ARM65_NOT_ASKED)	/* not asked is not passed */
+		arms--;
+	else
+		passed += r;
 	arms++;		/* arm sixty-six, #1192 */
-	passed += timed(66, arm_sixty_six_aborted_as_it_makes_threads);
+	r = timed(66, arm_sixty_six_aborted_as_it_makes_threads);
+	if (r == ARM66_NOT_ASKED)	/* not asked is not passed */
+		arms--;
+	else
+		passed += r;
 	arms++;		/* arm sixty-seven, #1198 */
 	passed += timed(67, arm_sixty_seven_registers_given_in_a_call);
 	arms++;		/* arm sixty-eight, #1198 */

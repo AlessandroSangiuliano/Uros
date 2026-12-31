@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #1223
+Takes out: whether a processor was idle, from the verdict of act_test [65] and [66] and of musl_test [72] when their patience is spent -- a thread that had nowhere to run is said to have failed, as before #1223
+Over: 1223-widen-others-that-never-sleep.patch
+Run: --entry 14 900 -smp 1
+Expect: act_test: \[65\] the thread had not come to its receive after [0-9]+ ms; the processors were idle for [0-9]+ ms of [0-9]+ — WRONG \(#1223\)
+Expect: act_test: \[66\] a thread aborted [0-9]+ times had made [0-9]+ of 100 threads after [0-9]+ ms, the last [0-9]+ of them left alone; the processors were idle for [0-9]+ ms of [0-9]+; it made the rest at this program's priority — WRONG \(#1223\)
+Expect: musl_test: \[72\] WRONG -- a thread aborted [0-9]+ times had made [0-9]+ of 64 threads after [0-9]+ ms, the last [0-9]+ of them left alone; the processors were idle for [0-9]+ ms of [0-9]+; it made the rest at this program's priority
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 49b1bfad1..78b551c62 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -5570,7 +5570,7 @@ act_idle_was(struct act_idle *o)
+ 		return -1;
+ 	busy = after.busy - o->before.busy;
+ 	o->ms = (long) ((long long) o->of * (ticks - busy) / ticks);
+-	return o->ms >= ACT_IDLE_MS;
++	return 1;			/* 1223-starved-is-wrong */
+ }
+ 
+ /* The same, in the words of a verdict. */
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index ea0fbed56..addbdb026 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -5785,7 +5785,7 @@ arm_aborted_maker(void)
+ 			 after.at_ms - before.at_ms, quiet, how,
+ 			 made == AM_THREADS ? "" :
+ 			 "; it made the rest at this program's priority");
+-		if (idle >= 0 && idle < AM_IDLE_MS)
++		if (0)				/* 1223-starved-is-wrong */
+ 			not_asked(72, said);
+ 		else
+ 			verdict(72, 0, "%s", said);

@@ -1,0 +1,61 @@
+Kind: ablation
+Issue: #1223
+Takes out: that a pthread_create() whose thread was aborted (thread_abort()) as it waited for the one it was making asks the kernel again at once, in libpthreads and in musl's clone(), on x86-64 -- it asks when nobody has aborted it for a second.  Left alone for longer than that the maker makes the rest, as one that had no processor does; but the only one was idle in the half second that the arms leave it alone for first, and they must say WRONG
+Run: --entry 14 600 -smp 1
+Note: act_test and musl_test run side by side, and under TCG [72] leaves its maker alone while [66] still aborts its own: the processor is idle for about 100 ms then, and [72] says WRONG or NOT ASKED.  [66], the last, has it to itself
+Expect: act_test: \[66\] a thread aborted [0-9]+ times had made [0-9]+ of 100 threads after [0-9]+ ms, the last [0-9]+ of them left alone; the processors were idle for [0-9]+ ms of [0-9]+; it made the rest at this program's priority — WRONG \(#1223\)
+Expect: musl_test: \[72\] WRONG -- a thread aborted [0-9]+ times had made [0-9]+ of 64 threads after [0-9]+ ms, the last [0-9]+ of them left alone; the processors were idle for [0-9]+ ms of [0-9]+; it made the rest at this program's priority
+
+diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
+index af324a773..f8b086857 100644
+--- a/uros/src/lib/libposix-uros/posix_clone.c
++++ b/uros/src/lib/libposix-uros/posix_clone.c
+@@ -236,11 +236,23 @@ __uros_clone(int (*fn)(void *),
+     state.rcx     = ctid_addr;
+     state.fs_base = tls_base;
+ 
+-    do
++    do {
+         kr = thread_set_state(new_thread, x86_64_THREAD_STATE,
+                               (thread_state_t)&state,
+                               x86_64_THREAD_STATE_COUNT);
+-    while (kr == KERN_ABORTED);
++        /* 1223-aborted-maker-asks-too-late */
++        if (kr == KERN_ABORTED) {
++            mach_port_t        p = mach_reply_port();
++            mach_msg_header_t  h;
++
++            while (mach_msg_overwrite_trap(&h, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
++                                           0, sizeof h, p, 1000, MACH_PORT_NULL,
++                                           (mach_msg_header_t *)0, 0) ==
++                   MACH_RCV_INTERRUPTED)
++                continue;
++            (void)mach_port_destroy(mach_task_self(), p);
++        }
++    } while (kr == KERN_ABORTED);
+ #else
+     /*
+      * 2. Install per-thread TLS BEFORE thread_resume.  This is the
+diff --git a/uros/src/lib/libpthreads/x86_64/x86_64_thread.c b/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
+index f5c3a97ce..bfe0b1cdb 100644
+--- a/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
++++ b/uros/src/lib/libpthreads/x86_64/x86_64_thread.c
+@@ -64,6 +64,18 @@ _pthread_setup(pthread_t thread,
+ 					   (thread_state_t) &state,
+ 					   &count),
+ 			  r);
++		/* 1223-aborted-maker-asks-too-late */
++		if (r == KERN_ABORTED) {
++			mach_port_t		p = mach_reply_port();
++			mach_msg_header_t	h;
++
++			while (mach_msg_overwrite_trap(&h, MACH_RCV_MSG |
++				MACH_RCV_TIMEOUT, 0, sizeof h, p, 1000,
++				MACH_PORT_NULL, (mach_msg_header_t *) 0, 0) ==
++			       MACH_RCV_INTERRUPTED)
++				continue;
++			(void) mach_port_destroy(mach_task_self(), p);
++		}
+ 	} while (r == KERN_ABORTED);
+ 	/*
+ 	 * 🔴 CHECKED, WHICH IT WAS NOT (#569).  MACH_CALL is `(ret) = (expr)'
