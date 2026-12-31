@@ -2498,10 +2498,13 @@ arm_pipe_epipe(void)
  * Each of the two that are killed says first, on another pipe, that it has come
  * to its sleep or to its write (#1123): a fixed time was all that said so, and
  * a child killed before it had the pipe asked nothing.  The time that is left
- * is for the few instructions from there on.
+ * is for the few instructions from there on.  And that word is waited for as
+ * the children are, for a time and no more: a pipe that fork() copied brings
+ * none, and this program waited for good.
  */
 #define HK_FILL		65536	/* the ring, full */
 #define HK_MS		200	/* from a child's word to its sleep */
+#define HK_COME_MS	30000	/* and for its word */
 
 /* What the draining reader answers: 0, its ten bytes after the fill. */
 static int
@@ -2528,19 +2531,24 @@ hk_drain(int fd)
 	return memcmp(got, "0123456789", sizeof got) == 0 ? 0 : 3;
 }
 
-/* The child has come to where it is to be killed; its end is all there is. */
+/* Whether the child has come to where it is to be killed: said[] is made
+ * O_NONBLOCK, and there is no fcntl() here to make it so later. */
 static int
 hk_has_come(int said[2])
 {
+	struct mt_window w;
+	ssize_t	n;
 	char	c;
-	int	come;
 
 	(void)close(said[1]);
-	come = read(said[0], &c, 1) == 1;
+	mt_window_start(&w, 10);
+	while ((n = read(said[0], &c, 1)) < 0 && errno == EAGAIN &&
+	       !mt_window_over(&w, HK_COME_MS))
+		mt_window_pause(&w);
 	(void)close(said[0]);
-	if (come)
+	if (n == 1)
 		usleep(HK_MS * 1000);
-	return come;
+	return n == 1;
 }
 
 static void
@@ -2553,7 +2561,7 @@ arm_pipe_holder_killed(void)
 	int		n, ok, dstat = -1, w2stat = -1, come[2] = { 0, 0 };
 
 	/* A writer that sleeps, killed: the reader's end of file. */
-	if (pipe(fds) != 0 || pipe(said) != 0) {
+	if (pipe(fds) != 0 || pipe2(said, O_NONBLOCK) != 0) {
 		verdict(44, 0, "pipe failed, errno %d", errno);
 		return;
 	}
@@ -2594,7 +2602,7 @@ arm_pipe_holder_killed(void)
 	rstat = WIFEXITED(status[0]) ? WEXITSTATUS(status[0]) : -1;
 
 	/* A writer killed holding the writers' lock. */
-	if (pipe(fds) != 0 || pipe(said) != 0) {
+	if (pipe(fds) != 0 || pipe2(said, O_NONBLOCK) != 0) {
 		verdict(44, 0, "pipe failed, errno %d", errno);
 		return;
 	}
@@ -2653,7 +2661,7 @@ arm_pipe_holder_killed(void)
 		dstat, dstat == 0 ? "the lock was freed"
 		: dstat == 3 ? "WRONG bytes" : "the lock was NOT freed",
 		killed, others, come[0] && come[1] ? ""
-		: "; one of the two killed had ended before");
+		: "; no word came from one of the two that were killed");
 }
 
 /*
