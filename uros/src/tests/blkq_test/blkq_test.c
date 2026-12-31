@@ -37,7 +37,9 @@
  *  [16] a window lasts as long as the capability that it was opened with, which is withdrawn,
  *       or has a time to live;
  *  [17] a window has eight buffers at the most, and those that it has are not lost to a
- *       ninth; and what is no buffer of whoever lends it is none.
+ *       ninth; and what is no buffer of whoever lends it is none;
+ *  [18] a window ends when nobody has a right to it, and not when somebody who has one says
+ *       so in the kernel's words.
  *
  * And it says what a read costs.
  */
@@ -51,6 +53,8 @@
 #include <mach/mach_host.h>
 #include <mach/mach_traps.h>
 #include <mach/message.h>
+#include <mach/ndr.h>
+#include <mach/notify.h>
 #include <mach/thread_switch.h>
 #include <mach_init.h>			/* name_server_port */
 #include <device/device_types.h>	/* D_READ_ONLY and the others */
@@ -1242,6 +1246,51 @@ eight_at_the_most(const struct kind *k)
 		(void) buffer_put(&b[i]);
 }
 
+/* ---- [18] ---- */
+
+/* The kernel's notice as it lays it out, and this task its sender.  The window is asked
+ * something after it, at the same port, so that the notice has been read by then. */
+static void
+a_notice_of_ours(const struct kind *k)
+{
+	struct {
+		mach_msg_header_t	head;
+		NDR_record_t		ndr;
+		natural_t		count;
+	}		n;
+	struct used	u;
+	uint64_t	bytes = 0;
+	uint32_t	number = 0;
+	kern_return_t	kr = use_disk(k->fast, 4, 1, &u), sent = KERN_FAILURE;
+	kern_return_t	asked_after = KERN_FAILURE, after = KERN_FAILURE;
+	struct uros_cap	nothing;
+	int		ok;
+
+	if (kr == KERN_SUCCESS)
+		kr = one(&u, BLK_READ, 0, PAGE, 0);
+	if (kr == KERN_SUCCESS) {
+		memset(&n, 0, sizeof n);
+		n.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+		n.head.msgh_size = sizeof n;
+		n.head.msgh_remote_port = blk_queue_window(u.q);
+		n.head.msgh_id = MACH_NOTIFY_NO_SENDERS;
+		n.ndr = NDR_record;
+		n.count = 1;
+		sent = mach_msg(&n.head, MACH_SEND_MSG, sizeof n, 0, MACH_PORT_NULL,
+				MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		memset(&nothing, 0, sizeof nothing);
+		asked_after = blkq_lend(blk_queue_window(u.q), nothing, &number, &bytes);
+		after = one(&u, BLK_READ, 0, PAGE, 0);
+	}
+	ok = kr == KERN_SUCCESS && sent == KERN_SUCCESS && asked_after != KERN_SUCCESS
+	     && asked_after != MACH_SEND_INVALID_DEST && after == KERN_SUCCESS;
+	arm(ok);
+	printf("blkq_test: %s [18] a window (0x%x) told that nobody has a right to it, by who "
+	       "has one (0x%x): asked something after it, 0x%x, and read, 0x%x%s\n", k->what,
+	       kr, sent, asked_after, after, ok ? "" : " -- WRONG");
+	let_go(&u);
+}
+
 /* ---- what it costs ---- */
 
 #define READS		2000
@@ -1311,9 +1360,10 @@ main(int argc, char **argv)
 		given_back(k);
 		as_long_as_its_capability(k);
 		eight_at_the_most(k);
+		a_notice_of_ours(k);
 		costs(k);
 	}
 	printf("blkq_test: %d of %d arms passed%s\n", passed, asked,
-	       passed == asked && asked == 34 ? "" : " -- WRONG");
+	       passed == asked && asked == 36 ? "" : " -- WRONG");
 	return 0;
 }
