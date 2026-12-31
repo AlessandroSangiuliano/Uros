@@ -1,0 +1,87 @@
+Kind: widen
+Issue: #1026
+Holds open: a beat of the backstop that comes late, as from a host that did not run its device's timer -- once, from a look that finds a task's thread running and while the boot processor takes every tick, the RTC's beats are not counted until 1200 ms after the last one that was, 700 ms after the next was due; then they are, and the backstop beats on.  Of two in a second that is no silence
+Run: --entry 14 300 -smp 1
+Premise: clock_event: \[widen\] the RTC's beats held back until 1200 ms after the last, the boot processor looking every [0-9]+ ms at most
+Note: one processor, where the tests keep the boot processor busy, so that it looks at the backstop a hundred times a second and judges it: a look long after the one before judges nothing
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 04a4981f7..175373eac 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -61,6 +61,8 @@
+ #include <cpu/regs.h>			/* cpu_pause */
+ #include <cpu/smp.h>			/* cpu_to_apic */
+ #include <trap/trap.h>
++#include <kern/task.h>			/* 1026-widen */
++#include <kern/thread.h>
+ #include <time/backstop.h>
+ #include <time/clock_event.h>
+ #include <time/pit.h>
+@@ -97,6 +99,9 @@ static const char		*why_none = "not started";
+ static const char		*why_pit = "not tried";	/* why the 8254 is not it */
+ static const char		*why_rtc = "not tried";	/* why the RTC is not it */
+ static int			pit_asked;	/* backstop=pit (#1026) */
++static uint64_t			widen_last;	/* 1026-widen */
++static uint32_t			widen_kept, widen_gap;
++static volatile int		widen_state, widen_said;
+ 
+ /*
+  * The interrupt, on the boot processor.  The RTC's register C read first,
+@@ -115,7 +120,12 @@ backstop_intr(struct trap_frame *frame)
+ 	}
+ 	if (!trap_in_replay())
+ 		lapic_eoi();
+-	beats++;
++	if (widen_state == 1)
++		widen_kept++;		/* 1026-widen-a-beat-comes-late */
++	else {
++		beats++;
++		widen_last = rdtsc();
++	}
+ 	clock_event_backstop_check(frame);
+ }
+ 
+@@ -272,8 +282,30 @@ backstop_tick(void)
+ 	 */
+ 	if (!proved || rate == 0)
+ 		return;
+-	b = beats;
+ 	now = rdtsc();
++	/* 1026-widen-a-beat-comes-late: the looks 100 ms apart at most, all
++	 * the way, or it is given up and asked again */
++	if (widen_state == 0 && source == BACKSTOP_RTC && !silence_asked &&
++	    current_task() != kernel_task && beats == seen_beats &&
++	    now - widen_last < 100 * rate / 1000) {
++		widen_state = 1;
++		widen_gap = 0;
++	} else if (widen_state == 1) {
++		uint32_t	g = (uint32_t) ((now - last_look) /
++						(rate / 1000));
++
++		if (g > widen_gap)
++			widen_gap = g;
++		if (now - widen_last >= 1200 * rate / 1000 || g >= 50) {
++			beats += widen_kept;
++			widen_last = now;
++			widen_kept = 0;
++			widen_state = g >= 50 || widen_gap >= 50 ? 0 : 2;
++			if (widen_state == 2)
++				widen_said = 1;
++		}
++	}
++	b = beats;
+ 	gap = last_look != 0 && now > last_look ? now - last_look : 0;
+ 	last_look = now;
+ 	if (gap > look_gap_max)
+@@ -416,6 +448,10 @@ backstop_drain_report(void)
+ {
+ 	uint32_t	k = mended, s;
+ 
++	if (widen_said && __sync_bool_compare_and_swap(&widen_said, 1, 0))
++		printf("clock_event: [widen] the RTC's beats held back until "
++		       "1200 ms after the last, the boot processor looking "
++		       "every %u ms at most (#1026)\n", widen_gap);
+ 	smp_rmb();
+ 	while ((s = mended_said) < k && s < BACKSTOP_SAID)
+ 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1))

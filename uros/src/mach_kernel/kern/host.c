@@ -126,6 +126,7 @@
 #include <mach_host.h>
 
 #include <mach/boolean.h>
+#include <kern/cpu_time.h>		/* cpu_load_read */
 #include <kern/assert.h>
 #include <kern/kalloc.h>
 #if	MACH_RT
@@ -570,19 +571,8 @@ host_statistics(
                 
 	case HOST_CPU_LOAD_INFO: {
 		host_cpu_load_info_t	cpu_load_info;
-		unsigned long		ticks_value1, ticks_value2;
-		int			i;
-
-#define GET_TICKS_VALUE(__cpu,__state) \
-MACRO_BEGIN \
-	do { \
-		ticks_value1 = *(volatile integer_t *) \
-			(&machine_slot[(__cpu)].cpu_ticks[(__state)]); \
-		ticks_value2 = *(volatile integer_t *) \
-			(&machine_slot[(__cpu)].cpu_ticks[(__state)]); \
-	} while (ticks_value1 != ticks_value2); \
-	cpu_load_info->cpu_ticks[(__state)] += ticks_value1; \
-MACRO_END
+		natural_t		ticks[CPU_STATE_MAX];
+		int			i, state;
 
 		if (*count < HOST_CPU_LOAD_INFO_COUNT)
 			return KERN_FAILURE;
@@ -597,10 +587,9 @@ MACRO_END
 			if (!machine_slot[i].is_cpu ||
 			    !machine_slot[i].running)
 				continue;
-			GET_TICKS_VALUE(i, CPU_STATE_USER);
-			GET_TICKS_VALUE(i, CPU_STATE_NICE);
-			GET_TICKS_VALUE(i, CPU_STATE_SYSTEM);
-			GET_TICKS_VALUE(i, CPU_STATE_IDLE);
+			cpu_load_read(i, ticks);
+			for (state = 0; state < CPU_STATE_MAX; state++)
+				cpu_load_info->cpu_ticks[state] += ticks[state];
 		}
 
 		*count = HOST_CPU_LOAD_INFO_COUNT;

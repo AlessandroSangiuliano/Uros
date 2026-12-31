@@ -206,6 +206,10 @@ extern run_queue_t	rem_runq(
 /* Mach factor computation (in mach_factor.c) */
 extern void		compute_mach_factor(void);
 
+/* The set's quantum, by its load (in priority.c) */
+extern void		pset_quantum_update(
+				processor_set_t	pset);
+
 /* Update threads quantum (in priority.c) */
 extern void		thread_quantum_update(
 				int		mycpu,

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1026
+Takes out: the backstop's start again after a look that comes long after the one before -- with the boot processor's tick stopped every look is one of those, and a backstop that has gone silent stays silent for as long as the boot processor sleeps
+Accel: kvm
+Run: --entry 14 300 -smp 4
+Expect: callout_test: \[9\] the backstop, the RTC, its register C left unread once: not mended [0-9]+ ms on, the master idle -- WRONG
+Note: under KVM alone, for 1061-rtc-silence-not-mended's reason: QEMU's own I/O APIC leaves the RTC no silence to make
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index 278d60df0..c6392eb44 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -327,7 +327,8 @@ backstop_tick(void)
+ 	 */
+ 	silent = (BACKSTOP_SILENT_MS + 1000 / (source == BACKSTOP_RTC ?
+ 		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
+-	if (now - (away ? beat_tsc : seen_tsc) < silent)
++	/* 1026-silence-unseen-not-mended: nothing after an absence */
++	if (away || now - seen_tsc < silent)
+ 		return;
+ 	/*
+ 	 * 🔴 AN RTC THAT HAS NOT BEATEN HAS LOST NO INTERRUPT (#1026).  Its

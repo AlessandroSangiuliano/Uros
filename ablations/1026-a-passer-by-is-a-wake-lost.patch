@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-a-passer-by-reads-the-note.patch
+Takes out: what idle_tick_test [note] says where a processor that passed had read the note each time -- that a wake was lost, as it said of omen's metal, where the firmware's SMIs send every idle processor round its loop
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[note\] what cpu [0-9]+ left for an idle processor to say, the others asleep: read [0-9]+ us on, asked 5 time\(s\) -- WRONG, no tick wakes one for it \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/idle_tick_test.c b/uros/src/mach_kernel/x86_64/time/idle_tick_test.c
+index 19605164e..1806fc284 100644
+--- a/uros/src/mach_kernel/x86_64/time/idle_tick_test.c
++++ b/uros/src/mach_kernel/x86_64/time/idle_tick_test.c
+@@ -373,13 +373,7 @@ it_note(uint64_t rate, int *ok)
+ 		       "or not all of them waiting at once (#1026)\n");
+ 		return 0;
+ 	}
+-	if (read && !*ok) {
+-		printf("idle_tick_test: [note] NOT ASKED — what cpu %d left "
+-		       "was read %u time(s) of %u by a processor that woke "
+-		       "for itself, before a tick woke one for it (#1026)\n",
+-		       cpu_number(), asked, asked);
+-		return 0;
+-	}
++	/* 1026-a-passer-by-is-a-wake-lost */
+ 	printf("idle_tick_test: [note] what cpu %d left for an idle processor "
+ 	       "to say, the others asleep: %s %llu us on, asked %u time(s)%s "
+ 	       "(#1026)\n", cpu_number(), read ? "read" : "not read",

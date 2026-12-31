@@ -224,6 +224,22 @@ timer_grab(
 }
 
 /*
+ *	What a processor has done since it started, in ticks: what
+ *	hertz_tick() counted, on the processor itself.
+ */
+void
+cpu_load_read(
+	int		cpu,
+	natural_t	ticks[CPU_STATE_MAX])
+{
+	int	state;
+
+	for (state = 0; state < CPU_STATE_MAX; state++)
+		ticks[state] = (natural_t) *(volatile integer_t *)
+			&machine_slot[cpu].cpu_ticks[state];
+}
+
+/*
  *	thread_read_times reads the user and system times from a thread.
  *	Time accumulated since last timestamp is not included.  Should
  *	be called at splsched() to avoid having user and system times

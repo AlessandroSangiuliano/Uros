@@ -1,24 +1,25 @@
 Kind: widen
 Issue: #1025
-Holds open: another task's ports taken while act_test [43] reads the zone -- from its first round, a thread of act_test takes receive rights, 12 every 10 ms by the clock for 1.2 s, about 1440, and gives them back at 2.2 s, as pthread_test's trap sweep took its 200 tasks' ports and they came back 1 to 3 s later.  It begins once the zone has moved by 40 at the most for 3 s, the programs beside act_test having taken and given back theirs: a round that pthread_test's own sweep ended in read the zone fall by 80 to 760, and the ablation over this was missed in a boot under KVM on OMEGA and in the sweep, both on 27/12 (#975).  On a good tree [43]'s second try comes 2.5 s after its first, past the burst, and reads the zone come back
+Holds open: another task's ports taken while act_test [43] reads the zone -- from its first round, a thread of act_test takes receive rights, 24 every 20 ms by the clock for 4 s, about 4600, and gives them back at 5 s, as pthread_test's trap sweep took its 200 tasks' ports and they came back 1 to 3 s later.  It lasts longer than three tries with nothing between them, each of which looks at the zone for a second after its round (#1026).  It begins once the zone has moved by 40 at the most for 3 s, the programs beside act_test having taken and given back theirs: a round that pthread_test's own sweep ended in read the zone fall by 80 to 760, and the ablation over this was missed in a boot under KVM on OMEGA and in the sweep, both on 27/12 (#975).  On a good tree [43]'s third try begins past the burst, and reads the zone come back
 Run: --entry 14 600 -smp 4
 Premise: act_test: \[43\] widen: the others' ports were still
 Premise: act_test: \[43\] widen: [0-9]+ ports taken over [0-9]+ ms from the first round
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index a491a3c25..efdb90754 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -10233,6 +10233,79 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
+@@ -10654,6 +10654,79 @@ a43_asked(mach_port_t host, const char *zone, int what, const char *how)
  	return 0;
  }
  
 +/*
-+ * 1025-widen-a43-burst: another task's ports taken at a steady rate for 1.2 s
-+ * from the first round and given back at 2.2 s, as pthread_test's trap sweep
++ * 1025-widen-a43-burst: another task's ports taken at a steady rate for 4 s
++ * from the first round and given back at 5 s, as pthread_test's trap sweep
 + * takes its tasks' ports and they come back later.
 + */
-+#define	W43_PORTS	1440
-+#define	W43_STEP	12
++#define	W43_PORTS	4800
++#define	W43_STEP	24
 +static mach_port_t	w43_ports[W43_PORTS];
 +
 +static void *
@@ -28,8 +29,8 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
 +	unsigned		n = 0, i;
 +
 +	(void) arg;
-+	act_window_start(&w, 10);
-+	while (n + W43_STEP <= W43_PORTS && !act_window_over(&w, 1200)) {
++	act_window_start(&w, 20);
++	while (n + W43_STEP <= W43_PORTS && !act_window_over(&w, 4000)) {
 +		for (i = 0; i < W43_STEP; i++)
 +			if (mach_port_allocate(mach_task_self(),
 +					       MACH_PORT_RIGHT_RECEIVE,
@@ -38,8 +39,8 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
 +		act_window_wait(&w);
 +	}
 +	printf("act_test: [43] widen: %u ports taken over %ld ms from the first "
-+	       "round, given back at 2200 ms\n", n, act_window_ms(&w));
-+	while (!act_window_over(&w, 2200))
++	       "round, given back at 5000 ms\n", n, act_window_ms(&w));
++	while (!act_window_over(&w, 5000))
 +		act_window_wait(&w);
 +	for (i = 0; i < n; i++)
 +		(void) mach_port_destroy(mach_task_self(), w43_ports[i]);
@@ -88,7 +89,7 @@ diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_te
  static int
  arm_forty_three_receive_gives_back(void)
  {
-@@ -10254,8 +10327,17 @@ arm_forty_three_receive_gives_back(void)
+@@ -10675,8 +10748,17 @@ arm_forty_three_receive_gives_back(void)
  		(void) mach_port_deallocate(mach_task_self(), host);
  		return 0;
  	}

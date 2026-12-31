@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1026
+Takes out: adjtime()'s slew made as the time of day is read -- it is made 5 us at a time, what the master's tick made of it, so that a time of day held back steps back at every one of them: clock_walk must read it below what it has given, at one processor too
+Run: --entry 0 300 -smp 1
+Expect: clock_walk: REALTIME_CLOCK read [0-9]+ times .* WRONG -- [1-9][0-9]* step\(s\) back
+
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index f8310059f..935f71d63 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -229,6 +229,7 @@ tb_slewed(const struct tb_wall *w, uint64_t mono)
+ 		return 0;
+ 	all = (uint64_t) (w->slew_ns < 0 ? -w->slew_ns : w->slew_ns);
+ 	done = (mono - w->slew_from) / w->slew_per;
++	done -= done % 5000;	/* 1026-slew-in-steps: a tick's 5 us at a time */
+ 	if (done >= all)
+ 		return w->slew_ns;
+ 	return w->slew_ns < 0 ? -(int64_t) done : (int64_t) done;

@@ -1,0 +1,35 @@
+Kind: ablation
+Issue: #1026
+Takes out: where a processor's idle time is read from, its idle thread's account -- it is counted a tick at a time by the ticks that find it idle, as before, and a processor whose tick is stopped has none: what it did is not the time that passed
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: time: cpu [0-9]+, the window by host_processor_info\(\): [0-9]+ ticks idle and [0-9]+ not, of its [0-9]+ -- WRONG, they are not the time that passed \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index e695c00ad..c8131f0f6 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -225,10 +225,9 @@ cpu_load_sample(
+ 	int	cpu,
+ 	int	state)
+ {
+-	uint64_t	idle;
+-
+-	if (current_thread() != cpu_to_processor(cpu)->idle_thread)
+-		cpu_load_give(cpu, cpu_load_busy(cpu, &idle), state);
++	/* 1026-load-counted-at-the-tick: a tick's time to what it finds */
++	(void) atomic_add64(&cpu_load[cpu].given[state],
++			    tsc_span_hz() / (uint64_t) hz);
+ }
+ 
+ /*
+@@ -247,7 +246,8 @@ cpu_load_read(
+ 	int		state;
+ 
+ 	busy = cpu_load_busy(cpu, &idle);
+-	if (busy > l->found + CPU_LOAD_UNFOUND * a_tick)
++	idle = 0;		/* 1026-load-counted-at-the-tick */
++	if (busy == ~0ULL)
+ 		cpu_load_give(cpu, busy, CPU_STATE_SYSTEM);
+ 	for (state = 0; state < CPU_STATE_MAX; state++) {
+ 		counts = l->given[state];

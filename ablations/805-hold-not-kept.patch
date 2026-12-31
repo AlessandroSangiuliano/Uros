@@ -6,19 +6,19 @@ Expect: census_test: \[hold\] WRONG —
 Expect: startup: WRONG — the quiet census took the kernel's own checks for a machine that had stopped, and they came to their end
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index d684ea382..1293f5df6 100644
+index 59e170606..8f3acd8c0 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -1179,12 +1179,6 @@ quiet_census_pass(int mycpu)
- 	 */
- 	idle = (uint64_t) (current_thread()->cpu_time + (int64_t) rdtsc());
+@@ -1208,11 +1208,7 @@ quiet_census_pass(int mycpu)
+ 		return;
  
+ 	step = quiet_step();
 -	if (__atomic_load_n(&quiet_held, __ATOMIC_SEQ_CST) != 0) {
 -		quiet_passes = 0;	/* #1024: a wait on purpose */
--		quiet_since = idle;
+-		quiet_us = 0;
 -		return;
 -	}
--
- 	if (quiet_worked()) {
++	/* 805-hold-not-kept: the hold not asked about */
+ 
+ 	if (quiet_worked())
  		quiet_work();
- 		quiet_since = idle;

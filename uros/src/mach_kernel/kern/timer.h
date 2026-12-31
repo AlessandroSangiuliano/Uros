@@ -215,5 +215,7 @@ MACRO_END
 #define cpu_time_start(thread)			((void) 0)
 #define cpu_time_switch(old, fresh)		((void) 0)
 #define cpu_time_sample(thread, usermode)	((void) 0)	/* TICKBUMP */
+#define cpu_load_sample(cpu, state)				\
+	((void) (machine_slot[(cpu)].cpu_ticks[(state)]++))
 
 #endif	/* _KERN_TIMER_H_ */

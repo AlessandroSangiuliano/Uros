@@ -5,19 +5,19 @@ Run: --entry 35 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-index 0b6075ad6..3a7ab9251 100644
+index b8ebcb66c..c606e9e69 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-@@ -78,6 +78,8 @@
+@@ -80,6 +80,8 @@
  #define	CENSUS_TEST_STORM_S	2	/* and the storm, less */
- #define	CENSUS_TEST_STORM	2000	/* passes: four times what it asks */
+ #define	CENSUS_TEST_STORM	2000	/* passes: twenty seconds of ticks */
  
 +extern boolean_t	zfree_clear;	/* kern/zalloc.c, MACH_ASSERT */
 +
  static int		census_test_event;	/* the victims sleep on it */
  static volatile uint32_t census_test_waiting;	/* victims asleep, or about to be */
  static volatile uint32_t census_test_ending;	/* victims woken and ending */
-@@ -196,6 +198,13 @@ census_test(void)
+@@ -198,6 +200,13 @@ census_test(void)
  		return;
  	}
  
@@ -31,7 +31,7 @@ index 0b6075ad6..3a7ab9251 100644
  	if (ending)
  		printf("census_test: starting: %u threads asleep, woken now while "
  		       "processor %d walks the census, and %u asleep on a mutex "
-@@ -208,6 +217,7 @@ census_test(void)
+@@ -210,6 +219,7 @@ census_test(void)
  	if (ending)
  		thread_wakeup((event_t) &census_test_event);
  	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);
@@ -40,9 +40,10 @@ index 0b6075ad6..3a7ab9251 100644
  	census_test_release();
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 59e170606..8b1b88525 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -308,6 +308,8 @@ census_state(int state)
+@@ -420,6 +420,8 @@ census_state(int state)
   */
  static unsigned int	census_unreadable;	/* pointers skipped, since boot */
  
@@ -51,7 +52,7 @@ diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kern
  static boolean_t
  census_readable(const void *p, size_t len)
  {
-@@ -451,6 +453,13 @@ census_threads(void)
+@@ -569,6 +571,13 @@ census_threads(void)
  		pcb_t		pcb;
  		event_t		ev;
  

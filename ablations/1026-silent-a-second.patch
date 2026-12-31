@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-a-beat-comes-late.patch
+Takes out: the beat that was due from how long the backstop may be silent -- a second, whatever it beats at: with the 8254's nineteen a second that was eighteen beats lost, and with the RTC's two it is one that comes late
+Run: --entry 14 300 -smp 1
+Expect: clock_event: the backstop, the RTC, did not beat for 1[0-9][0-9][0-9] ms, and none of its interrupts was lost
+Note: made again on 30/12: a silence of a clock that has not beaten is said as that since then, and not as an interrupt lost
+
+diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
+index a7b833a12..e9af76f56 100644
+--- a/uros/src/mach_kernel/x86_64/time/backstop.c
++++ b/uros/src/mach_kernel/x86_64/time/backstop.c
+@@ -357,8 +357,7 @@ backstop_tick(void)
+ 	 * that comes late, or one that its host never gave, is no silence, as
+ 	 * none of the 8254's nineteen was.
+ 	 */
+-	silent = (BACKSTOP_SILENT_MS + 1000 / (source == BACKSTOP_RTC ?
+-		  BACKSTOP_RTC_HZ : BACKSTOP_PIT_HZ)) * rate / 1000;
++	silent = BACKSTOP_SILENT_MS * rate / 1000;  /* 1026-silent-a-second */
+ 	if (now - (away ? beat_tsc : seen_tsc) < silent)
+ 		return;
+ 	/*

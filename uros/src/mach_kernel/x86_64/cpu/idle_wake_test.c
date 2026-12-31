@@ -2,13 +2,15 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * -s: a wake of a waiting processor reaches it before its next tick (#738).
+ * -s: a wake of a waiting processor reaches it, and at once (#738).
  *
  * A processor with nothing to do waits -- in MWAIT, or in HLT where MWAIT is
  * not one -- and is woken by the exchange on its idle word: a store into the
  * line MONITOR armed, or the IPI to a processor halted (x86_64/cpu/idle.c).  A
- * wake that misses leaves it asleep until its next tick, and nothing else
- * notices: the thread it was given runs up to ten milliseconds late.
+ * wake that misses leaves it asleep until it takes an interrupt for something
+ * else, and nothing else notices: the thread it was given runs late, by up to
+ * ten milliseconds when that was the processor's next tick, and by as long as
+ * it takes since a processor with nothing to run has none (#1026).
  *
  * Processor P, not the master, has one thread bound to it, X, which waits on
  * an event; with nothing else to run, P goes through its passes and waits.
@@ -27,7 +29,7 @@
  * MONITOR left every round "before its next tick".  So a round in MWAIT is
  * lost when X ran more than a hundredth of a tick after the wake (100 us at
  * 100 Hz, where a wake that worked takes a few), and one in HLT when X met
- * P's tick.
+ * P's tick, or ran more than a tick after the wake, P's stopped (#1026).
  *
  * Five halves, each asked in its own rounds:
  *
@@ -384,7 +386,7 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 		return -1;
 	}
 
-	met = iw_x_tick != c0;
+	met = iw_x_tick != c0 || lat > iw_tick_tsc;
 	late = lat > iw_tick_tsc / IW_LATE;
 	if (!held) {
 		t->unwaiting++;
@@ -603,7 +605,7 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 	machine_idle_wake_counts_cpu(master_cpu, &a);
 	iw_retire_armed = 0;
 	irq = ipi_call_interrupts(iw_cpu) != e0;
-	met = iw_rec.tick != c0;
+	met = iw_rec.tick != c0 || lat > iw_tick_tsc;
 	late = lat > iw_tick_tsc / iw_call_late(kind);
 
 	if (kind == IW_CALL_BUSY) {

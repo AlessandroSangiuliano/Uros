@@ -160,6 +160,7 @@ static void tick_after_move(const char *named)
 	int			id = rulers_long();
 	struct kernel_ruler	*k;
 	uint64_t		r0, r1, ms;
+	int			held = clock_event_tick_kept() == 0;
 
 	if (id < 0) {
 		printf("UrMach x86-64: the tick after the %s was named: NOT "
@@ -167,11 +168,21 @@ static void tick_after_move(const char *named)
 		return;
 	}
 	k = rulers_get((unsigned) id);
+	/*
+	 * #1026: a processor with nothing to run takes no tick, so they are
+	 * held on -- but where the move left every processor its tick
+	 * (clock_event_tick_kept()): there an idle one has to take its own back
+	 * with nobody asking.
+	 */
+	if (held)
+		clock_event_tick_hold();
 	for (cpu = 0; cpu < NCPUS; cpu++)
 		before[cpu] = clock_event_ticks(cpu);
 	r0 = k->r.read();
 	watch_sleep();
 	r1 = k->r.read();
+	if (held)
+		clock_event_tick_release();
 	ms = ((r1 - r0) & k->r.mask) * 1000 / k->r.hz;
 
 	for (cpu = 0; cpu < NCPUS; cpu++) {

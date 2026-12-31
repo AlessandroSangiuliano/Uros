@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1026
+Takes out: the question whether the clock that a stopped tick comes back on arms a deadline of a processor's own (timer_arm_until()) -- the tick has left the TSC for the HPET's broadcast by then, which has no such arm, and a processor with nothing to run calls it
+Over: 1026-widen-tick-leaves-for-the-hpet.patch
+Accel: kvm
+Run: --entry 0 300 -smp 4
+Expect: 0x[0-9a-f]+ <(clock_event_resetup|tick_restart)\+0x[0-9a-f]+>
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index c474c31dd..924d197ee 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -542,7 +542,7 @@ timer_arm_until(unsigned cpu, uint64_t tsc, int for_callout)
+ 	const struct clock_event_ops	*to = ops;	/* once: it changes */
+ 	uint64_t			at;
+ 
+-	at = to->arm_until != 0 ? to->arm_until(tsc) : 0;
++	at = to->arm_until(tsc);	/* 1026-stopped-tick-arms-by-the-new-clock */
+ 	if (at == 0)
+ 		return 0;
+ 	armed_tsc[cpu] = at;

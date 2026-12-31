@@ -1,0 +1,37 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-thread-off-the-queue.patch
+Takes out: the one hold of the queue's lock under which set_pri() moves a thread to the place of its new priority, when its caller asks it not to reschedule -- off the queue under one and on it again under another, as before the fix: the processor that the widen sends idle in between finds the queue empty and waits, and nobody tells it that the thread is back
+Run: --entry 72 600 -smp 2
+Expect: idle_queue_test: \[requeue\] WRONG — X was left on the set's run queue
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index e61d02ac6..d58a99004 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3761,15 +3761,20 @@ set_pri(
+ {
+ 	register struct run_queue	*rq;
+ 
+-	if (!resched) {
++	/* 1026-requeue-in-two-holds */
++	if (0)
+ 	    run_queue_requeue(th, pri);
+-	    return;
+-	}
+ 	rq = rem_runq(th);
+ 	assert(th->runq == RUN_QUEUE_NULL);
+ 	th->sched_pri = pri;
+-	if (rq != RUN_QUEUE_NULL)
+-	    thread_setrun(th, TRUE, TAIL_Q);
++	if (rq != RUN_QUEUE_NULL) {
++	    if (resched)
++		thread_setrun(th, TRUE, TAIL_Q);
++	    else {
++		idle_queue_probe(th);
++		(void)run_queue_enqueue(rq, th, TAIL_Q);
++	    }
++	}
+ }
+ 
+ /*

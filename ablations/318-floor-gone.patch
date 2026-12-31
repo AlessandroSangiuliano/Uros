@@ -5,25 +5,19 @@ Takes out: the floor the two clocks are read under -- a reading on a processor w
 Run: --entry 0 300 -smp 4
 Expect: clock_walk: [A-Z_]+ read [0-9]+ times .* WRONG -- [1-9][0-9]* step\(s\) back
 Note: made again on 13/12 for #1025: the floor is mono_floor()'s, which the callout queues' clock reads as well (urmach_monotonic_ns()); clocks_read() still publishes its reading as the largest and gives out its own reading below it, as this took the clamp out before
+Note: made again on 28/12 for #1026: the floor is timebase_floor(), and timebase_both_ns() makes the time of day of what it answers
 
-diff --git a/uros/src/mach_kernel/x86_64/time/clock_dev.c b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-index 97699e707..02ec096ba 100644
---- a/uros/src/mach_kernel/x86_64/time/clock_dev.c
-+++ b/uros/src/mach_kernel/x86_64/time/clock_dev.c
-@@ -147,12 +147,12 @@ mono_floor(uint64_t m)
- static void
- clocks_read(uint64_t *mono, uint64_t *real)
- {
--	uint64_t	m, r, f;
-+	uint64_t	m, r;
- 
- 	timebase_both_ns(&m, &r);
--	f = mono_floor(m);
--	*mono = f;
--	*real = r + (f - m);
-+	(void) mono_floor(m);	/* 318-floor-gone: the largest kept, not given */
-+	*mono = m;
-+	*real = r;
- }
- 
- /*
+diff --git a/uros/src/mach_kernel/x86_64/time/timebase.c b/uros/src/mach_kernel/x86_64/time/timebase.c
+index d07ace148..b9b68b697 100644
+--- a/uros/src/mach_kernel/x86_64/time/timebase.c
++++ b/uros/src/mach_kernel/x86_64/time/timebase.c
+@@ -625,7 +625,8 @@ timebase_both_ns(uint64_t *mono, uint64_t *real)
+ 			*real = 0;
+ 			return;
+ 		}
+-		m = timebase_floor(tb_at(&p, tb_count(&p)));
++		m = tb_at(&p, tb_count(&p));
++		(void) timebase_floor(m);	/* 318-floor-gone: not given */
+ 		*mono = m;
+ 		*real = (uint64_t) ((int64_t) m + p.wall.off
+ 				    + tb_slewed(&p.wall, m));

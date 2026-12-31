@@ -14,6 +14,7 @@
 #include <time/rulers.h>
 #include <time/tsc.h>
 #include <time/timebase.h>	/* #318 */
+#include <time/clock_event.h>	/* #1026: clock_event_rate_moved */
 
 /*
  * Measured against the 8254 read back, by the rule every calibration shares
@@ -119,6 +120,7 @@ void tsc_distrust(void)
 {
 	timebase_withdraw_tsc();	/* #318: the time goes on from the tick */
 	tsc_withdrawn = 1;
+	clock_event_rate_moved();	/* #1026: no rate, no deadline: a tick */
 }
 
 /*
@@ -129,6 +131,7 @@ void tsc_refined(uint64_t rate)
 {
 	tsc_rate = rate;
 	timebase_rate(rate);		/* #318: its line goes on at the new rate */
+	clock_event_rate_moved();	/* #1026: and the sleepers' deadlines */
 }
 
 uint64_t tsc_hz_run(unsigned which)

@@ -43,14 +43,23 @@
  * sequence, and gives nothing below what it has given: it may pause, and must
  * not step back.
  *
+ * And the time of day is walked while adjtime() holds it back (#1026), from
+ * CW_SLEW_AT into the walk, so that the readers read across the beginning of
+ * the slew, by CW_SLEW_US, more than a walk can do.  A slew made in steps, 5 us
+ * at each of the master's ticks as it was, is a clock that steps back a hundred
+ * times a second; and one that is not made at its rate has not moved the time
+ * of day by what the time it lasted says, which a line of its own tells.  What
+ * the walk held back is given back after it, by a slew the other way.
+ *
  * Where the timebase reads a 32-bit count (timebase=hpet32), its wrap is put
  * in the middle of the walk (timebase_wrap_in()), and the line says the count
  * was seen to wrap: a 32-bit counter wraps every few minutes, and every
  * processor reads across it here.
  *
- * Every boot of a development kernel with more than one processor, from
- * machine_processors_ready(); on one, NOT ASKED -- the tick runs whole on the
- * processor that reads, and no reading can land inside another's.
+ * Every boot of a development kernel, from machine_processors_ready().  At one
+ * processor the reader is this thread alone: a tick runs whole on the processor
+ * that reads, and no reading lands inside another's, but what the time of day
+ * does from one tick to the next is read there as well (#1026).
  */
 
 #include <stdint.h>
@@ -58,12 +67,14 @@
 #include <cpus.h>
 #include <kern/clock.h>			/* struct clock_ops */
 #include <kern/cpu_number.h>		/* master_cpu */
+#include <kern/host.h>			/* realhost, for adjtime() */
 #include <kern/lock.h>			/* hw_lock */
 #include <kern/misc_protos.h>		/* printf */
 #include <kern/processor.h>
 #include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <mach/mach_host_server.h>	/* host_adjust_time */
 #include <mach/machine.h>		/* machine_slot[] */
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/tsc.h>
@@ -74,6 +85,9 @@ extern struct clock_ops	rtc_ops;		/* REALTIME_CLOCK */
 extern struct clock_ops	urmach_mono_ops;	/* URMACH_MONOTONIC_CLOCK */
 
 #define	CW_MS		300	/* how long the readers read */
+#define	CW_SLEW_AT	100	/* #1026: and when in it adjtime() is asked */
+#define	CW_SLEW_US	(-500000)	/* for this, in microseconds, */
+#define	CW_SLEW_PER	2000		/* made at one of them in so many */
 #define	CW_CLOCKS	2
 /*
  * A step forward no reading can take: consecutive readings, one at a time
@@ -215,6 +229,60 @@ cw_reader(void)
 	thread_terminate_self();
 }
 
+/* #1026: adjtime(), in microseconds; answers what the slew before had left. */
+static int64_t
+cw_adjust(int64_t us)
+{
+	time_value_t	new, old;
+
+	new.seconds = (integer_t) (us / 1000000);
+	new.microseconds = (integer_t) (us % 1000000);
+	if (host_adjust_time(&realhost, new, &old) != KERN_SUCCESS)
+		return 0;
+	return (int64_t) old.seconds * 1000000 + old.microseconds;
+}
+
+/*
+ * The walk's slew, and when: the time is read before each of its two calls and
+ * after it.  The host can take the processor away between a call and a reading
+ * beside it, and a slew timed by that reading alone had 56 ms more than it had
+ * lasted, once under TCG.
+ */
+struct cw_slew {
+	int		begun;
+	int64_t		before;		/* what the slew before had left */
+	uint64_t	from, by;	/* it began between these two */
+};
+
+static void
+cw_slew_begin(struct cw_slew *s)
+{
+	s->from = timebase_mono_ns();
+	s->before = cw_adjust(CW_SLEW_US);
+	s->by = timebase_mono_ns();
+	s->begun = 1;
+}
+
+/* Ended, given back, and held to the time that it had, at least and at most. */
+static void
+cw_slew_end(const struct cw_slew *s)
+{
+	uint64_t	least = (timebase_mono_ns() - s->by) / 1000, most;
+	int64_t		made = CW_SLEW_US - cw_adjust(0);
+	int64_t		allowed = 5 + 2 * (int64_t) (timebase_resolution_ns()
+						     / 1000 / CW_SLEW_PER);
+
+	most = (timebase_mono_ns() - s->from) / 1000;
+	(void) cw_adjust(s->before - made);
+	printf("clock_walk: adjtime() held the time of day back meanwhile: "
+	       "%lld us in %llu to %llu, one in %d asked for%s (#1026)\n",
+	       (long long) made, (unsigned long long) least,
+	       (unsigned long long) most, CW_SLEW_PER,
+	       -made + allowed >= (int64_t) (least / CW_SLEW_PER) &&
+	       -made - allowed <= (int64_t) (most / CW_SLEW_PER)
+	       ? "" : " -- WRONG, not at that rate");
+}
+
 static int
 cw_wait(volatile uint32_t *n, uint32_t want)
 {
@@ -234,19 +302,11 @@ clock_walk_test(void)
 	static const char *const names[CW_CLOCKS] = {
 		"REALTIME_CLOCK", "URMACH_MONOTONIC_CLOCK"
 	};
-	uint64_t	rate = tsc_hz(), t0, count0 = 0, count1 = 0;
+	uint64_t	rate = tsc_hz(), t0, ms, count0 = 0, count1 = 0;
+	struct cw_slew	slew = { 0 };
 	int		cpu, c, wrap;
 	uint32_t	readers = 0;
 
-	for (cpu = 0; cpu < NCPUS; cpu++)
-		if (machine_slot[cpu].is_cpu && machine_slot[cpu].running)
-			readers++;
-	if (readers < 2) {
-		printf("clock_walk: NOT ASKED -- %u processor(s): the tick runs "
-		       "whole on the processor that reads, so no reading lands "
-		       "inside another's (#318)\n", readers);
-		return;
-	}
 	if (rate == 0) {
 		printf("clock_walk: NOT ASKED -- the TSC has no rate to time "
 		       "the readers by (#318)\n");
@@ -296,7 +356,6 @@ clock_walk_test(void)
 	 */
 	thread_bind(current_thread(), master_processor);
 	thread_block();
-	readers = 0;
 	for (cpu = 0; cpu < NCPUS; cpu++) {
 		if (!machine_slot[cpu].is_cpu || !machine_slot[cpu].running ||
 		    cpu == master_cpu)
@@ -326,7 +385,9 @@ clock_walk_test(void)
 		count0 = timebase_count();
 	cw_go = 1;
 	t0 = rdtsc();
-	while ((rdtsc() - t0) / (rate / 1000) < CW_MS) {
+	while ((ms = (rdtsc() - t0) / (rate / 1000)) < CW_MS) {
+		if (!slew.begun && ms >= CW_SLEW_AT)
+			cw_slew_begin(&slew);
 		cw_step(0, master_cpu);
 		cw_step(1, master_cpu);
 	}
@@ -335,6 +396,12 @@ clock_walk_test(void)
 	if (wrap)
 		count1 = timebase_count();
 	thread_bind(current_thread(), PROCESSOR_NULL);
+	if (slew.begun)
+		cw_slew_end(&slew);
+	else
+		printf("clock_walk: adjtime(): NOT ASKED -- this thread did "
+		       "not run between %u ms and %u of the walk (#1026)\n",
+		       CW_SLEW_AT, CW_MS);
 
 	/*
 	 * Two lines a clock, the order and the counter: one would pass the 256

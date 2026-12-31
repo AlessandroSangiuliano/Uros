@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #1026
+Takes out: what was said before of a processor's load, where the account of the TSC comes out at less -- its rate refined upwards, or an idle thread's time read a little short from another processor: a state goes back, and the difference that a program takes of two answers, unsigned, is four thousand million ticks
+Run: --entry 0 300 -smp 4
+Expect: time: a processor's load is never said to be less than it was said before: [0-9]+ cases, [1-9][0-9]* wrong -- WRONG \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/cpu_time.c b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+index 5668c429f..d83556dfb 100644
+--- a/uros/src/mach_kernel/x86_64/time/cpu_time.c
++++ b/uros/src/mach_kernel/x86_64/time/cpu_time.c
+@@ -252,15 +252,8 @@ cpu_load_said(
+ 	volatile uint32_t	*said,
+ 	uint32_t		ticks)
+ {
+-	uint32_t	most = *said, seen;
+-
+-	while ((int32_t) (ticks - most) > 0) {
+-		seen = atomic_cmpxchg32(said, most, ticks);
+-		if (seen == most)
+-			return ticks;
+-		most = seen;
+-	}
+-	return most;
++	*said = ticks;			/* 1026-a-load-taken-back */
++	return ticks;
+ }
+ 
+ /*

@@ -94,9 +94,11 @@ struct callout {
 
 /*
  * The precision of a wait that says none, as a power of two of its length:
- * a sixteenth, FreeBSD's tc_precexp at its default 5% (#1025, decided 12/12).
+ * a sixteenth, FreeBSD's tc_precexp at its default 5% (#1025, decided 12/12)
+ * -- and 10 ms at most, the tick that used to run it by then (#1026).
  */
 #define	CALLOUT_PRECEXP		4
+#define	CALLOUT_PRECMAX		10000000ULL
 
 /* _callout_stop_safe()'s flags. */
 #define	CS_DRAIN		0x0001	/* wait for a run in progress to end */
@@ -149,9 +151,19 @@ void	callout_when(uint64_t when, uint64_t precision, int flags,
 /*
  * The clock's interrupt on this processor, at `now': the callouts due run,
  * or go to the processor's softclock thread, and the next event is given to
- * machine_callout_new().
+ * machine_callout_new().  Answers how many were due.
  */
-void	callout_process(uint64_t now);
+int	callout_process(uint64_t now);
+
+/*
+ * #1026: the machine's clock is to be told this processor's next event exactly,
+ * the whole queue looked at, by machine_callout_new() called from inside:
+ * before the processor, with nothing to run, sleeps with no tick.
+ */
+void	callout_next_event(void);
+
+/* #1026: whether nothing waits on `cpu''s queue. */
+boolean_t	callout_queue_empty(int cpu);
 
 /*
  * The clock the queues run by.  A machine that keeps a timebase
@@ -164,8 +176,9 @@ void	callout_process(uint64_t now);
  *   machine_callout_resolution()  one count of its source, ns
  *   machine_callout_new()         `cpu''s queue wants its next interrupt by
  *                                 `latest' and no earlier than `earliest':
- *                                 FreeBSD's cpu_new_callout().  Called under
- *                                 that queue's lock, at splsched().
+ *                                 FreeBSD's cpu_new_callout().  UINT64_MAX
+ *                                 is none: nothing waits.  Called under that
+ *                                 queue's lock, at splsched().
  */
 uint64_t	machine_callout_now(void);
 uint64_t	machine_callout_resolution(void);

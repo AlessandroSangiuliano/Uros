@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1026
+Takes out: the tick that a processor with nothing to run keeps for a callback queued on it (urmach_rcu_needs_tick()) -- with every processor idle nothing moves the grace period on, and the callback waits for whatever wakes one for long enough
+Accel: tcg,kvm
+Run: --entry 0 300 -smp 4
+Expect: idle_tick_test: \[grace\] a callback queued on cpu [0-9]+, .*: it had not run [0-9]+ us on -- WRONG, its grace period does not end \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index cb43203e5..74f132931 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -1929,7 +1929,8 @@ static int
+ tick_wanted(unsigned cpu)
+ {
+ 	return clock_event_tick_kept() != 0 || tick_held != 0 ||
+-	       clock_event_first_ticks(cpu) || urmach_rcu_needs_tick();
++	       clock_event_first_ticks(cpu);
++	/* 1026-no-tick-for-a-grace-period: a callback of its own not asked about */
+ }
+ 
+ /*

@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1026
+Over: 1026-widen-thread-off-the-queue.patch
+Takes out: the second look -- thread_setrun() puts the thread on the set's run queue because no processor was idle when it looked, and does not look again: the processor that the widen sends idle in between waits, and nobody tells it that there is a thread to run
+Run: --entry 72 600 -smp 2
+Expect: idle_queue_test: \[queue\] WRONG — X was left on the set's run queue
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index e61d02ac6..77d6bd9f3 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3558,8 +3558,9 @@ thread_setrun(
+ #endif
+ 	    idle_queue_probe(th);	/* 1026-widen-thread-off-the-queue */
+ 	    (void)run_queue_enqueue(rq, th, tail);
+-	    if (rq == &pset->runq)
+-		pset_second_look(pset, th, tail);	/* #1026 */
++	    /* 1026-no-second-look */
++	    if (0)
++		pset_second_look(pset, th, tail);
+ 	    if (displaced)
+ 		thread_unlock(th);	/* #1158: cur_th's, taken to queue it */
+ 	}

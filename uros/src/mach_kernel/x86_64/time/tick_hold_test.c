@@ -2,21 +2,24 @@
  * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
  * SPDX-License-Identifier: MIT
  *
- * tick_hold: the kept time holds through a tick held back (#318, #717).
+ * tick_hold: the kept time goes on through a tick held back (#318, #717,
+ * #1026).
  *
- * `time', the kept time, is set from the timebase at every tick of the master
- * processor (kern/posixtime.c's utime_tick(), machine_timebase_tick()), where
- * it was advanced by one tick a tick.  A tick held back -- at SPLHI, with
- * interrupts off, or on a virtual processor its host does not run -- comes
+ * The kept time, the time of day that utime_get() gives, was advanced by one
+ * tick at every tick of the master processor.  A tick held back -- at SPLHI,
+ * with interrupts off, or on a virtual processor its host does not run -- comes
  * once when the hold ends: every backend is one-shot, fires once during the
  * hold, and is armed again from the moment the handler runs (#717).  The
- * ticks the hold spanned were lost to `time' for good.
+ * ticks the hold spanned were lost to it for good.  #318 set it from the
+ * timebase at each tick, and it was a tick behind at most, and all of the hold
+ * for as long as the hold was; since #1026 it is read from the timebase when it
+ * is asked for, and owes the tick nothing.
  *
  * This holds the master for TH_MS, five ticks and a half, at SPLHI and then
- * with interrupts off, each from one edge of `time' -- the moment a tick
- * changed it -- to the first edge after the hold, and asks that `time' moved
- * by what the TSC did, within a tick and a millisecond.  Counted a tick a
- * tick, it moves by the one tick the hold gave back.
+ * with interrupts off, and reads the kept time before the hold and at its end,
+ * still held: it must have moved by what the TSC did.  Kept by the tick,
+ * however the tick sets it, it has not moved.  And so for timeout_ticks, the
+ * ticks since boot, which the master's tick counted (#1026).
  *
  * And a timeout due inside each hold, TH_DUE_MS in, must fire when the hold
  * ends, within a tick and a millisecond of it (#717): the timeouts are
@@ -26,7 +29,7 @@
  * due inside the hold fired as many ticks after it.
  *
  * Every development boot, from machine_processors_ready(), at one processor as
- * at more: it is the master's tick that keeps the time.  NOT ASKED where the
+ * at more: it was the master's tick that kept the time.  NOT ASKED where the
  * timebase reads the tick, which a hold stops as it stops the kept time -- the
  * tick is what a machine with no counter to read has -- or where the TSC has
  * no rate to time the hold by.
@@ -50,7 +53,7 @@
 #include <time/tick_hold_test.h>
 
 #define	TH_MS		55		/* the hold: five ticks and a half */
-#define	TH_EDGE_MS	200		/* the longest wait for an edge */
+#define	TH_WAIT_MS	200		/* the longest wait for the timeout */
 #define	TH_DUE_MS	40		/* #717: the timeout's deadline, inside it */
 
 static struct callout		th_co;
@@ -72,26 +75,24 @@ th_usec(const time_value_t *t)
 }
 
 /*
- * Spin until a tick changes `time', and say when by the TSC: 0 if none did
- * within TH_EDGE_MS.
+ * The kept time, in microseconds, and the ticks since boot, with the TSC on
+ * both sides of the reading.
  */
-static int
-th_edge(time_value_t *at, uint64_t *tsc, uint64_t rate)
-{
-	time_value_t	was, now;
-	uint64_t	t0 = rdtsc_ordered();
+struct th_reading {
+	uint64_t	before, kept, after;
+	natural_t	ticks;
+};
 
-	utime_get(&was);
-	do {
-		if ((rdtsc_ordered() - t0) / (rate / 1000) > TH_EDGE_MS)
-			return 0;
-		cpu_pause();
-		utime_get(&now);
-	} while (now.seconds == was.seconds &&
-		 now.microseconds == was.microseconds);
-	*tsc = rdtsc_ordered();
-	*at = now;
-	return 1;
+static void
+th_read(struct th_reading *r)
+{
+	time_value_t	t;
+
+	r->before = rdtsc_ordered();
+	utime_get(&t);
+	r->ticks = timeout_ticks;
+	r->after = rdtsc_ordered();
+	r->kept = th_usec(&t);
 }
 
 static void
@@ -108,47 +109,43 @@ static void
 th_one(int intr_off, uint64_t rate)
 {
 	const char	*how = intr_off ? "with interrupts off" : "at SPLHI";
-	time_value_t	t0, t1;
-	uint64_t	c0, c1, kept, went, apart, allowed, c_end, w, late;
+	struct th_reading	r0, r1;
+	uint64_t	kept, least, most, slack, allowed, c_end, w, late;
+	unsigned	ticks;
 	spl_t		s = 0;
 
-	if (!th_edge(&t0, &c0, rate)) {
-		printf("tick_hold: the master held %s: NOT ASKED -- no tick "
-		       "changed the kept time in %u ms (#318, #717)\n", how,
-		       TH_EDGE_MS);
-		return;
-	}
 	/* #717: a timeout due TH_DUE_MS into the hold, on the master's queue. */
 	callout_init(&th_co);
 	th_fired = 0;
 	(void) callout_reset_on(&th_co, machine_callout_now() +
 				(uint64_t) TH_DUE_MS * 1000000ULL, 0, th_fire,
 				(void *) 0, master_cpu, C_ABSOLUTE | C_DIRECT_EXEC);
-	if (intr_off) {
+	if (intr_off)
 		percpu_intr_disable();
-		th_spin(rate, TH_MS);
-		c_end = rdtsc_ordered();
-		percpu_intr_enable();
-	} else {
+	else
 		s = splhigh();
-		th_spin(rate, TH_MS);
-		c_end = rdtsc_ordered();
+	th_read(&r0);
+	th_spin(rate, TH_MS);
+	th_read(&r1);
+	c_end = r1.after;
+	if (intr_off)
+		percpu_intr_enable();
+	else
 		splx(s);
-	}
 
 	/*
 	 * #717: the timeout first, on a line of its own (#802), and drained if it
 	 * did not fire, so that the next hold puts it on no queue it is still on.
 	 */
 	w = rdtsc_ordered();
-	while (!th_fired && (rdtsc_ordered() - w) / (rate / 1000) < TH_EDGE_MS)
+	while (!th_fired && (rdtsc_ordered() - w) / (rate / 1000) < TH_WAIT_MS)
 		cpu_pause();
 	allowed = (uint64_t) tick + 1000;
 	if (!th_fired) {
 		(void) callout_drain(&th_co);
 		printf("tick_hold: the master held %s: a timeout due %u ms into "
 		       "the hold had not fired %u ms after it -- WRONG (#717)\n",
-		       how, TH_DUE_MS, TH_EDGE_MS);
+		       how, TH_DUE_MS, TH_WAIT_MS);
 	} else if (th_fired_tsc < c_end) {
 		printf("tick_hold: the master held %s: a timeout due %u ms into "
 		       "the hold fired before it ended, on a master held -- "
@@ -161,22 +158,28 @@ th_one(int intr_off, uint64_t rate)
 		       ", within a tick" : " -- WRONG, more than a tick: the "
 		       "hold's ticks were lost to the timeouts");
 	}
-	if (!th_edge(&t1, &c1, rate)) {
-		printf("tick_hold: the master held %s for %u ms: WRONG -- no "
-		       "tick changed the kept time in %u ms after the hold "
-		       "(#318, #717)\n", how, TH_MS, TH_EDGE_MS);
-		return;
-	}
-	kept = th_usec(&t1) - th_usec(&t0);
-	went = (c1 - c0) / (rate / 1000000);
-	apart = kept > went ? kept - went : went - kept;
-	allowed = (uint64_t) tick + 1000;
+	/*
+	 * The TSC went at least from after the first reading to before the
+	 * second, and at most from before the one to after the other.  Beside
+	 * that, two parts in a thousand: an adjtime() slew under way is one in
+	 * two, the source's rate against the TSC's less than another.
+	 */
+	kept = r1.kept - r0.kept;
+	least = (r1.before - r0.after) / (rate / 1000000);
+	most = (r1.after - r0.before) / (rate / 1000000);
+	slack = 2 + most / 500;
 	printf("tick_hold: the master held %s for %u ms: the kept time moved "
-	       "%llu us from a tick's edge to the first after the hold, the "
-	       "TSC %llu us%s (#318, #717)\n", how, TH_MS,
-	       (unsigned long long) kept, (unsigned long long) went,
-	       apart <= allowed ? " -- within a tick"
-	       : " -- WRONG, more than a tick apart: the hold's ticks were lost");
+	       "%llu us while it was held, the TSC %llu to %llu%s (#318, #717, "
+	       "#1026)\n", how, TH_MS, (unsigned long long) kept,
+	       (unsigned long long) least, (unsigned long long) most,
+	       kept + slack >= least && kept <= most + slack ? ""
+	       : " -- WRONG, it is the tick that keeps it");
+	ticks = (unsigned) (r1.ticks - r0.ticks);
+	printf("tick_hold: the master held %s for %u ms: %u tick(s) since boot "
+	       "more at its end, of %d us each%s (#1026)\n", how, TH_MS, ticks,
+	       tick, ticks >= (unsigned) (least / (unsigned) tick) &&
+	       ticks <= (unsigned) (most / (unsigned) tick) + 1 ? ""
+	       : " -- WRONG, it is the master's tick that counts them");
 }
 
 void

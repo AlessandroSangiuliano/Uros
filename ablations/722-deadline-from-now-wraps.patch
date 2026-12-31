@@ -6,10 +6,10 @@ Run: --entry 0 300 -smp 4
 Expect: callout_test: \[6\] .* -- WRONG \(#722\)
 
 diff --git a/uros/src/mach_kernel/kern/callout.c b/uros/src/mach_kernel/kern/callout.c
-index fbc76658b..fada07ae3 100644
+index ea8e4ed6c..72232a85a 100644
 --- a/uros/src/mach_kernel/kern/callout.c
 +++ b/uros/src/mach_kernel/kern/callout.c
-@@ -636,10 +636,7 @@ callout_when(uint64_t when, uint64_t precision, int flags,
+@@ -703,10 +703,7 @@ callout_when(uint64_t when, uint64_t precision, int flags,
  		return;
  	}
  	to = machine_callout_now() + machine_callout_resolution();
@@ -19,13 +19,13 @@ index fbc76658b..fada07ae3 100644
 -		to += when;
 +	to += when;	/* 722-deadline-from-now-wraps */
  	*res = to;
- 	to_pr = ((C_PRELGET(flags) < 0) ? when >> CALLOUT_PRECEXP :
- 	    when >> C_PRELGET(flags));
+ 	if (C_PRELGET(flags) >= 0)
+ 		to_pr = when >> C_PRELGET(flags);
 diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
-index 875a4c8e9..cba8d706c 100644
+index aaa934d7a..9f342a353 100644
 --- a/uros/src/mach_kernel/kern/sched_prim.c
 +++ b/uros/src/mach_kernel/kern/sched_prim.c
-@@ -669,8 +669,7 @@ urmach_wait_until(
+@@ -671,8 +671,7 @@ urmach_wait_until(
  		if (when == 0)
  			return (KERN_SUCCESS);
  		deadline = now + machine_callout_resolution();

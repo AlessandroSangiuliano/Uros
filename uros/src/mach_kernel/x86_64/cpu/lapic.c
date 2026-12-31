@@ -838,6 +838,16 @@ int lapic_timer_oneshot_arm(uint32_t count)
 }
 
 /*
+ * #1026: the countdown stopped, by the count that means it, and the LVT not
+ * masked: an idle processor's timer, armed again when it has something to run.
+ */
+void lapic_timer_oneshot_disarm(void)
+{
+	if (lapic_present())
+		lapic_write(LAPIC_TIMER_INIT, 0);
+}
+
+/*
  * #1061: this processor's LVT timer as it stands -- its vector, its mode and
  * its mask bit -- and what its countdown has left, 0 once it has reached zero
  * (SDM Vol. 3A 253668-093US 13.5.4).  For what a timer whose interrupt never

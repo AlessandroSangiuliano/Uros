@@ -86,6 +86,7 @@
 #include <kern/queue.h>
 #include <kern/zalloc.h>
 #include <kern/processor.h>
+#include <machine_timebase.h>		/* MACHINE_TIMEBASE (#1026) */
 
 /*
  *	Timers in kernel:
@@ -114,8 +115,17 @@ extern void	hertz_tick(
 
 /* Clock ticks since boot, counted by the master's hertz_tick(); a plain
    read is a snapshot (#787: tests bound their waits on it).  No timer
-   counts by it since #1025: the callout queues run by the time in ns. */
+   counts by it since #1025: the callout queues run by the time in ns.
+
+   #1026: where the machine keeps a timebase it is the time since the start,
+   in ticks, and nobody counts: the master has no tick while it has nothing to
+   run, and a wait on another processor bounded by its count had no end.  It
+   never steps back, on whichever processor it is read. */
+#ifdef	MACHINE_TIMEBASE
+#define	timeout_ticks	machine_timeout_ticks()
+#else	/* MACHINE_TIMEBASE */
 extern	natural_t	timeout_ticks;
+#endif	/* MACHINE_TIMEBASE */
 
 /* for public timer elements */
 
