@@ -161,6 +161,15 @@ void ipi_ast_check(unsigned cpu);
 void ipi_ast_counts(unsigned cpu, uint64_t *entries, uint64_t *replays);
 
 /*
+ * #1122: how many AST interrupts, and how many of the cross-call's to a
+ * processor it named, processor `cpu' has sent.  Whoever wants to know whether
+ * one went reads its own before and after: what the target has taken by then
+ * may be somebody else's.
+ */
+uint64_t ipi_asts_sent(unsigned cpu);
+uint64_t ipi_calls_sent(unsigned cpu);
+
+/*
  * Stop every other processor, and do not wait for any of them (#461).
  *
  * For the panic path and for halt_all_cpus().  Returns immediately: the
