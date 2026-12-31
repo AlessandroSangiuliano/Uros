@@ -20,6 +20,7 @@
  */
 static uint64_t area_size = 512;	/* the legacy form, until asked */
 static int use_xsave;
+static int use_avx;
 static int use_xsaveopt;
 static int use_xsavec;
 static int use_xsaves;
@@ -155,6 +156,11 @@ int fpu_uses_xsave(void)
 	return use_xsave;
 }
 
+int fpu_uses_avx(void)
+{
+	return use_avx;
+}
+
 /*
  * Whether the restore will be XRSTORS, which is the question fpu_area_init()
  * has to answer before it writes a header (#561).
@@ -269,6 +275,7 @@ void fpu_init(void)
 		uint64_t wanted = XCR0_X87 | XCR0_SSE | XCR0_AVX;
 
 		xsetbv(0, offered & wanted);
+		use_avx = (offered & XCR0_AVX) != 0;
 	}
 
 	/*

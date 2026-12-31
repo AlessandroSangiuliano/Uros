@@ -11,7 +11,8 @@
  * processor over deliberately.
  *
  * This asks the question the issue actually poses.  Several threads, each
- * holding a DIFFERENT pattern in all sixteen vector registers, sharing one
+ * holding a DIFFERENT pattern in all sixteen vector registers, the whole of
+ * each (#1122: it was the low sixty-four bits of each), sharing one
  * processor so that the only way any of them keeps running is by being taken
  * away and given back.  If the save area is per-thread and the switch uses the
  * right one, every thread sees its own pattern for the whole run.  If it is
@@ -31,6 +32,7 @@
 
 #include <x86_64/thread/fpu_stress.h>
 #include <x86_64/thread/fpu.h>
+#include <x86_64/thread/vector_image.h>
 #include <x86_64/thread/context.h>
 #include <x86_64/cpu/percpu.h>	/* #561: this file asks for vector state */
 #include <x86_64/time/tsc.h>
@@ -45,7 +47,8 @@
 #include <mach/machine.h>
 #include <mach/machine/vm_types.h>
 
-extern uint64_t fpu_stress(uint64_t pattern, volatile int *stop);
+extern uint64_t fpu_stress(const uint64_t *image, volatile int *stop,
+			   int avx);
 
 #define	FPU_STRESS_THREADS	3
 
@@ -60,6 +63,7 @@ static const uint64_t fpu_pattern[FPU_STRESS_THREADS] = {
 	0x3C3C3C3CC0FFEE00ULL,
 };
 
+static uint64_t		fpu_image[FPU_STRESS_THREADS][VECTOR_IMAGE_WORDS];
 static volatile int	fpu_stop;
 static volatile int	fpu_started;
 static volatile int	fpu_finished;
@@ -84,7 +88,8 @@ fpu_stress_thread(void)
 
 	fpu_slot[me] = current_processor()->slot_num;
 
-	damage = fpu_stress(fpu_pattern[me], &fpu_stop);
+	vector_image_fill(fpu_image[me], fpu_pattern[me]);
+	damage = fpu_stress(fpu_image[me], &fpu_stop, fpu_uses_avx());
 
 	fpu_damage[me] = damage;
 	fpu_finished++;
@@ -251,8 +256,9 @@ fpu_stress_run_body(int me)
 	}
 
 	printf("fpu_stress: PASS — %d threads shared processor %d for a "
-	       "second, each holding a different pattern in all sixteen "
-	       "vector registers, and every one of them read its own back "
-	       "(%s)\n", FPU_STRESS_THREADS, fpu_slot_want, fpu_save_instruction());
+	       "second, each with a pattern of its own in the %d bits of all "
+	       "sixteen vector registers, and each read its own back (%s)\n",
+	       FPU_STRESS_THREADS, fpu_slot_want, fpu_uses_avx() ? 256 : 128,
+	       fpu_save_instruction());
 
 }

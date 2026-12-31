@@ -71,6 +71,7 @@
 #include <thread/fpu.h>
 #include <thread/state.h>
 #include <thread/state_test.h>
+#include <thread/vector_image.h>
 #include <sync/atomic.h>
 #include <sync/barrier.h>
 #include <sync/lock.h>
@@ -4003,8 +4004,9 @@ static void user_reachable_selftest(void)
 extern uint64_t context_probe(struct context *self, struct context *other,
 			      uint64_t pattern, unsigned rounds);
 extern uint64_t fpu_probe(struct context *self, struct context *other,
-			  uint64_t pattern, unsigned rounds);
+			  const uint64_t *image, unsigned rounds, int avx);
 
+static uint64_t thread_image[2][VECTOR_IMAGE_WORDS];
 static volatile uint64_t thread_xmm[2];
 
 static struct context ctx_main, ctx_a, ctx_b;
@@ -4034,7 +4036,8 @@ static void thread_a(void *arg)
 	(void)arg;
 	thread_ran[0] = 1;
 	thread_kept[0] = context_probe(&ctx_a, &ctx_b, PATTERN_A, THREAD_ROUNDS);
-	thread_xmm[0] = fpu_probe(&ctx_a, &ctx_b, PATTERN_A, THREAD_ROUNDS);
+	thread_xmm[0] = fpu_probe(&ctx_a, &ctx_b, thread_image[0],
+				  THREAD_ROUNDS, fpu_uses_avx());
 
 	context_switch(&ctx_a, &ctx_b);		/* let the other one finish */
 	panic("thread: resumed a thread that had finished");
@@ -4045,7 +4048,8 @@ static void thread_b(void *arg)
 	(void)arg;
 	thread_ran[1] = 1;
 	thread_kept[1] = context_probe(&ctx_b, &ctx_a, PATTERN_B, THREAD_ROUNDS);
-	thread_xmm[1] = fpu_probe(&ctx_b, &ctx_a, PATTERN_B, THREAD_ROUNDS);
+	thread_xmm[1] = fpu_probe(&ctx_b, &ctx_a, thread_image[1],
+				  THREAD_ROUNDS, fpu_uses_avx());
 
 	context_switch(&ctx_b, &ctx_main);	/* and hand the boot back */
 	panic("thread: resumed a thread that had finished");
@@ -4096,6 +4100,8 @@ static void context_selftest(void)
 	context_init(&ctx_a, stack_a, thread_a, 0, fpu_a, 0);
 	context_init(&ctx_b, stack_b, thread_b, 0, fpu_b, 0);
 	fpu_area_init(fpu_main);
+	vector_image_fill(thread_image[0], PATTERN_A);
+	vector_image_fill(thread_image[1], PATTERN_B);
 
 	/*
 	 * The boot path becomes a thread by being switched away from: its
@@ -4123,8 +4129,10 @@ static void context_selftest(void)
 	kputhex64(thread_xmm[1]);
 	kputs(", saved by ");
 	kputs(fpu_save_instruction());
-	kputs(thread_xmm[0] == 0 && thread_xmm[1] == 0
-	      ? " — sixteen registers each\r\n" : " — WRONG\r\n");
+	kputs(thread_xmm[0] != 0 || thread_xmm[1] != 0 ? " — WRONG\r\n" :
+	      fpu_uses_avx() ?
+	      " — sixteen registers each, 256 bits of them\r\n" :
+	      " — sixteen registers each, 128 bits of them\r\n");
 
 	kputs("UrMach x86-64: the entry stack followed the thread, and is ");
 	kputs(percpu()->kernel_rsp == saved_kernel_rsp

@@ -3212,7 +3212,7 @@ if wanted endwrong; then
 		ew_make pass "$EW_PRE_START" \
 			'preempt_test: PASS — processor 0 was taken from a running thread and given to another 201 times in 200 ticks, where a slice of 10000 us promises about 200 (#723)' \
 			"$EW_FPU_START" \
-			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each holding a different pattern in all sixteen vector registers, and every one of them read its own back (XSAVEOPT/XRSTOR)' \
+			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each with a pattern of its own in the 256 bits of all sixteen vector registers, and each read its own back (XSAVEOPT/XRSTOR)' \
 			"$EW_STATE_START" \
 			'state_test: PASS — 11 checks through thread_get_state and thread_set_state on a stopped thread: the caller refused, the target held, and the registers out and back (#408)' \
 			"$EW_AST_START" \
