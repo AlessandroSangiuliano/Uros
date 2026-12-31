@@ -3,31 +3,91 @@
 A disk that one of chora's drivers serves is read and written by a queue (#965): two rings
 of shared memory between the driver and each of its clients, and memory that the client has
 lent to the disk. No message goes by for a request, and no physical address goes through a
-client.
+client. The disk's partitions are served in the same way, by the same driver (#967).
 
 What a client calls is `libblk` (`uros/src/lib/libblk`). What both sides are built with is
 `blkq_types.h`, the rings' two descriptors, and `blkq.defs`, what is asked by message, once
 each. A module of chora that drives a disk gives `driver_disk.h` a way to write a command
 and is given the rest: `ahci_disks` and `virtio_disk` do.
 
+## Disks, partitions, and their names
+
+A driver publishes a port for each of its disks, and one for each partition that the disk's
+table gives it, by names in the name server:
+
+| Name | What it is | Of |
+|---|---|---|
+| `ahci_disks@00:05.0/1`, `ahci_disks@00:05.0/1/2` | its place: the driver, the disk, and the entry in the table | a disk, a partition |
+| `serial:SERIAL`, `serial:SERIAL/2` | the disk's serial number, and the entry | a disk, a partition |
+| `partuuid:ID` | the partition's identifier. In an MBR, the disk's signature and the entry, `1a2b3c4d-01` | a partition |
+| `part:NAME` | the name that a GPT has for it | a partition |
+
+The names say which partition it is, not in what order it was met: with a driver for each
+controller, that would be whichever starts first. The driver reads the table and nothing that
+is in a partition, so it knows no file system.
+
+A name that two of one driver's have is neither's. Between two drivers the first has it, and
+the second says so in the log: **who must not be mistaken goes by the identifier**, which is
+also what the root is to be named by.
+
+### The table
+
+GPT, by its first copy, or by its second where the first does not hold, and MBR. A table that
+does not hold gives no partition, and the log says what is wrong with it. An entry that lies
+outside the disk or the table's own bounds is refused by itself, and of two that lie over each
+other neither is served. Nothing is ever repaired or written: that is for who has the disk to
+write.
+
+What is on a disk may have been written by anybody, and the driver that reads it programs the
+device's DMA. So the reader (`partitions.c`) is a function without state, allocation or calls
+to any system, which `partitions_test` and `scripts/partitions-check.py` try on the build
+machine: each thing that it compares wrong by itself, many tables made by chance, and beside
+`sfdisk`.
+
+The partitions of an MBR's extended one are not read.
+
+### Who may write
+
+1. **A partition is not a disk.** A disk is opened by a `RESOURCE_BLK_DEVICE` capability, and a
+   partition by a `RESOURCE_VOLUME` one. A manifest that says any volume gives no disk.
+2. **What is not ours is only read.** Uros's partitions are of a type of their own in a GPT,
+   `7f12d6f7-a523-48bb-b52c-4902db1c0058`. To write one of any other, or any of an MBR's, the
+   capability has `CAP_OP_VOLUME_OTHERS` beside `CAP_OP_VOLUME_WRITE`, and a manifest gives it
+   by that partition's name: `required 15 name:partuuid:ID 0x7`. Without it the answer is
+   `D_READ_ONLY`.
+3. **One writer at a time.** Blocks that somebody has opened to write are opened to write by
+   nobody else, by the partition or by its disk: `D_ALREADY_OPEN`. Anybody may read them
+   meanwhile. So a disk is partitioned again once its partitions are unmounted.
+
+Whoever opens blocks to write after somebody else has them once every write of that one is
+over: the driver puts the message by until then, and answers it. A volume is closed and opened
+again without being told that it is taken, and so is one whose server died and was started
+again.
+
+### When something changes
+
+A table may have been written by whoever had the disk to write. The driver reads it again when
+the last such window is over: a partition that is as it was keeps its port and its windows, one
+that is not loses them, and names come and go with them.
+
+A driver that dies is started again by the HAL and reads its tables again, so the same names
+come back. Its clients' windows are gone, and who had them opens again by name (#968).
+
 ## A window is a port, and a port is the permission
 
-A driver publishes a port for each of its disks, by two names: its task's and the disk's
-number, `ahci_disks@00:05.0/1`, and `serial:` and the disk's serial number.
-
-- `blkq_open()` on that port, with a `RESOURCE_BLK_DEVICE` capability for either name,
-  answers a **window**: a port of the driver's by which the whole disk may be read,
-  written, or both, as the capability says. That is the only time that a capability for the
-  disk is shown. Who holds the window has the disk; who does not, has not.
+- `blkq_open()` on the port of a disk or of a partition, with a capability for one of its
+  names, answers a **window**: a port of the driver's by which those blocks may be read,
+  written, or both, as the capability says. That is the only time that a capability for them
+  is shown. Who holds the window has them; who does not, has not.
 - `blkq_narrow()` on a window answers another one: some of its blocks, for no more than it
   is for. It is a window like the first and can be handed on.
 - A window made from another lives on without it. It ends when its last holder lets go of
   it, when whoever had it made withdraws it by its number (`blkq_withdraw()`), with all
   that was made from it, and when the capability that the disk was opened with is revoked.
 
-The driver is the one that narrows, and it checks every request against its window. A
-server that gives out partitions (#967) is therefore on nobody's way to the disk: it has
-windows made, and hands them over.
+The driver is the one that narrows, and it checks every request against its window. Whoever
+gives out parts of what it has is therefore on nobody's way to the disk: it has windows made,
+and hands them over. That is for a server of volumes that are made of several disks (#1234).
 
 ## A request
 
@@ -101,8 +161,10 @@ none, a flush is answered without it.
 
 ## libblk
 
-`blk_open_cap()` opens a disk by its name, asks for the capability and shows it, and finds
-out which of two protocols its server speaks.
+`blk_open_cap()` opens a disk or a partition by its name, asks for the capability that it
+takes and shows it, and finds out which of two protocols its server speaks. Another system's
+partition it opens to be read, which `blk_read_only()` says, unless the task's manifest lets it
+write that one; `ext_server`, which writes what it mounts, does not mount it.
 
 | | a queue | messages |
 |---|---|---|
@@ -125,12 +187,15 @@ cache, wherever on the disk the file's blocks are.
 - **The device's own queue.** A client that writes an NVMe disk's queue by itself has no
   driver to check its requests, so it is only for who has the whole disk, and it reaches
   all that the device reaches (#623).
-- **Partitions.** A driver has whole disks (#967).
+- **A volume made of several disks.** A partition is a piece of one, and its driver serves it;
+  a mirror is known to no driver, and wants a server above them (#1234).
 
 ## Where it is asked
 
 `blkq_test` (GRUB entry 87, `run-x86_64.sh --queue-disks`) asks fifteen questions of an
 AHCI controller's disks and of virtio's. Entry 88 (`--queue-root ahci` or `virtio`) boots
-with `/` and a second file system on such disks, one of either kind, and a third whose disk
-refuses to empty its cache. The checks above are taken out one at a time by
-`ablations/965-*`.
+with `/` on such a disk and a second file system in a partition of another, a third whose disk
+refuses to empty its cache, and a fourth that `ext_server` is not to mount. `volume_test`
+(entry 89, `--volume-disks`) asks ten questions of the partitions of six disks, and the host
+compares afterwards what it was not to write. The checks above are taken out one at a time by
+`ablations/965-*` and `ablations/967-*`.

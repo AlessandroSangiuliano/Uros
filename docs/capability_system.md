@@ -126,7 +126,8 @@ targets; the two static assertions in `cap_types.h` name the versions.
 |---|---|---|
 | `RESOURCE_FILE`, `DIRECTORY` | reserved | a filesystem server |
 | `RESOURCE_MOUNT_POINT` (3) | `cap_name_hash()` of the prefix, exactly as it is checked in | the name server, at `netname_check_in_mount` |
-| `RESOURCE_BLK_DEVICE` (4) | `cap_name_hash()` of the name: a partition's, or that of a disk of chora's | block_device_server, or the disk's driver, at the open (#965) |
+| `RESOURCE_BLK_DEVICE` (4) | `cap_name_hash()` of the name: a partition's of block_device_server's, or that of the whole of a disk of chora's | block_device_server, or the disk's driver, at the open (#965) |
+| `RESOURCE_VOLUME` (15) | `cap_name_hash()` of a name of a partition of a disk of chora's, `part:uros` or `partuuid:` and its identifier. A type of its own, so that a manifest that says `any` gives no whole disk; and a partition that is another system's is written only with `CAP_OP_VOLUME_OTHERS` (0x4) beside `WRITE`, which is given by that partition's name (`disk_queues.md`) | the disk's driver, at the open (#967) |
 | `RESOURCE_PCI_DEVICE` (5) | **the device CLASS**, not the bus address | the device master |
 | `RESOURCE_DMA_BUFFER` (10) | the kernel's region id | the device master |
 | `RESOURCE_REVOKE_NOTICES` (11) | — a permission, not a capability: no token is issued | cap_server, at `cap_subscribe_revoke` |
@@ -1262,7 +1263,7 @@ Stated so nobody reads this document as a description of a finished system.
   for a forking task that needs one: today no task that forks delegates
   anything, so the derivation would be refused for every child.
 - **Most resource types have no server checking them.** Only
-  `RESOURCE_BLK_DEVICE`, `RESOURCE_PCI_DEVICE`, `RESOURCE_PCI_FUNCTION`,
+  `RESOURCE_BLK_DEVICE`, `RESOURCE_VOLUME`, `RESOURCE_PCI_DEVICE`, `RESOURCE_PCI_FUNCTION`,
   `RESOURCE_DMA_BUFFER`, `RESOURCE_MOUNT_POINT` and `RESOURCE_DRIVER_ADMIN`
   are verified anywhere today, and
   `RESOURCE_REVOKE_NOTICES` is a permission cap_server asks for. `FILE`,
