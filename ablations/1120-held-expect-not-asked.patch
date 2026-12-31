@@ -8,13 +8,13 @@ Expect: lifecycle: screensays held: .* -- WRONG
 Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
 
 diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
-index 91eae7075..51a1c23be 100755
+index 35419caf2..04f61e4cc 100755
 --- a/scripts/fbcons-readback.py
 +++ b/scripts/fbcons-readback.py
-@@ -1306,12 +1306,6 @@ def main():
-         # Every row long enough to be distinctive must be somewhere in the log.
-         checked = [l.strip() for l in drawn if len(l.strip()) >= 20]
-         missing = [l for l in checked if l not in serial]
+@@ -1444,12 +1444,6 @@ def main():
+         # (#1112).
+         checked = tell(lines)
+         strays = [l for l in strays if l not in serial]
 -        if not checked and (a.expect or a.absent or a.once):
 -            # #1120: 2 there threw away what was asked, and had held.
 -            print("fbcons-readback: PASS — the screen is as asked; comparing "

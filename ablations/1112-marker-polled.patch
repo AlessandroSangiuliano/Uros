@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1112
+Takes out: the wire's waking up of fbcons-readback.py's wait -- it is looked at every 20 ms again, and a machine to be stopped on a text runs on for up to that long: under KVM a boot can say more than the screen holds in it, and the text is off the screen that is judged
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays stops: .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 35419caf2..6549fdf13 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -888,7 +888,7 @@ def main():
+             left = end - time.time()
+             if gone or left <= 0:
+                 return False
+-            select.select([fd_out], [], [], min(left, 0.25))
++            time.sleep(min(left, 0.02))
+ 
+     def hmp(m, cmd=None):
+         """A monitor command, and its answer up to the next prompt: a

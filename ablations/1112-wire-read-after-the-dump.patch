@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1112
+Takes out: the reading of the wire before the screen is taken -- a text that the wire says while the screendump is being made counts as one that the screen should have, and is said to be missing from it
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays later: .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 35419caf2..d2e35136d 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -1056,11 +1056,10 @@ def main():
+             m.close()
+ 
+     def look_at(m):
+-        said = len(pump())
+         hmp(m, f"screendump {ppm}")
+         lines, unknown, cols, rows = screen_lines(ppm, by_bitmap)
+         wire = fold(pump())
+-        return Look(lines, unknown, cols, rows, wire[:said], wire)
++        return Look(lines, unknown, cols, rows, wire, wire)
+ 
+     def looks_at(m):
+         """The looks at the screen, up to the one that says all that is asked
