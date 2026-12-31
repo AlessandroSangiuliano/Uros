@@ -124,6 +124,7 @@
 #include "hal_server.h"			/* struct hal_device_info */
 #include "hal.h"			/* hal_list_devices() */
 #include "exec.h"			/* exec_load_image() */
+#include "kill_by_name.h"
 #include "chora_given.h"		/* chora_give_module() */
 #include "chora.h"			/* chora_status(): [10] */
 #include "exec_types.h"			/* EXEC_OK */
@@ -481,34 +482,12 @@ root_mounted(void)
 static kern_return_t
 disk_file(const char *path, vm_offset_t *data, mach_msg_type_number_t *len)
 {
-	vfs_stat_t	st;
-	vfs_fd_t	fd;
-	vm_offset_t	buf = 0;
-	uint64_t	done = 0;
-	ssize_t		r;
+	vm_size_t	bytes;
+	kern_return_t	kr = vfs_read_whole(path, CHORA_GIVEN_MODULE_MAX, data,
+					    &bytes);
 
-	fd = vfs_open(path, VFS_O_RDONLY, 0);
-	if (fd == VFS_FD_INVALID)
-		return KERN_INVALID_NAME;
-	if (vfs_fstat(fd, &st) != 0 || st.st_size == 0 ||
-	    st.st_size > CHORA_GIVEN_MODULE_MAX ||
-	    vm_allocate(mach_task_self(), &buf, (vm_size_t)st.st_size, TRUE)
-	    != KERN_SUCCESS) {
-		(void)vfs_close(fd);
-		return KERN_INVALID_VALUE;
-	}
-	while (done < st.st_size &&
-	       (r = vfs_read(fd, (char *)buf + done,
-			     (size_t)(st.st_size - done))) > 0)
-		done += (uint64_t)r;
-	(void)vfs_close(fd);
-	if (done != st.st_size) {
-		(void)vm_deallocate(mach_task_self(), buf, (vm_size_t)st.st_size);
-		return KERN_FAILURE;
-	}
-	*data = buf;
-	*len = (mach_msg_type_number_t)done;
-	return KERN_SUCCESS;
+	*len = (mach_msg_type_number_t)bytes;
+	return kr;
 }
 
 /* #964: a module of the disk's pools, CT_DISK_POOLS<pool>/<file>, whole. */
@@ -744,56 +723,6 @@ the_crash_arm(void)
 		"at %02x:%02x.%x: the HAL says state %d (given up is %d) after "
 		"%d start(s), where the limit is %d (0x%x)", bus, slot, func,
 		state, HAL_DRIVER_GAVE_UP, starts, HAL_CHORA_STARTS_MAX, kr);
-}
-
-/*
- * #964 [10]: the task named `name' among those the master host port lists --
- * this line's -H gives it -- terminated.  0, or why not.
- */
-static const char *
-kill_by_name(const char *name)
-{
-	mach_port_t		host = MACH_PORT_NULL, dev = MACH_PORT_NULL;
-	mach_port_t		wired = MACH_PORT_NULL, paged = MACH_PORT_NULL;
-	mach_port_t		sec = MACH_PORT_NULL, pset_name = MACH_PORT_NULL;
-	mach_port_t		pset = MACH_PORT_NULL, me = mach_task_self();
-	task_port_array_t	tasks = 0;
-	mach_msg_type_number_t	ntasks = 0, i;
-	const char		*why = "no task of that name";
-	kern_return_t		kr;
-
-	kr = bootstrap_ports(bootstrap_port, &host, &dev, &wired, &paged, &sec);
-	if (kr == KERN_SUCCESS)
-		kr = processor_set_default(host, &pset_name);
-	if (kr == KERN_SUCCESS &&
-	    host_processor_set_priv(host, pset_name, &pset) != KERN_SUCCESS)
-		return "not asked: the host port this line has is not the master "
-		       "host port (no -H)";
-	if (kr == KERN_SUCCESS)
-		kr = processor_set_tasks(pset, &tasks, &ntasks);
-	if (kr != KERN_SUCCESS)
-		return "not asked: the tasks could not be listed";
-	for (i = 0; i < ntasks; i++) {
-		char			got[URMACH_TASK_NAME_MAX];
-		mach_msg_type_number_t	cnt = sizeof got;
-
-		memset(got, 0, sizeof got);
-		if (why != NULL && tasks[i] != me &&
-		    urmach_task_get_name(tasks[i], got, &cnt) == KERN_SUCCESS &&
-		    strcmp(got, name) == 0) {
-			why = task_terminate(tasks[i]) == KERN_SUCCESS ? NULL
-			      : "task_terminate() refused";
-		}
-		(void)mach_port_deallocate(me, tasks[i]);
-	}
-	if (tasks != 0)
-		(void)vm_deallocate(me, (vm_address_t)tasks,
-				    ntasks * sizeof(*tasks));
-	if (MACH_PORT_VALID(pset))
-		(void)mach_port_deallocate(me, pset);
-	if (MACH_PORT_VALID(pset_name))
-		(void)mach_port_deallocate(me, pset_name);
-	return why;
 }
 
 /* #964 [10]: chora_status() on the port checked in as `name', or why not. */
