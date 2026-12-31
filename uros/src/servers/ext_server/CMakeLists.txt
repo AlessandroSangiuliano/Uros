@@ -67,7 +67,13 @@ add_custom_command(
 # ===========================================================================
 # MIG-generated ahci_batch user stubs (batch device writes)
 # ===========================================================================
+#
+# libblk's, where the disks are block_device_server's: on i386.  It takes them
+# where they are linked, and does without where they are not: x86-64's disks
+# are chora's, by their queues (#965, #968).
 
+set(AB_USER_C)
+if(UROS_TARGET_ARCH STREQUAL "i386")
 set(AHCI_BATCH_DEFS ${CMAKE_SOURCE_DIR}/src/servers/block_device_server/ahci/ahci_batch.defs)
 
 set(AB_USER_C ${CMAKE_CURRENT_BINARY_DIR}/ahci_batch_user.c)
@@ -91,6 +97,7 @@ add_custom_command(
   COMMENT "MIG: ahci_batch.defs (user stubs for ext2_server)"
   VERBATIM
 )
+endif()
 
 # ===========================================================================
 # MIG-generated device_master user stubs (for device_dma_alloc_sg)
