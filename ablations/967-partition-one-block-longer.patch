@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #967
+Takes out: the last block of a partition: a window has one more, which is the first of the partition after it
+Expect: volume_test: \[2\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..1be818125 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -879,7 +879,9 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 	if (kr == KERN_SUCCESS && (ops & CAP_OP_BLK_WRITE))
+ 		kr = nobody_writes(v);
+ 	if (kr == KERN_SUCCESS)
+-		kr = window_make(v, g, v->first, v->blocks, ops, 0, &w);
++		/* ablations/967-partition-one-block-longer.patch */
++		kr = window_make(v, g, v->first, v->blocks + (v->number != 0), ops, 0,
++				 &w);
+ 	if (kr != KERN_SUCCESS) {
+ 		free(g);
+ 		return kr;

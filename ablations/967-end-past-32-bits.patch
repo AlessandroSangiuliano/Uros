@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #967
+Takes out: the 64 bits in which an MBR's entry is added up: one that begins near 2^32 ends near 0, before the end of any disk
+Expect: partitions-check: (32|64) bits, .*: WRONG -- .*partitions_test: \[6\] 
+Accel: tcg
+Script: scripts/partitions-check.py
+Note: it boots nothing, so one accelerator says all of it.
+
+diff --git a/uros/src/lib/libdriver/partitions.c b/uros/src/lib/libdriver/partitions.c
+index 7256f10d7..8126bf939 100644
+--- a/uros/src/lib/libdriver/partitions.c
++++ b/uros/src/lib/libdriver/partitions.c
+@@ -301,7 +301,8 @@ mbr_entry(struct partition *p, const uint8_t *e, unsigned int number,
+ 		(void)hex(to, number, 2);
+ 	}
+ 	p->first = le32(e + 8);
+-	p->last = p->first + le32(e + 12) - 1;
++	/* ablations/967-end-past-32-bits.patch */
++	p->last = (uint32_t)(p->first + le32(e + 12) - 1);
+ 	if (p->first == 0)
+ 		p->refused = "it lies over the table";
+ 	else if (p->last >= blocks)

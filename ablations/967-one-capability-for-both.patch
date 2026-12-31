@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #967
+Takes out: the type that a partition's capability is of: one of a disk's opens it too, so a manifest that says any partition may as well say any disk
+Expect: volume_test: \[3\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..99f4e6a2d 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -869,6 +869,11 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 	/* Before it is verified: what is revoked after moves the epoch past this. */
+ 	g->epoch = (uint32_t)urmach_cap_epoch();
+ 	kr = shows(g, v) == KERN_SUCCESS ? KERN_SUCCESS : KERN_NO_ACCESS;
++	/* ablations/967-one-capability-for-both.patch */
++	if (kr != KERN_SUCCESS) {
++		g->type = RESOURCE_BLK_DEVICE;
++		kr = shows(g, v) == KERN_SUCCESS ? KERN_SUCCESS : KERN_NO_ACCESS;
++	}
+ 	/* 🔴 ANOTHER SYSTEM'S PARTITION IS ONLY READ (#967), but by whoever is allowed that
+ 	 * by name: no manifest that says any volume lets one be written by mistake. */
+ 	if (kr == KERN_SUCCESS && v->number != 0 && !v->ours && (ops & CAP_OP_BLK_WRITE)) {

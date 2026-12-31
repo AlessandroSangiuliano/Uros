@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #967
+Takes out: ext_server's question whether it may write what it is to mount: it has another system's partition mounted, and every write of its fails
+Expect: ext2: mount registered at "/mnt/disk1"
+Run: --queue-root virtio --entry 88 260 -smp 4
+
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 8285f599c..b1f670e1c 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -2063,7 +2063,8 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
+ 		return -1;
+ 	}
+ 	/* #967: this server writes what it mounts, if only to say that it has. */
+-	if (blk_read_only(bd)) {
++	/* ablations/967-others-are-mounted.patch */
++	if (blk_read_only(bd) && blocking > 1) {
+ 		printf("ext2: %s is another system's, and is not mounted: no line of this "
+ 		       "server's manifest says that it may write it\n", driver_name);
+ 		blk_close(bd);

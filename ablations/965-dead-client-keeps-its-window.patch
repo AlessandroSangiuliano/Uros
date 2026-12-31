@@ -5,10 +5,10 @@ Expect: blkq_test: (AHCI|virtio) \[13\] .* -- WRONG
 Run: --queue-disks --entry 87 200 -smp 4
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
-index 715136c2f..8259d9250 100644
+index b62079d54..4848195e3 100644
 --- a/uros/src/lib/libdriver/disk.c
 +++ b/uros/src/lib/libdriver/disk.c
-@@ -920,8 +920,7 @@ driver_disks_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+@@ -1165,8 +1165,7 @@ driver_disks_demux(mach_msg_header_t *in, mach_msg_header_t *out)
  		struct window	*w = window_of(in->msgh_local_port);
  
  		/* It alone: those made from it have holders of their own. */
@@ -17,4 +17,4 @@ index 715136c2f..8259d9250 100644
 +		(void)w;	/* ablations/965-dead-client-keeps-its-window.patch */
  		return TRUE;		/* and mach_msg_server() replies nothing */
  	}
- 	sender = urmach_msg_sender(in);
+ 	/* A window's thread's word is this task's, and nobody else's. */

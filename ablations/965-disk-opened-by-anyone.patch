@@ -5,16 +5,16 @@ Expect: blkq_test: (AHCI|virtio) \[1\] a disk of .* -- WRONG
 Run: --queue-disks --entry 87 200 -smp 4
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
-index 715136c2f..b74d7303a 100644
+index b62079d54..50510cf0a 100644
 --- a/uros/src/lib/libdriver/disk.c
 +++ b/uros/src/lib/libdriver/disk.c
-@@ -729,8 +729,7 @@ blkq_S_open(mach_port_t disk, unsigned int ops, blkq_cap_t cap, mach_port_t *win
- 	for (i = 0; i < 2 && kr != KERN_SUCCESS; i++)
- 		if (k->name[i][0] != '\0') {
- 			g->id = cap_name_hash(k->name[i]);
--			kr = urmach_cap_verify(&g->cap, g->presenter,
--					       RESOURCE_BLK_DEVICE, g->op, g->id);
+@@ -852,8 +852,7 @@ shows(struct grant *g, const struct volume *v)
+ 	for (i = 0; i < VOLUME_NAMES && kr != KERN_SUCCESS; i++)
+ 		if (v->name[i].out) {
+ 			g->id = v->name[i].id;
+-			kr = urmach_cap_verify(&g->cap, g->presenter, g->type, g->op,
+-					       g->id);
 +			kr = KERN_SUCCESS; /* ablations/965-disk-opened-by-anyone.patch */
  		}
- 	if (kr == KERN_SUCCESS)
- 		kr = window_make(k, g, 0, k->blocks, ops, 0, &w);
+ 	return kr;
+ }

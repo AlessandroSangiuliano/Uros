@@ -6,18 +6,25 @@ Expect: gpu_test: \[9\] a capability to write VT 2, which its manifest does not 
 Note: the manifests name type 14, which is RESOURCE_TYPE_MAX here and no type anything asks for.
 
 diff --git a/uros/uapi/mach/cap_types.h b/uros/uapi/mach/cap_types.h
-index dac62ad71..664380224 100644
+index b33a975b3..2b5e7b8bc 100644
 --- a/uros/uapi/mach/cap_types.h
 +++ b/uros/uapi/mach/cap_types.h
-@@ -127,9 +127,9 @@ typedef enum {
+@@ -127,7 +127,6 @@ typedef enum {
       * switched and scrolled the screen and read gpu_server's counters.
       * Below RESOURCE_TYPE_MAX a manifest decides, as for every type here.
       */
 -    RESOURCE_GPU           = 14,
-+    RESOURCE_TYPE_MAX,
+ 
+     /*
+      * A volume (#967): a partition of a disk that a driver of chora serves, or
+@@ -140,7 +139,9 @@ typedef enum {
+      */
+     RESOURCE_VOLUME        = 15,
  
 -    RESOURCE_TYPE_MAX
-+    RESOURCE_GPU           = 15
++    RESOURCE_TYPE_MAX,
++
++    RESOURCE_GPU           = 17
  } cap_resource_type_t;
  
  /*

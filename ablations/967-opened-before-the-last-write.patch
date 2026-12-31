@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #967
+Takes out: the wait for the writes of who had a partition before: it is given to the next one with some of them on their way to the disk
+Expect: volume_test: \[6\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..396513dd1 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -780,10 +780,7 @@ nobody_writes(const struct volume *v)
+ 	}
+ 	if (one_writes(windows, v->disk, v->first, v->blocks))
+ 		return D_ALREADY_OPEN;
+-	if (one_writes(ending, v->disk, v->first, v->blocks)) {
+-		not_yet = v->disk;
+-		return MIG_NO_REPLY;
+-	}
++	/* ablations/967-opened-before-the-last-write.patch */
+ 	return KERN_SUCCESS;
+ }
+ 

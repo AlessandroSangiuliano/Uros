@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #967
+Takes out: the operation that writing another system's partition takes: whoever may write any partition writes the one that Linux runs from
+Expect: volume_test: \[4\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..fd57366e8 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -871,11 +871,7 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 	kr = shows(g, v) == KERN_SUCCESS ? KERN_SUCCESS : KERN_NO_ACCESS;
+ 	/* 🔴 ANOTHER SYSTEM'S PARTITION IS ONLY READ (#967), but by whoever is allowed that
+ 	 * by name: no manifest that says any volume lets one be written by mistake. */
+-	if (kr == KERN_SUCCESS && v->number != 0 && !v->ours && (ops & CAP_OP_BLK_WRITE)) {
+-		g->op = ops | (uint32_t)CAP_OP_VOLUME_OTHERS;
+-		if (shows(g, v) != KERN_SUCCESS)
+-			kr = D_READ_ONLY;
+-	}
++	/* ablations/967-others-written-by-any.patch */
+ 	if (kr == KERN_SUCCESS && (ops & CAP_OP_BLK_WRITE))
+ 		kr = nobody_writes(v);
+ 	if (kr == KERN_SUCCESS)
