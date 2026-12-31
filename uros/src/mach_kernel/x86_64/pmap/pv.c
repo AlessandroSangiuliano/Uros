@@ -100,7 +100,8 @@ decl_simple_lock_data(static, pv_free_lock)
  *   description of #531's panic.
  *
  * Each has a symptom the other does not obviously produce, so one patch each:
- * ablations/558-pvlock.patch for the page lock, ablations/558-pvfreelock.patch
+ * ablations/558-pvlock.patch for the page lock, which collect_bench.c asks
+ * after with a walk that meets a removal, and ablations/558-pvfreelock.patch
  * for the free list.  ⚠️ The campaigns of 16/09 ran with BOTH, which is now
  * both patches rather than one.  Each makes pv_bootstrap() say which arm is
  * running, because a log that does not name the arm is a campaign whose result

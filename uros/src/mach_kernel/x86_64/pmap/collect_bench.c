@@ -59,6 +59,8 @@
 #include <pmap/map.h>
 #include <pmap/layout.h>
 #include <pmap/pte.h>
+#include <pmap/pv.h>			/* pv_count (#558) */
+#include <pmap/walk.h>
 
 /*
  * One PML4 slot, one PDPT entry, one PD entry -- so every worker shares the
@@ -1168,6 +1170,190 @@ static void bench_lost_race_flushes(void)
 	pmap_table_frame_free(lost_pa);
 }
 
+/*
+ * ── A walk of a page's mappings as one of them goes (#558) ────────────────
+ *
+ * pmap_page_protect() goes along a page's pv list, and a removal on another
+ * processor takes an entry out of it.  To take the head out is to copy the
+ * next entry up into it, so a walk that stands on the head as that is done
+ * goes past the mapping that has moved there: the call returns, and the page
+ * it was to make read-only is written through that one, or the page it was to
+ * unmap is mapped there still.  The page's lock holds the list as it is for as
+ * long as a walk lasts.
+ *
+ * The page is mapped at two addresses.  In each round one processor removes
+ * the mapping that the head names and another protects the page, and once both
+ * have returned the other mapping must be as the call asked.  The one that
+ * protects waits a little longer each round before its call, as in the arm of
+ * the two removers, so that its walk slides across the other's removal.
+ *
+ * The rounds that make the page read-only come first, and the arm ends after
+ * them if one has missed the mapping: a walk there changes no list, so that a
+ * kernel without the lock can still say so.  Where the page is unmapped both
+ * sides change it, and with no lock what they leave can stop the machine.
+ */
+#define WALK_ROUNDS	20000		/* of each of the two */
+#define WALK_SKEW	1024
+#define WALK_HEAD	((uint64_t) 15 << PML4_SHIFT)
+#define WALK_OTHER	(WALK_HEAD + PAGE_SIZE_4K)
+#define WALK_PROT(r)	((r) <= WALK_ROUNDS ? VM_PROT_READ : VM_PROT_NONE)
+
+static pmap_t		walk_pmap;
+static uint64_t		walk_pa;
+static volatile int	walk_go;	/* the round whose mappings are made */
+static volatile int	walk_back;	/* the round whose walk has returned */
+static volatile int	walk_done;
+static volatile uint32_t walk_walks;	/* whether each side is in its call */
+static volatile uint32_t walk_removes;
+static volatile unsigned walk_rounds, walk_met;
+static volatile unsigned walk_writable, walk_mapped, walk_left;
+
+/* Whether WALK_OTHER still allows what a call with PROT was to take away. */
+static int walk_missed(vm_prot_t prot)
+{
+	boolean_t	held = pmap_read_enter_for(WALK_OTHER);
+	uint64_t	size = 0;
+	pt_entry_t	*entry = pmap_walk(walk_pmap->root_pa, WALK_OTHER,
+					   &size);
+	int		missed = entry != PT_ENTRY_NULL
+				 && (prot == VM_PROT_NONE
+				     || (*entry & INTEL_PTE_WRITE) != 0);
+
+	pmap_read_leave(held);
+	return missed;
+}
+
+static void walk_protector(void)
+{
+	int r;
+
+	for (r = 1; r <= 2 * WALK_ROUNDS; r++) {
+		volatile unsigned k;
+
+		while (walk_go != r && !walk_done)
+			cpu_pause();
+		if (walk_done)
+			break;
+		for (k = 0; k < (unsigned) r % WALK_SKEW; k++)
+			;
+
+		(void) atomic_swap32(&walk_walks, 1);
+		if (walk_removes != 0)
+			walk_met++;
+		pmap_page_protect(walk_pa, WALK_PROT(r));
+		(void) atomic_swap32(&walk_walks, 0);
+		walk_back = r;
+	}
+	thread_terminate_self();
+}
+
+static void walk_remover(void)
+{
+	const vm_prot_t	rw = VM_PROT_READ | VM_PROT_WRITE;
+	int		r;
+
+	for (r = 1; r <= 2 * WALK_ROUNDS; r++) {
+		int met;
+
+		if (r == WALK_ROUNDS + 1 && walk_writable != 0)
+			break;
+		/* The first that is made is the one that the head names. */
+		if (pmap_enter(walk_pmap, WALK_HEAD, walk_pa, rw, FALSE)
+		    != PMAP_MAP_OK
+		    || pmap_enter(walk_pmap, WALK_OTHER, walk_pa, rw, FALSE)
+		       != PMAP_MAP_OK)
+			break;
+
+		walk_go = r;
+		(void) atomic_swap32(&walk_removes, 1);
+		met = walk_walks != 0;
+		pmap_remove(walk_pmap, WALK_HEAD, WALK_HEAD + PAGE_SIZE_4K);
+		(void) atomic_swap32(&walk_removes, 0);
+		while (walk_back != r)
+			cpu_pause();
+
+		walk_rounds++;
+		walk_met += met;
+		if (walk_missed(WALK_PROT(r))) {
+			if (WALK_PROT(r) == VM_PROT_NONE)
+				walk_mapped++;
+			else
+				walk_writable++;
+		}
+		pmap_remove(walk_pmap, WALK_OTHER, WALK_OTHER + PAGE_SIZE_4K);
+		if (pv_count(walk_pa) != 0)
+			walk_left++;
+	}
+	walk_done = 1;
+	thread_terminate_self();
+}
+
+static void bench_walk_meets_a_removal(void)
+{
+	processor_t	on[2];
+	int		n = 0, i, waits;
+
+	for (i = 0; i < NCPUS && n < 2; i++) {
+		processor_t p = cpu_to_processor(i);
+
+		if (p != PROCESSOR_NULL && p->state != PROCESSOR_OFF_LINE)
+			on[n++] = p;
+	}
+	/* A walk is not preempted, so on one processor nothing meets it. */
+	if (n < 2) {
+		printf("pmap_bench: a walk of a page's mappings as one goes -- "
+		       "one processor, so the two cannot overlap, nothing to "
+		       "race\n");
+		return;
+	}
+
+	walk_pmap = pmap_create(0);
+	walk_pa = pmap_table_frame();
+	if (walk_pmap == PMAP_NULL || walk_pa == 0) {
+		printf("pmap_bench: a walk of a page's mappings as one goes -- "
+		       "no pmap or no frame -- WRONG\n");
+		return;
+	}
+	walk_go = walk_back = walk_done = 0;
+	walk_walks = walk_removes = 0;
+	walk_rounds = walk_met = walk_writable = walk_mapped = walk_left = 0;
+
+	if (bench_thread_bound(walk_protector, on[1]) == THREAD_NULL
+	    || bench_thread_bound(walk_remover, on[0]) == THREAD_NULL) {
+		walk_done = 1;
+		printf("pmap_bench: a walk of a page's mappings as one goes -- "
+		       "no thread -- WRONG\n");
+		return;
+	}
+
+	for (waits = 0; waits < 20000 && !walk_done; waits++)
+		tick_pause();
+
+	/* As above: not finished is not destroyed. */
+	if (!walk_done) {
+		printf("pmap_bench: a walk of a page's mappings as one goes -- "
+		       "not finished after %d waits, %u rounds -- WRONG\n",
+		       waits, walk_rounds);
+		return;
+	}
+
+	printf("pmap_bench: a walk of a page's mappings as one goes, "
+	       "%u rounds, in %u the two were at it together: the other "
+	       "mapping was left writable %u times, mapped %u, an entry left "
+	       "%u -- %s\n",
+	       walk_rounds, walk_met, walk_writable, walk_mapped, walk_left,
+	       walk_writable + walk_mapped + walk_left != 0
+	       ? "A WALK MISSED A MAPPING -- WRONG"
+	       : walk_rounds != 2 * WALK_ROUNDS
+	       ? "a mapping could not be made -- WRONG"
+	       : walk_met == 0
+	       ? "they never met, this tests nothing -- NOT ASKED"
+	       : "every one was as the call asked");
+
+	pmap_destroy(walk_pmap);
+	pmap_table_frame_free(walk_pa);
+}
+
 void
 pmap_collect_bench(void)
 {
@@ -1436,4 +1622,5 @@ pmap_collect_bench(void)
 
 	bench_remove_race();
 	bench_lost_race_flushes();
+	bench_walk_meets_a_removal();
 }
