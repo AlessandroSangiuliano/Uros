@@ -115,6 +115,7 @@ struct fs_ops {
 #define	FS_NO_RESOURCES		5007	/* server resource exhausted (e.g. vnode table) */
 #define	FS_CORRUPT		5008	/* an on-disk structure is damaged (#599) */
 #define	FS_IS_DIRECTORY		5009	/* the operation needs a file (#599) */
+#define	FS_FILE_TOO_LARGE	5010	/* past the size that a file may have (#725) */
 
 extern int open_file(mach_port_t, const char *, struct file *);
 extern int open_file_on_port(mach_port_t, const char *, struct file *);

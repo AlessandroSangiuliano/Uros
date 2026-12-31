@@ -135,6 +135,7 @@ typedef uint64_t vfs_handle_t;
 #define VFS_ERR_NOTEMPTY        (VFS_ERR_BASE + 10)     /* rmdir non-empty */
 #define VFS_ERR_XDEV            (VFS_ERR_BASE + 11)     /* cross-fs op     */
 #define VFS_ERR_IO              (VFS_ERR_BASE + 12)     /* underlying I/O  */
+#define VFS_ERR_FBIG            (VFS_ERR_BASE + 13)     /* file too large  */
 
 /* ------------------------------------------------------------------ */
 /*  Wire structures                                                    */

@@ -505,6 +505,7 @@ static long vfs_errno(int rc)
     case VFS_ERR_BADHANDLE:      return -EBADF;
     case VFS_ERR_NOTEMPTY:       return -ENOTEMPTY;
     case VFS_ERR_XDEV:           return -EXDEV;
+    case VFS_ERR_FBIG:           return -EFBIG;
     case KERN_RESOURCE_SHORTAGE: return -ENOMEM;
     default:                     return -EIO;
     }
