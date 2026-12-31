@@ -1,0 +1,44 @@
+Kind: ablation
+Issue: #1124
+Takes out: a broadcast's wakeup of all but one of the threads that wait -- in pthread_test alone, whose arm did not look at whether the three were waiting: one that has not slept yet finds the generation changed and comes back by itself
+Run: --entry 14 600 -smp 4
+Expect: cond_broadcast: the waiter is not back 30 s after its wakeup
+
+diff --git a/uros/src/lib/libpthreads/pthread_cond.c b/uros/src/lib/libpthreads/pthread_cond.c
+index 32e912b75..bc07452ec 100644
+--- a/uros/src/lib/libpthreads/pthread_cond.c
++++ b/uros/src/lib/libpthreads/pthread_cond.c
+@@ -187,6 +187,9 @@ pthread_cond_init(pthread_cond_t *cond,
+ 	return (ESUCCESS);
+ }
+ 
++/* Defined by pthread_test alone: the others wake all of them. */
++extern char	pthread_test_broadcast_wakes_one __attribute__((weak));
++
+ /*
+  * Signal a condition variable, waking up all threads waiting for it.
+  */
+@@ -211,7 +214,10 @@ pthread_cond_broadcast(pthread_cond_t *cond)
+ 		(*COND_SEQ(cond))++;	/* new generation; wakes every waiter */
+ 		cond->let_go = cond->waiters;
+ 		UNLOCK(cond->lock);
+-		_pthread_futex_wake_all(COND_SEQ(cond));
++		if (&pthread_test_broadcast_wakes_one != 0)
++			_pthread_futex_wake_one(COND_SEQ(cond));
++		else
++			_pthread_futex_wake_all(COND_SEQ(cond));
+ 		return (ESUCCESS);
+ 	} else
+ 		return (EINVAL); /* Not a condition variable */
+diff --git a/uros/src/tests/pthread_test/pthread_test.c b/uros/src/tests/pthread_test/pthread_test.c
+index a0902c285..3f1642458 100644
+--- a/uros/src/tests/pthread_test/pthread_test.c
++++ b/uros/src/tests/pthread_test/pthread_test.c
+@@ -49,6 +49,7 @@
+ #include "gpu_console.h"
+ 
+ static int pass = 1;
++char pthread_test_broadcast_wakes_one;	/* 1124-broadcast-wakes-one */
+ static int test_num;
+ 
+ static void

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1233
+Takes out: pthread_cond_destroy()'s wait for the threads that were let go and have not left yet -- each takes itself out of the variable's count as it leaves, and writes in memory that is something else's by then
+Run: --entry 14 600 -smp 4
+Expect: a condition variable .*: FAIL . the thread that was let go (wrote where the variable had been|did not come back)
+
+diff --git a/uros/src/lib/libpthreads/pthread_cond.c b/uros/src/lib/libpthreads/pthread_cond.c
+index 32e912b75..ee49122e0 100644
+--- a/uros/src/lib/libpthreads/pthread_cond.c
++++ b/uros/src/lib/libpthreads/pthread_cond.c
+@@ -154,7 +154,7 @@ pthread_cond_destroy(pthread_cond_t *cond)
+ 			return (EBUSY);
+ 		}
+ 		cond->sig = _PTHREAD_NO_SIG;
+-		while ((inside = cond->waiters) != 0)
++		while (0 && (inside = cond->waiters) != 0)
+ 		{
+ 			UNLOCK(cond->lock);
+ 			(void) _pthread_futex_wait(&cond->waiters, inside, 0);

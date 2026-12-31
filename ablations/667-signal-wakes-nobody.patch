@@ -5,10 +5,10 @@ Run: --entry 14 600 -smp 4
 Expect: cond_signal: the waiter is not back 30 s after its wakeup
 
 diff --git a/uros/src/lib/libpthreads/pthread_cond.c b/uros/src/lib/libpthreads/pthread_cond.c
-index 6a460c56..97c29b61 100644
+index 32e912b75..8eeb8091b 100644
 --- a/uros/src/lib/libpthreads/pthread_cond.c
 +++ b/uros/src/lib/libpthreads/pthread_cond.c
-@@ -187,6 +187,9 @@ pthread_cond_broadcast(pthread_cond_t *cond)
+@@ -217,6 +217,9 @@ pthread_cond_broadcast(pthread_cond_t *cond)
  		return (EINVAL); /* Not a condition variable */
  }
  
@@ -18,9 +18,9 @@ index 6a460c56..97c29b61 100644
  /*
   * Signal a condition variable, waking only one thread.
   */
-@@ -210,7 +213,8 @@ pthread_cond_signal(pthread_cond_t *cond)
- 		}
- 		(*COND_SEQ(cond))++;	/* new generation; wakes one waiter */
+@@ -242,7 +245,8 @@ pthread_cond_signal(pthread_cond_t *cond)
+ 		if (_pthread_cond_blocked(cond) > 0)
+ 			cond->let_go++;
  		UNLOCK(cond->lock);
 -		_pthread_futex_wake_one(COND_SEQ(cond));
 +		if (&pthread_test_drops_signal_wake == 0)
@@ -29,10 +29,10 @@ index 6a460c56..97c29b61 100644
  	} else
  		return (EINVAL); /* Not a condition variable */
 diff --git a/uros/src/tests/pthread_test/pthread_test.c b/uros/src/tests/pthread_test/pthread_test.c
-index 4a7515d7..92b645f3 100644
+index a0902c285..33ffd6abf 100644
 --- a/uros/src/tests/pthread_test/pthread_test.c
 +++ b/uros/src/tests/pthread_test/pthread_test.c
-@@ -47,6 +47,7 @@
+@@ -49,6 +49,7 @@
  #include "gpu_console.h"
  
  static int pass = 1;

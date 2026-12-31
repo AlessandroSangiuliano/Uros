@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1233
+Takes out: pthread_barrier_destroy()'s wait for the threads that a turn has let go and that have not left yet -- they look at the phase once more on their way out, in memory that the thread which ended the turn has given to something else by then
+Run: --entry 14 600 -smp 4
+Expect: a barrier destroyed as its turn ends is left alone: FAIL . the thread that was let go went back to sleep on what is there now
+
+diff --git a/uros/src/lib/libpthreads/pthread_barrier.c b/uros/src/lib/libpthreads/pthread_barrier.c
+index 96bb96e07..9912453c3 100644
+--- a/uros/src/lib/libpthreads/pthread_barrier.c
++++ b/uros/src/lib/libpthreads/pthread_barrier.c
+@@ -124,7 +124,7 @@ pthread_barrier_destroy(pthread_barrier_t *barrier)
+ 	 * after this has returned: it names the address and does not look. */
+ 	inside = __atomic_or_fetch(&barrier->inside, BARRIER_ENDING,
+ 				   __ATOMIC_ACQ_REL);
+-	while (inside != BARRIER_ENDING) {
++	while (0 && inside != BARRIER_ENDING) {
+ 		(void) _pthread_futex_wait(&barrier->inside, inside, 0);
+ 		inside = __atomic_load_n(&barrier->inside, __ATOMIC_ACQUIRE);
+ 	}
