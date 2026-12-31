@@ -1019,6 +1019,7 @@ main(int argc, char **argv)
 		deaf();
 		made_by_chance(20000, 967);
 	}
-	printf("partitions_test: %d of %d arms passed\n", passed, passed + failed);
+	printf("partitions_test: %d of %d arms passed%s\n", passed, passed + failed,
+	       failed == 0 ? "" : " -- WRONG");
 	return failed != 0;
 }

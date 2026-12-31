@@ -129,10 +129,11 @@ PATH
 # the UART's registers, the instructions that seed cap_server's key and the MAC
 # it signs with, a NORMA kernel, the HAL's BOUND -- a device's state -- and
 # DENY, the word cap_server logs a refusal with: the test that asked for what
-# was refused is the one that judges it.
+# was refused is the one that judges it.  And a GPT's signature, EFI PART, and
+# UROS, which the disks that a test makes have in their serial numbers (#967).
 NAMES |= set("""
 ABAR ATAPI CLB CMD FIS FRE GHC HBA IDENTIFY NCQ SACT SERR SSTS TFD GPT IDE MBR REL
-ABI TTY IER LCR MCR THRE MAC RDRAND RDSEED NORMA BOUND DENY
+ABI TTY IER LCR MCR THRE MAC RDRAND RDSEED NORMA BOUND DENY EFI PART UROS
 """.split())
 SIGNAL = re.compile(r"^SIG[A-Z]{2,}$")
 
