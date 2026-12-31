@@ -648,6 +648,12 @@ blk_rec_size(struct blk_dev *dev)
 	return dev->bd_rec_size;
 }
 
+int
+blk_read_only(const struct blk_dev *dev)
+{
+	return dev->bd_read_only;
+}
+
 unsigned int
 blk_capacity_sectors(struct blk_dev *dev)
 {

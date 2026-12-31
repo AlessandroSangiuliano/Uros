@@ -247,11 +247,21 @@ static const struct blk_way	by_queue = {
 /* ---- opened ---- */
 
 int
-blk_is_queued(mach_port_t port)
+blk_is_queued(mach_port_t port, uint32_t *cap_type, uint64_t *all_ops)
 {
 	struct blkq_about	what;
 
-	return blkq_about(port, &what) == KERN_SUCCESS;
+	if (blkq_about(port, &what) != KERN_SUCCESS)
+		return 0;
+	*cap_type = RESOURCE_BLK_DEVICE;
+	*all_ops = CAP_OP_BLK_READ | CAP_OP_BLK_WRITE;
+	if (what.is != BLKQ_A_DISK) {
+		*cap_type = RESOURCE_VOLUME;
+		*all_ops = CAP_OP_VOLUME_READ | CAP_OP_VOLUME_WRITE;
+		if (what.is != BLKQ_UROS_VOLUME)
+			*all_ops |= CAP_OP_VOLUME_OTHERS;
+	}
+	return 1;
 }
 
 static int
@@ -284,7 +294,8 @@ blk_open_queued(const char *name, mach_port_t port, const struct uros_cap *cap,
 	struct blk_dev	*dev = NULL;
 	kern_return_t	kr;
 
-	kr = blkq_open(port, CAP_OP_BLK_READ | CAP_OP_BLK_WRITE, *cap, &window);
+	kr = blkq_open(port, (uint32_t)cap->allowed_ops
+			     & (CAP_OP_BLK_READ | CAP_OP_BLK_WRITE), *cap, &window);
 	(void)mach_port_deallocate(mach_task_self(), port);
 	if (kr == KERN_SUCCESS) {
 		w = malloc(sizeof *w);
@@ -316,6 +327,7 @@ blk_open_queued(const char *name, mach_port_t port, const struct uros_cap *cap,
 		if (dev != NULL) {
 			dev->bd_way = &by_queue;
 			dev->bd_of_way = w;
+			dev->bd_read_only = !(is->ops & CAP_OP_BLK_WRITE);
 			return dev;
 		}
 		blk_queue_close(w->q);
@@ -324,6 +336,7 @@ blk_open_queued(const char *name, mach_port_t port, const struct uros_cap *cap,
 		kr = KERN_RESOURCE_SHORTAGE;
 	}
 	free(w);
-	printf("blk: '%s' was not opened by its queue (kr=%d)\n", name, kr);
+	printf("blk: '%s' was not opened by its queue (kr=%d)%s\n", name, kr,
+	       kr == D_ALREADY_OPEN ? ": somebody has it to write already" : "");
 	return NULL;
 }
