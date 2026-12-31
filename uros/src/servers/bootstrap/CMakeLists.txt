@@ -947,10 +947,11 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_VOLUMES_CONF ${CMAKE_CURRENT_BINARY_DIR}/volumes.conf)
   file(GENERATE OUTPUT ${_VOLUMES_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D volume_test volume_test\n")
-  # #965: and a file system over them, which GRUB entry 88 reads: ext_server mounts the
-  # three disks of --queue-root, each whole, by its serial number.  xfile_test writes on the
-  # second; musl_test asks of the root what it asks of the block server's; and what a sync
-  # of the third says, whose disk does not empty its own cache, is asked last.
+  # #965: and a file system over them, which GRUB entry 88 reads: ext_server mounts the disks
+  # of --queue-root, two of them whole, by their serial numbers, and of the second its
+  # partition, by its name (#967); the fourth's it is not to mount.  xfile_test writes on the
+  # second; musl_test asks of the root what it asks of the block server's; and what a sync of
+  # the third says, whose disk does not empty its own cache, is asked last.
   if(UROS_BUILD_MUSL)
     set(_BLKFS_MUSL_LINE "musl_test musl_test\n")
   else()
@@ -958,7 +959,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   endif()
   set(_BLKFS_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkfs.conf)
   file(GENERATE OUTPUT ${_BLKFS_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P serial:UROS-DISK2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:disk2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3 -P part:fourth:/mnt/disk1\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}

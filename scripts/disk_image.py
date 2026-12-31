@@ -3,23 +3,30 @@
 # SPDX-License-Identifier: MIT
 #
 # disk_image.py -- where the file system is on a disk's image, for the checks of what a
-# boot wrote (xfile-verify.py, ext2-times-check.py), and a partition made a disk of its own:
+# boot wrote (xfile-verify.py, ext2-times-check.py), and a partition made a disk of its own,
+# or a file system made a partition (run-x86_64.sh --queue-root, #965, #967):
 #
 #   scripts/disk_image.py first-partition IMAGE OUT
+#   scripts/disk_image.py in-a-gpt FILESYSTEM OUT uros|linux NAME
 #
-# writes what the first partition of IMAGE holds to OUT, which is then a whole disk with a
-# file system and no table (run-x86_64.sh --queue-root, #965);
+# The first writes what the first partition of IMAGE holds to OUT, which is then a whole disk
+# with a file system and no table.  The second makes OUT a disk with a GPT that sfdisk writes,
+# whose one partition, of Uros's type or of Linux's, is what FILESYSTEM holds.
 #
 #   scripts/disk_image.py ext2-partitions IMAGE...
 #
 # prints how many partitions of those disks, between them, hold an ext2 file system: what the
 # block server's read-back must find on them (disks-attached.sh, #1125).
 
+import os
 import struct
+import subprocess
 import sys
 
 SECTOR = 512
 EXT2_SUPER_MAGIC = 0xEF53
+TYPES = {"uros": "7f12d6f7-a523-48bb-b52c-4902db1c0058",
+         "linux": "0fc63daf-8483-4772-8e79-3d69d8477de4"}
 
 
 def ext2_partitions(image):
@@ -40,12 +47,17 @@ def ext2_partitions(image):
 
 
 def first_partition(image):
-    """Where the first partition of a disk with an MBR begins and how long it is, in
-    sectors; None where there is no table, or nothing in its first entry."""
+    """Where the first partition of a disk begins and how long it is, in sectors, by its
+    GPT or its MBR; None where there is no table, or nothing in its first entry."""
     with open(image, "rb") as f:
         mbr = f.read(SECTOR)
-    if len(mbr) != SECTOR or mbr[510:512] != b"\x55\xaa":
-        return None
+        if len(mbr) != SECTOR or mbr[510:512] != b"\x55\xaa":
+            return None
+        if mbr[446 + 4] == 0xee:
+            header = f.read(SECTOR)
+            f.seek(struct.unpack_from("<Q", header, 72)[0] * SECTOR)
+            first, last = struct.unpack_from("<QQ", f.read(128), 32)
+            return (first, last - first + 1) if first else None
     start, count = struct.unpack_from("<II", mbr, 446 + 8)
     return (start, count) if count else None
 
@@ -78,12 +90,34 @@ def copy_out(image, start, count, out):
     return True
 
 
+def in_a_gpt(fs, out, kind, name):
+    size = os.path.getsize(fs)
+    with open(out, "wb") as f:
+        f.truncate(2048 * SECTOR + size + 1024 * 1024)
+    r = subprocess.run(["sfdisk", "--quiet", "--no-reread", out], capture_output=True, text=True,
+                       input=f'label: gpt\nstart=2048, size={size // SECTOR}, type={TYPES[kind]}, name="{name}"\n')
+    if r.returncode != 0:
+        print(f"disk_image.py: sfdisk made no table on {out}: {r.stderr.strip()[-300:]}", file=sys.stderr)
+        return 1
+    # What is not zero, so that a large one takes no more room than it did.
+    with open(fs, "rb") as src, open(out, "r+b") as dst:
+        for at in range(0, size, 1 << 20):
+            chunk = src.read(1 << 20)
+            if chunk.strip(b"\0"):
+                dst.seek(2048 * SECTOR + at)
+                dst.write(chunk)
+    return 0
+
+
 def main(argv):
     if len(argv) > 1 and argv[1] == "ext2-partitions":
         print(sum(ext2_partitions(image) for image in argv[2:]))
         return 0
+    if len(argv) == 6 and argv[1] == "in-a-gpt" and argv[4] in TYPES:
+        return in_a_gpt(*argv[2:])
     if len(argv) != 4 or argv[1] != "first-partition":
         print("usage: disk_image.py first-partition IMAGE OUT\n"
+              "       disk_image.py in-a-gpt FILESYSTEM OUT uros|linux NAME\n"
               "       disk_image.py ext2-partitions IMAGE...", file=sys.stderr)
         return 2
     part = first_partition(argv[2])

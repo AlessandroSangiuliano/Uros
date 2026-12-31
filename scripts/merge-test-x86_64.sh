@@ -223,7 +223,8 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             host reads on those disks after the boot, where another system's
 #             partitions are what they were (#967)
 #   blkfs     the harness's verdict, of entry 88's blkfs.conf: ext_server has the
-#             three disks of --queue-root by their queues, "/" among them, and
+#             disks of --queue-root by their queues, "/" among them and one of them
+#             a partition, but for the last, that it is not to mount (#967), and
 #             xfile_test wrote on the second, was told of the third that a sync
 #             of it had not reached the disk, and was asked both -- where a disk
 #             is not mounted it says NOT ASKED, and "harness" would pass it (#965)
@@ -1427,7 +1428,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aq '^volume-disks: what volume_test wrote, .*: there' "$f" &&
 		NOTE="volume_test: 10 of 10 arms passed; other systems' partitions as they were" ;;
 	blkfs)	harness_ended "$h" &&
-		[ "$(grep -acE "^blk: 'serial:UROS-(ROOT|DISK2|DISK3)' is open .* by its queue" "$f")" = 3 ] &&
+		[ "$(grep -acE "^blk: '(serial:UROS-(ROOT|DISK3)|part:disk2)' is open .* by its queue" "$f")" = 3 ] &&
+		grep -aqE "^ext2: part:fourth (has 5120 MiB, .* not mounted|is another system's, and is not mounted)" "$f" &&
 		grep -aq 'ext2: mount registered at "/"' "$f" &&
 		grep -aqE 'xfile_write: ([0-9]+) of \1 arms passed' "$f" &&
 		grep -aqE 'xfile_unkept: ([0-9]+) of \1 arms passed' "$f" &&

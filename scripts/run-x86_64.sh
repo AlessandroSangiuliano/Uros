@@ -2143,14 +2143,17 @@ while :; do
 		VOLUME_DISKS=1
 		shift ;;
 	--queue-root)
-		# #965: three disks that are a file system each, whole and with no
-		# partition table, for ext_server to mount off chora's drivers by
-		# their serial numbers (entry 88).  UROS-ROOT holds what the boot's
-		# AHCI disk has in its first partition, and is where this option
-		# says: `ahci', on a controller of its own, or `virtio'.  The other
-		# two are by the other: UROS-DISK2, which xfile_test writes on and
-		# the host reads back, and UROS-DISK3, which refuses to write out
-		# its own cache.
+		# #965: disks for ext_server to mount off chora's drivers (entry 88).
+		# UROS-ROOT holds what the boot's AHCI disk has in its first partition,
+		# and is where this option says: `ahci', on a controller of its own, or
+		# `virtio'.  The others are by the other: UROS-DISK2, which xfile_test
+		# writes on and the host reads back, and UROS-DISK3, which refuses to
+		# write out its own cache.  The first and the last are a file system
+		# each, whole and with no table, found by their serial numbers; the
+		# second's is in a partition, found by its name (#967).  And in one of a
+		# fourth there is what ext_server is not to mount: with `ahci' a file
+		# system of 5 GiB, more than it reaches (#725), and with `virtio' one
+		# whose partition is of Linux's type.
 		QUEUE_ROOT=${2:-}
 		case $QUEUE_ROOT in
 		ahci|virtio)	shift 2 ;;
@@ -2965,19 +2968,29 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	python3 "$REPO/scripts/disk_image.py" first-partition \
 		"$DISKDIR/disk-x86_64-ahci.img" "$DISKDIR/queue-root.img" &&
 	python3 "$REPO/scripts/disk_image.py" first-partition \
-		"$AHCI_DISK2" "$DISKDIR/queue-disk2.img" &&
-	cp "$DISKDIR/queue-disk2.img" "$DISKDIR/queue-disk3.img" || {
+		"$AHCI_DISK2" "$DISKDIR/queue-disk3.img" &&
+	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros disk2 &&
+	case $QUEUE_ROOT in
+	ahci)	rm -f "$DISKDIR/queue-fourth.fs" && truncate -s 5G "$DISKDIR/queue-fourth.fs" &&
+		mke2fs -q -F -t ext2 -b 4096 -N 4096 "$DISKDIR/queue-fourth.fs" &&
+		python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+			"$DISKDIR/queue-fourth.fs" "$DISKDIR/queue-fourth.img" uros fourth &&
+		rm -f "$DISKDIR/queue-fourth.fs" ;;
+	*)	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+			"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-fourth.img" linux fourth ;;
+	esac || {
 		echo "run-x86_64.sh: the file systems' disks could not be made in $DISKDIR (#965)" >&2
 		exit 2
 	}
 	PROBE_ARGS="$PROBE_ARGS
 	-device ich9-ahci,id=queue1"
 	n=0
-	for disk in root disk2 disk3; do
+	for disk in root disk2 disk3 fourth; do
 		img=$DISKDIR/queue-$disk.img
 		[ $disk = disk3 ] && img=blkdebug:$DISKDIR/queue-unkept.conf:$img
 		case $QUEUE_ROOT$n in
-		ahci0|virtio[12])	dev=ide-hd,bus=queue1.$n ;;
+		ahci0|virtio[123])	dev=ide-hd,bus=queue1.$n ;;
 		*)			dev=virtio-blk-pci,disable-legacy=on,iommu_platform=on ;;
 		esac
 		PROBE_ARGS="$PROBE_ARGS
