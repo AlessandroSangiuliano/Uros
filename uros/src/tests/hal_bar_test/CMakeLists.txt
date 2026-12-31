@@ -6,6 +6,7 @@ project(hal_bar_test C)
 #
 # Two MIG clients and no server half: this program asks the HAL for the
 # registry and asks the kernel to map a physical range, and answers nothing.
+# And libcap, for the capability with which it claims the card it maps (#1125).
 #
 # ⚠️ add_mig_userland and NOT scripts/mig, for the reason cap_test's file
 # gives: that wrapper routes -target to the C preprocessor, and migcom then
@@ -65,6 +66,8 @@ target_include_directories(hal_bar_test_server PRIVATE
   ${CMAKE_SOURCE_DIR}/src/servers/hal_server
   ${CMAKE_SOURCE_DIR}/src/lib/libpci
   ${_HB_OUT}
+  ${CMAKE_BINARY_DIR}/generated                  # cap_server.h, libcap's
+  ${CMAKE_SOURCE_DIR}/src/lib/libcap
   ${CMAKE_SOURCE_DIR}/uapi
   ${CMAKE_SOURCE_DIR}/src/lib/libpthreads
   ${CMAKE_BINARY_DIR}/generated/include
@@ -78,9 +81,11 @@ target_link_libraries(hal_bar_test_server PRIVATE
   -Wl,--start-group
   libpthreads
   libnetname
+  libcap
   libmach
   -Wl,--end-group
 )
+add_dependencies(hal_bar_test_server libmach libpthreads libcap libnetname)
 
 target_link_options(hal_bar_test_server PRIVATE
   ${UROS_ARCH_FLAGS} -static -nostdlib
@@ -92,3 +97,22 @@ set_target_properties(hal_bar_test_server PROPERTIES
   OUTPUT_NAME "hal_bar_test"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/sbin"
 )
+
+# #1125: its manifest, which the x86-64 bundle carries as hal_bar_test.cmf.
+# i386 maps nothing above four gigabytes, and claims nothing.
+set(HB_MANIFEST_OUT
+  "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/hal_bar_test.cmf")
+
+add_custom_command(
+  OUTPUT ${HB_MANIFEST_OUT}
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+          "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests"
+  COMMAND $<TARGET_FILE:mkmanifest> -o ${HB_MANIFEST_OUT}
+          ${CMAKE_CURRENT_SOURCE_DIR}/hal_bar_test.manifest
+  DEPENDS mkmanifest ${CMAKE_CURRENT_SOURCE_DIR}/hal_bar_test.manifest
+  COMMENT "mkmanifest: hal_bar_test.manifest -> hal_bar_test.cmf"
+  VERBATIM
+)
+
+add_custom_target(hal_bar_test_manifest ALL DEPENDS ${HB_MANIFEST_OUT})
+add_dependencies(hal_bar_test_server hal_bar_test_manifest)

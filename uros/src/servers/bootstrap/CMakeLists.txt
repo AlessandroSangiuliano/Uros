@@ -844,6 +844,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #499: fb_test may claim one function, the display device, and map it.
   set(_FB_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fb_test.cmf")
+  # #1125: hal_bar_test may claim the card that --high-bar puts above 4 GiB.
+  set(_HAL_BAR_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/hal_bar_test.cmf")
   # #970: display_test may present on a device's display, through its module.
   set(_DISPLAY_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/display_test.cmf")
@@ -986,6 +989,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pci_group_test.cmf:${_PCIGROUP_CMF}
             dma_stop_test.cmf:${_DMASTOP_CMF}
             fb_test.cmf:${_FB_TEST_CMF}
+            hal_bar_test.cmf:${_HAL_BAR_CMF}
             display_test.cmf:${_DISPLAY_TEST_CMF}
             name_server:${_SBIN}/name_server
             netname_test:${_SBIN}/netname_test
@@ -1138,6 +1142,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     DEPENDS mkbundle ${_CAPTEST_CMF} ${_DMARECLAIM_CMF} ${_BDS_CMF}
             ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_IRQ_CMF} ${_EXT_CMF}
             ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF} ${_FB_TEST_CMF} ${_DISPLAY_TEST_CMF}
+            ${_HAL_BAR_CMF}
             name_server_bin netname_test_bin boot_ports_test_bin irq_claim_test_bin
             dma_reclaim_test_server cap_server_bin pthread_test_server
             cap_test_server dl_test_bin fault_test_bin fperr_test_bin act_test_bin cow_test_bin hal_server hal_pci_scan_module

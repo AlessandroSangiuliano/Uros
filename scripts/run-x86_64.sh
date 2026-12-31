@@ -7,7 +7,7 @@
 # ISO on -cdrom, with a separate data disk beside it; it is now the disk
 # itself, which is the whole of what QEMU is handed (#520).
 #
-# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [--q35] [seconds] [qemu args...]
+# Usage: run-x86_64.sh [--iommu intel|amd|intel-eim|amd-xt|amd-xt-notrans] [--hpet fsb] [--entry N] [--kvm|--tcg] [--socket1-cpu] [--no-pit] [--q35] [--high-bar] [seconds] [qemu args...]
 #   run-x86_64.sh
 #   run-x86_64.sh 30 -smp 4
 #   run-x86_64.sh 20 -cpu max -m 2G
@@ -1334,7 +1334,7 @@ must_report 'blk: read-back self-test on' 'blk: read back [0-9]* partition(s), [
 	"the block server's read-back"
 
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
-	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
+	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for the HAL'"'"'s name, for ten seconds at most for the name and for the answer of the task beside it, and for two for a line to be on the screen (#1125), so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
 # #1024: time_test's count ends entry 78's run, time.conf's last line, and no
 # other list has it.
@@ -2042,6 +2042,7 @@ NIC_ARGS=""
 BOARD_ARGS=""
 NO_PIT=0
 Q35=0
+HIGH_BAR=0
 SOCKET1_CPU=0
 
 # Kept before the loop below eats them, so the conditions block can say how the
@@ -2191,6 +2192,14 @@ while :; do
 		# --no-pit is, so that the merge test can ask: a -machine goes
 		# after the seconds, and its rows' flags go before --entry.
 		Q35=1
+		shift ;;
+	--high-bar)
+		# #1125: a card with 2 GiB of memory, which the firmware has no
+		# room for below 4 GiB, for hal_bar_test's arms about an
+		# address of more than 32 bits.  The memory is a file of the
+		# host's, marked at both ends before the boot, so that what the
+		# test finds there it has not written itself.
+		HIGH_BAR=1
 		shift ;;
 	--edu2)
 		# #982: two of them, the same class twice, for
@@ -2944,6 +2953,16 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	done
 fi
 
+HIGH_BAR_ARGS=""
+if [ "$HIGH_BAR" = 1 ]; then
+	python3 -I "$REPO/scripts/high-bar-image.py" "$DISKDIR/high-bar.img" || {
+		echo "run-x86_64.sh: the memory of --high-bar's card could not be made in $DISKDIR (#1125)" >&2
+		exit 2
+	}
+	HIGH_BAR_ARGS="-object memory-backend-file,id=highbar0,size=2G,share=on,mem-path=$DISKDIR/high-bar.img"
+	HIGH_BAR_ARGS="$HIGH_BAR_ARGS -device ivshmem-plain,memdev=highbar0"
+fi
+
 # 🔴 AND EACH OF THEM MUST ATTACH, which nothing asked (#591): eight boots that
 # lost the AHCI controller were passed.  What this command line puts on the
 # board goes into the run's conditions, read off the arguments qemu is given
@@ -3062,7 +3081,7 @@ PIN=""
 # APICs of an earlier run under the same name would be read as this one's.
 rm -f "$LOG.walk.txt" "$LOG.lapic.txt"
 # shellcheck disable=SC2086
-$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $PROBE_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $TESTDEV_ARGS $PROBE_NET_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
+$PIN qemu-system-x86_64 $CPU_ARGS $MEM_ARGS $DISK_ARGS $PROBE_ARGS $IOMMU_ARGS $BOARD_ARGS $HPET_ARGS $EDU_ARGS $HIGH_BAR_ARGS $TESTDEV_ARGS $PROBE_NET_ARGS $SWITCH_ARGS $BRIDGE_ARGS $NIC_ARGS $KVM_ARGS $SOCKET1_ARGS "$@" \
 	-qmp "unix:$QMP_SOCK,server=on,wait=off" \
 	-nographic -serial mon:stdio -no-reboot > "$LOG" 2> "$QERR" &
 QPID=$!

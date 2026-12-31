@@ -21,9 +21,10 @@
  * The HIGH half needs a device placed above four gigabytes, and no board these
  * suites boot on puts one there by itself.  It is provided deliberately:
  *
- *	scripts/run-x86_64.sh --entry 14 120 -machine q35 \
- *	  -object memory-backend-ram,id=hm,size=2G \
- *	  -device ivshmem-plain,memdev=hm
+ *	scripts/run-x86_64.sh --q35 --high-bar --entry 14 120
+ *
+ * which adds QEMU's ivshmem-plain with two gigabytes of memory, a file of the
+ * host's (scripts/high-bar-image.py); the merge test has a row for it (#1125).
  *
  * 🔑 THAT CONFIGURATION FORCES THE PLACEMENT RATHER THAN HOPING FOR IT.  The
  * 32-bit PCI hole on these boards is about two gigabytes wide with several
@@ -45,20 +46,40 @@
  * four gigabytes for a thirty-two byte port range; a physical address
  * truncated to 32 bits yields a mapping that WORKS, of the wrong memory, until
  * the low four gigabytes are busy.  None of the three announces itself.
+ *
+ * 🔴 AND THE THIRD COULD PASS [11] AND [12] UNTIL #1125: they wrote a pattern
+ * through the mapping and read it back, which any memory does.  What tells the
+ * device's memory from another is what somebody else put there: the host marks
+ * the card's first and last page before the boot, and the two arms read the
+ * marks.
  */
 
 #include <stdio.h>
 #include <string.h>
 #include <mach.h>
 #include <mach/bootstrap.h>
+#include <mach/cap_types.h>
 #include <sa_mach.h>
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
+#include <libcap.h>			/* cap_request() */
 #include "hal_server.h"			/* struct hal_device_info */
 #include "hal.h"			/* the user half of hal.defs */
-#include "device_master.h"		/* device_mmio_map / _unmap */
+#include "device_master.h"		/* device_claim, device_mmio_map */
 
 #define MAX_DEVS	HAL_MAX_DEVICES
+
+/*
+ * The card of run-x86_64.sh --high-bar: QEMU's ivshmem (1af4:1110), of two
+ * gigabytes, and the mark at the start of its first page and of its last, the
+ * page's own place in the card's memory behind the two numbers
+ * (scripts/high-bar-image.py).  The size is asked too, --edu-pair putting an
+ * ivshmem on the board that nobody marks.
+ */
+#define	HIGH_BAR_CARD	0x11101AF4u
+#define	HIGH_BAR_SIZE	0x80000000ull
+#define	HIGH_BAR_MARK_0	0x534F5255u	/* "UROS" */
+#define	HIGH_BAR_MARK_1	1125u
 
 static struct hal_device_info	before[MAX_DEVS];
 static struct hal_device_info	after[MAX_DEVS];
@@ -322,6 +343,47 @@ check_rescan(int n_before)
 }
 
 /*
+ * Whether the page mapped at `page' is the one that the host marked as `at' in
+ * the card's memory; what is there instead is said.
+ */
+static int
+marked(const volatile uint32_t *page, uint64_t at)
+{
+	uint32_t	v[4];
+	int		i;
+
+	for (i = 0; i < 4; i++)
+		v[i] = page[i];
+	if (v[0] == HIGH_BAR_MARK_0 && v[1] == HIGH_BAR_MARK_1
+	    && v[2] == (uint32_t)at && v[3] == (uint32_t)(at >> 32))
+		return 1;
+	print_u64("hal_bar:   at ", at);
+	printf(" of the card's memory the host wrote %08x %08x and the place, "
+	       "and the mapping has %08x %08x %08x %08x\n", HIGH_BAR_MARK_0,
+	       HIGH_BAR_MARK_1, v[0], v[1], v[2], v[3]);
+	return 0;
+}
+
+/*
+ * The device is this task's from here to its end.  hal_bar_test.manifest says
+ * what for.
+ */
+static kern_return_t
+claim(const struct hal_device_info *dev)
+{
+	struct uros_cap	tok;
+	natural_t	bdf = dev->bus << 8 | dev->slot << 3 | dev->func;
+	kern_return_t	kr;
+
+	memset(&tok, 0, sizeof(tok));
+	kr = cap_request(RESOURCE_PCI_FUNCTION, bdf,
+			 CAP_OP_PCI_MMIO_MAP | CAP_OP_PCI_UNCONFINED, 0, &tok);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	return device_claim(my_device_port, bdf, (char *)&tok, sizeof(tok));
+}
+
+/*
  * ── The device above four gigabytes ──────────────────────────────────
  *
  * Returns 0 if there is none, in which case nothing here has run.
@@ -331,17 +393,20 @@ check_high_device(int n)
 {
 	const struct hal_device_info	*dev = NULL;
 	const struct pci_bar_region	*high = NULL;
-	const struct hal_device_info	*writable_dev = NULL;
-	const struct pci_bar_region	*writable = NULL;
 	vm_offset_t			buf = 0;
 	mach_msg_type_number_t		bytes = 0;
 	unsigned int			n_bars = 0;
 	kern_return_t			kr;
-	int				i, high_free = 0;
+	int				i, card = 0;
 	unsigned int			b;
 
 	/*
 	 * ── Which high region, and it is not "the first one" ─────────
+	 *
+	 * [6] to [8] read what the HAL says, and any region will do.  The rest
+	 * map one and write in it, and are asked of one device alone: the
+	 * harness's card, whose memory the host has marked and which nobody
+	 * drives.
 	 *
 	 * 🔴 THIS PROGRAM WROTE INTO THE BOOT DISK CONTROLLER'S REGISTERS, and it
 	 * did so with a guard in front of it.  The rule was "write only to a
@@ -350,52 +415,26 @@ check_high_device(int n)
 	 * the board that provides a high device, the two-gigabyte BAR pushes
 	 * virtio-blk's modern register aperture above four gigabytes too, and QEMU
 	 * marks that aperture prefetchable.  So the first high region belonged to
-	 * the disk we had booted from, and the guard said yes.
+	 * the disk we had booted from, and the guard said yes.  A memory
+	 * controller of another make, on a real machine, is the chipset's own.
 	 *
-	 * 🔑 THE DEVICE'S CLASS IS THE ANSWER THE FLAG WAS PRETENDING TO BE.  A
-	 * class 5 memory controller declares itself to BE memory; a mass storage
-	 * controller does not, whatever it marks its apertures.  And the second
-	 * half of the question is #513's: the HAL is asked whether anything is
-	 * DRIVING the device, because "this is memory" and "nobody is using it"
-	 * are two facts and only one of them is on the bus.
-	 *
-	 * ⚠️ Mapping is separated from writing rather than made conditional with
-	 * it.  A mapping that is never touched costs the device nothing, so the
-	 * arms about reaching a high address still run on whatever is up there;
-	 * only the pattern needs somewhere it is allowed to go.
-	 *
-	 * ⚠️ But since #511 the registers of a device that another task holds
-	 * map for nobody else, so a device that nobody drives comes first.  On a
-	 * board of 6 GiB the one high region was the disk's, and [9] called its
-	 * refusal WRONG (#417).
+	 * 🔴 AND SINCE #511 THE KERNEL MAPS A DEVICE'S REGISTERS FOR THE TASK
+	 * THAT HAS CLAIMED IT AND FOR NO OTHER.  This one claimed nothing, so
+	 * [9] was refused on every board that asked it, a free device's region
+	 * too -- and no entry put one up there, and nobody saw (#1125).
 	 */
 	for (i = 0; i < n; i++)
 		for (b = 0; b < before[i].n_bars; b++) {
-			unsigned int state = HAL_DEV_BOUND;
+			const struct pci_bar_region *r = &before[i].bars[b];
+			int	its = before[i].vendor_device == HIGH_BAR_CARD
+				      && r->size == HIGH_BAR_SIZE;
 
-			if (before[i].bars[b].base <= 0xFFFFFFFFull)
+			if (r->base <= 0xFFFFFFFFull)
 				continue;
-
-			if (hal_get_device_state(hal_port, before[i].bus,
-						 before[i].slot, before[i].func,
-						 &state) != KERN_SUCCESS)
-				state = HAL_DEV_BOUND;
-
-			if (high == NULL ||
-			    (!high_free && state == HAL_DEV_UNCLAIMED)) {
+			if (high == NULL || (!card && its)) {
 				dev = &before[i];
-				high = &before[i].bars[b];
-				high_free = state == HAL_DEV_UNCLAIMED;
-			}
-
-			if (state != HAL_DEV_UNCLAIMED ||
-			    PCI_CLASS_OF(before[i].class_rev)
-			    != PCI_CLASS_MEMORY)
-				continue;
-
-			if (writable == NULL) {
-				writable_dev = &before[i];
-				writable = &before[i].bars[b];
+				high = r;
+				card = its;
 			}
 		}
 
@@ -406,14 +445,7 @@ check_high_device(int n)
 	       dev->bus, dev->slot, dev->func, high->slot);
 	print_u64("base=", high->base);
 	print_u64("  size=", high->size);
-	printf("\n");
-
-	if (writable != NULL)
-		printf("hal_bar: %02u:%02u.%u bar%u is a RAM controller's, and "
-		       "the HAL says nobody is driving it — that is the one "
-		       "this writes through\n",
-		       writable_dev->bus, writable_dev->slot,
-		       writable_dev->func, writable->slot);
+	printf("%s\n", card ? ", the harness's card" : "");
 
 	/*
 	 * [6] It took two slots, and the slot after it is NOT a region of its
@@ -494,10 +526,18 @@ check_high_device(int n)
 		return 1;
 	}
 
-	if (!high_free) {
-		printf("hal_bar: [9] to [12] NOT ASKED -- every region above four "
-		       "gigabytes is a device's that another task drives, and "
-		       "maps for that task alone (#511)\n");
+	if (!card) {
+		printf("hal_bar: [9] to [12] NOT ASKED -- no region above four "
+		       "gigabytes is the card's that run-x86_64.sh --high-bar "
+		       "puts on the board, and this maps no other device's\n");
+		return 1;
+	}
+
+	kr = claim(dev);
+	if (kr != KERN_SUCCESS) {
+		printf("hal_bar: the claim of the card answered 0x%x\n", kr);
+		arm("[9] the region maps", 0, "the kernel maps it for the task "
+		    "that has claimed the card, and this one could not");
 		return 1;
 	}
 
@@ -517,20 +557,16 @@ check_high_device(int n)
 		printf("hal_bar: mapped at uva=%p\n", (void *)uva);
 
 		/*
-		 * [10] The mapping reaches the device.
+		 * [11] and [12] The mapping reaches the device.
 		 *
-		 * 🔴 THIS IS THE ARM THE TRUNCATION DEFECT FAILS.  A physical
+		 * 🔴 THESE ARE THE ARMS THE TRUNCATION DEFECT FAILS.  A physical
 		 * address narrowed to 32 bits still MAPS -- vm_map_enter finds
 		 * a hole and pmap_enter installs a page -- and what it maps is
-		 * whatever lives at the bottom 32 bits of the address, which on
-		 * this machine is ordinary RAM.  Every return code is success.
-		 * Only reading back a pattern through the mapping can tell the
-		 * two apart, and only if the pattern is written through it.
-		 *
-		 * ⚠️ Through the region chosen above, which may not be the one
-		 * just mapped.  See the note on the search: the first high
-		 * region on the board that provides one belongs to the disk
-		 * this booted from.
+		 * whatever lives at the lower 32 bits of the address, which are
+		 * two gigabytes here: the machine's own memory, where it has
+		 * more.  Every return code is success, and a pattern written
+		 * through it reads back.  Only what was there before, put there
+		 * by somebody else, tells the two apart.
 		 */
 		kr = device_mmio_unmap(my_device_port, uva, page,
 				       mach_task_self());
@@ -538,70 +574,48 @@ check_high_device(int n)
 		    "device_mmio_unmap could not be given back the address it "
 		    "handed out");
 
-		if (writable == NULL) {
-			printf("hal_bar: no high region belongs to a RAM "
-			       "controller nobody is driving, so nothing is "
-			       "written through one — the pattern arms did not "
-			       "run\n");
-			return 1;
-		}
-
-		kr = device_mmio_map(my_device_port,
-				     (vm_address_t)writable->base,
+		kr = device_mmio_map(my_device_port, (vm_address_t)high->base,
 				     page, mach_task_self(), &uva);
 		if (kr != KERN_SUCCESS) {
-			arm("[11] what is written through the mapping reads "
-			    "back", 0, "the region that may be written would "
-			    "not map");
+			arm("[11] the region's first page is the one the host "
+			    "marked", 0, "it would not map");
 			return 1;
 		}
 
 		{
 			volatile uint32_t *w = (volatile uint32_t *)uva;
 			uint32_t	pattern = 0x5A3C96E1u;
-			uint32_t	readback;
+			uint64_t	last = high->size - page;
+			int		mark = marked(w, 0);
 
-			w[0] = pattern;
-			w[1] = ~pattern;
-			readback = w[0];
+			/* Behind the mark, which the next boot's host makes. */
+			w[4] = pattern;
+			w[5] = ~pattern;
+			arm("[11] the region's first page is the one the host "
+			    "marked", mark && w[4] == pattern
+			    && w[5] == ~pattern, mark
+			    ? "what is written behind the mark does not read "
+			      "back"
+			    : "the mapping succeeded and does not reach the "
+			      "memory the device answers for");
 
-			arm("[11] what is written through the mapping reads "
-			    "back", readback == pattern && w[1] == ~pattern,
-			    "the mapping succeeded and does not reach the "
-			    "memory the device answers for");
-
-			/*
-			 * [12] The far end of the region is a different page.
-			 * A truncated base would put both mappings inside the
-			 * low four gigabytes, where they can land on the same
-			 * RAM; the two patterns would then overwrite each
-			 * other.
-			 */
-			if (writable->size > page) {
-				kr = device_mmio_map(my_device_port,
-					(vm_address_t)(writable->base
-						       + writable->size - page),
-					page, mach_task_self(), &uva_far);
-				if (kr == KERN_SUCCESS) {
-					volatile uint32_t *f =
-						(volatile uint32_t *)uva_far;
-
-					f[0] = 0xC0FFEE00u;
-					arm("[12] the far end of the region is "
-					    "somewhere else",
-					    f[0] == 0xC0FFEE00u
-					    && w[0] == pattern,
-					    "writing at the end of the region "
-					    "changed what is at its start");
-					(void) device_mmio_unmap(my_device_port,
-						uva_far, page,
-						mach_task_self());
-				} else {
-					arm("[12] the far end of the region is "
-					    "somewhere else", 0,
-					    "the last page of the region would "
-					    "not map");
-				}
+			/* [12] And its last, whose place needs 64 bits too. */
+			kr = device_mmio_map(my_device_port,
+					     (vm_address_t)(high->base
+							    + last),
+					     page, mach_task_self(), &uva_far);
+			if (kr == KERN_SUCCESS) {
+				arm("[12] and its last page the one the host "
+				    "marked there",
+				    marked((volatile uint32_t *)uva_far, last),
+				    "the mapping of the region's end succeeded "
+				    "and is of something else");
+				(void) device_mmio_unmap(my_device_port,
+							 uva_far, page,
+							 mach_task_self());
+			} else {
+				arm("[12] and its last page the one the host "
+				    "marked there", 0, "it would not map");
 			}
 		}
 
