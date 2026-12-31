@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1120
+Takes out: run-x86_64.sh's own answer to a disk that make-disk-x86_64.sh could not make: under set -e the failure ends the script with status 1 again, the one of a boot that the kernel failed, and with nothing said of a boot not made.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: toolsdisk
+Expect: lifecycle: toolsdisk run-x86_64\.sh: .* -- WRONG
+Note: nothing is booted, in either arm: make-disk-x86_64.sh refuses the disk, UROS_GRUB_I386_PC naming no GRUB.
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index ad7ff6468..ed2af3737 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -2824,12 +2824,12 @@ if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
+ 		exit 2
+ 	fi
+ 	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img" \
+-		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
++		"$REPO/scripts/make-disk-x86_64.sh" >&2
+ elif [ -n "$SLOT" ]; then
+ 	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img $DISKDIR/disk-x86_64-ahci2.img" \
+-		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
++		"$REPO/scripts/make-disk-x86_64.sh" >&2
+ else
+-	"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
++	"$REPO/scripts/make-disk-x86_64.sh" >&2
+ fi
+ 
+ # 🔴 `bootindex' on both, because with two disks the boot device stops being

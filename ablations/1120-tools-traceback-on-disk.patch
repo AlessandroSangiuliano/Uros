@@ -5,7 +5,7 @@ Script: scripts/harness-lifecycle-check.sh
 Script: --only
 Script: toolsdisk
 Expect: lifecycle: toolsdisk [a-z0-9_.-]+: .* -- WRONG
-Note: toolsdisk boots nothing: each tool is refused its disk by make-disk-x86_64.sh, UROS_GRUB_I386_PC naming no GRUB, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 6 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm each tool ends in a traceback, exit 1, and says WRONG.
+Note: toolsdisk boots nothing: each tool is refused its disk by make-disk-x86_64.sh, UROS_GRUB_I386_PC naming no GRUB, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 7 PASS, 0 WRONG, 0 NOT ASKED", the harness itself being the seventh; in the ablated arm each tool ends in a traceback, exit 1, and says WRONG.
 
 diff --git a/scripts/char-roundtrip.py b/scripts/char-roundtrip.py
 index 9f9e2d2e1..bec4a3a71 100755
