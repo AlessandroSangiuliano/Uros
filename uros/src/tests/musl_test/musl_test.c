@@ -3599,10 +3599,13 @@ arm_waitid(void)
  * written to a pipe it inherited across the exec, and not 3 s after it
  * began.  At one processor under KVM on GitHub's runners an exec took longer
  * than the 3 s, the old image's thread took the child's report before it was
- * gone, and the arm said WRONG of a tree that did nothing wrong.  A child
- * whose pipe closed with no byte on it ends with WGONE_UNTOLD, before the
- * new image ran, and the arm is NOT ASKED: the order it asks about did not
- * happen.  run_bounded()'s 30 s bound the whole.
+ * gone, and the arm said WRONG of a tree that did nothing wrong.
+ * run_bounded()'s 30 s bound the whole.
+ *
+ * #1123: this program has the pipe's one write end, and the exec is to bring it
+ * across.  So a child whose pipe closed with no byte on it, WGONE_UNTOLD, and a
+ * new image whose write is refused, are both a write end that the exec lost,
+ * and WRONG: the arm said NOT ASKED of them, as if the child had been early.
  *
  * #1051: the old image's wait stood after the hand-off, until its task
  * died, and a report sent to it in that time went with the task, the child
@@ -3665,7 +3668,7 @@ wait_gone_run(void)
 }
 
 /* The new image: tells the child to end, then waits for it.  0 found, 1 not
- * found, 2 ended before it was told: NOT ASKED. */
+ * found, 2 the pipe's write end did not come across the exec. */
 static int
 as_waitgone_child(const char *arg, const char *wfd)
 {
@@ -3681,11 +3684,11 @@ as_waitgone_child(const char *arg, const char *wfd)
 	       told ? "told to end"
 	       : "NOT told, the write on its pipe refused",
 	       (int)pid, (int)got, (unsigned)st);
-	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_TOLD)
-		return 0;
-	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_UNTOLD)
+	if (!told || (got == pid && WIFEXITED(st) &&
+		      WEXITSTATUS(st) == WGONE_UNTOLD))
 		return 2;
-	return 1;
+	return got == pid && WIFEXITED(st) &&
+	       WEXITSTATUS(st) == WGONE_TOLD ? 0 : 1;
 }
 
 static void
@@ -3698,17 +3701,12 @@ arm_wait_gone(void)
 	r = run_bounded(wait_gone_run, 30);
 	if (bounded_fork_refused(40, r))
 		return;
-	if (r == 2) {
-		not_asked(40, "the child's pipe closed with no byte on it, so it "
-			  "ended before the new image was running: the exec came "
-			  "after the child, not before (#1036)");
-		return;
-	}
 	verdict(40, r == 0, "a waiting thread gone with an exec, and the new "
 		"image's wait answered %d: %s", r,
 		/* not judged here (#839) */
 		r == 0 ? "it found the child's exit"
 		: r == 1 ? "it did NOT find the child's exit"
+		: r == 2 ? "the pipe's write end did not cross the exec (#1123)"
 		: r == 65 ? "no thread could be made"
 		: r == 66 ? "the exec failed"
 		: r == 67 ? "no pipe could be made" : "it did not end in 30 s");
