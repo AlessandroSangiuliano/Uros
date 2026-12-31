@@ -8,16 +8,16 @@ Note: its Option: makes each arm's build a release one, whatever the reference: 
 Expect: census-release: 14: .* -- WRONG
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 04909bf3c..f9b809e4a 100644
+index c97020b62..03a70b24d 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -908,8 +908,7 @@ quiet_census_pass(int mycpu)
+@@ -1541,8 +1541,7 @@ quiet_census_pass(int mycpu)
  	if (mycpu != QUIET_CPU)
- 		return;
+ 		return 0;
  #if	!UROS_DEVELOPMENT
 -	if (!census_release_asked())
--		return;
+-		return 0;
 +	(void) census_release_asked();
  #endif
  	if (quiet_said)
- 		return;
+ 		return quiet_census_piece();

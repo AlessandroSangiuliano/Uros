@@ -313,8 +313,8 @@ extern void safe_gets(
 extern void cnputc(char);
 
 /*
- * The three the console needs once a byte is not written in the caller's
- * thread (#567).  A target whose console is synchronous answers all three
+ * The two the console needs once a byte is not written in the caller's
+ * thread (#567).  A target whose console is synchronous answers both
  * with nothing, and says so where it does.
  *
  *   cnasync(TRUE)   the kernel's own printf stops writing the wire in the
@@ -323,13 +323,11 @@ extern void cnputc(char);
  *   cnasync(FALSE)  the way down: stop buffering, AND get out what is
  *                   already buffered.  panic(), the debugger, halt_all_cpus.
  *   cnflush()       get out what is buffered, waiting for the device.  What
- *                   printf() calls once it has let printf_lock go.
- *   cndrain()       get out what the device will take right now, without
- *                   waiting.  The clock tick and the idle loop.
+ *                   printf() calls once it has let printf_lock go.  What it
+ *                   leaves, machine_idle() hands over.
  */
 extern void cnasync(boolean_t on);
 extern void cnflush(void);
-extern void cndrain(void);
 
 extern int cngetc(void);
 

@@ -6,7 +6,7 @@ Premise: quiet_census: \[widen\] the walk's line held [0-9]+ ms, until cpu 0's r
 Note: the hold is waited out by the TSC on the walk's processor, with the processor set's lock held, so cpu 0's full census, which only tries that lock, is put off while it lasts; a report that never comes in 2 s is said NOT ASKED, and the fixed boot then lacks its premise
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index 59e170606..e2cb4fa6e 100644
+index c97020b62..ba7ed9185 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 @@ -61,6 +61,8 @@
@@ -18,7 +18,7 @@ index 59e170606..e2cb4fa6e 100644
  
  /*
   * How long "quiet" is: QUIET_CENSUS_SECS in which the boot processor had
-@@ -532,6 +534,66 @@ census_stack(thread_t th)
+@@ -537,6 +539,68 @@ census_stack(thread_t th)
  static const mutex_t	*census_watch;
  static unsigned int	 census_watched;
  
@@ -37,7 +37,9 @@ index 59e170606..e2cb4fa6e 100644
 +{
 +	char		before[64];
 +	unsigned	len = census_len, k, i;
-+	unsigned long	asked = census_widen_reports;
++	/* A whole one: another after the one that is under way (#849). */
++	unsigned long	asked = census_widen_reports +
++				(quiet_report_piece != QUIET_REPORT_PIECES);
 +	uint64_t	hz = tsc_hz(), t0 = rdtsc(), last = 0, now, ms;
 +	int		came = 0, same = 1;
 +
@@ -50,7 +52,7 @@ index 59e170606..e2cb4fa6e 100644
 +	for (i = 0; i < k; i++)
 +		before[i] = census_line[i];
 +	while ((now = rdtsc()) - t0 < 2 * hz) {
-+		if (census_widen_reports != asked) {
++		if ((long) (census_widen_reports - asked) > 0) {
 +			came = 1;
 +			break;
 +		}
@@ -85,9 +87,9 @@ index 59e170606..e2cb4fa6e 100644
  /*
   * The census's walk: every thread of the processor set, a line each, then who
   * is on each processor.  Answers how many threads it listed.
-@@ -570,6 +632,10 @@ census_threads(void)
- 		event_t		ev;
- 
+@@ -585,6 +649,10 @@ census_threads(int next)
+ 		if (next && th->census_listed)
+ 			continue;
  		census_add("quiet_census:   th=%p state=%#x", th, th->state);
 +		if (census_watch != 0 && !census_widen_held) {
 +			census_widen_held = 1;	/* 1161-widen-walk-held-in-a-line */
@@ -96,11 +98,12 @@ index 59e170606..e2cb4fa6e 100644
  		census_state(th->state);
  		/*
  		 * #561: does this thread's vector state travel with it?  A
-@@ -1271,6 +1337,7 @@ quiet_census_pass(int mycpu)
- 		quiet_deferrals_so_far(1);
- 		quiet_timer_losses_so_far(1);
- 		quiet_backstop_so_far(1);
-+		census_widen_reports++;	/* 1161-widen-walk-held-in-a-line */
+@@ -1600,6 +1668,8 @@ quiet_census_pass(int mycpu)
+ 	}
+ 	if (quiet_report_piece < QUIET_REPORT_PIECES) {
+ 		quiet_report();
++		if (quiet_report_piece == QUIET_REPORT_PIECES)
++			census_widen_reports++;	/* 1161-widen-walk-held-in-a-line */
+ 		return 1;
  	}
  
- 	if (quiet_us < QUIET_US)

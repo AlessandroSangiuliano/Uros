@@ -21,6 +21,7 @@
 #include <kern/cpu_data.h>	/* #1147: a painter is not preempted */
 #include <kern/cpu_number.h>	/* #1147: and is this processor */
 #include <kern/misc_protos.h>	/* #666: delay() */
+#include <power_save.h>		/* #849: an idle processor's painter */
 #include <uros_development.h>	/* #1109: UROS_DEVELOPMENT, or it reads as 0 */
 
 #define FONT_W		8
@@ -488,10 +489,18 @@ static int fbcons_to_paint(void)
 	return fb_dark == 0 && fbcons_marked();
 }
 
+/* A painter at work looks at the marks once more when it lets go. */
+int fbcons_owes(void)
+{
+	return fb_ready && fb_painter == 0 && fbcons_to_paint();
+}
+
 /*
  * One row, drawn where the panel differs from the grid (#1147).  Zero when the
  * display stopped decoding before its end (#1109): the cells drawn are, and the
- * others are as they were -- a stale row stale again, every cell of it.
+ * others are as they were -- a stale row stale again, every cell of it.  And
+ * when the painter is an idle processor's, and that one has a thread to run
+ * (#849): it looks before each glyph, one of which has cost 2.8 ms.
  */
 static int fbcons_paint_row(unsigned r)
 {
@@ -507,12 +516,13 @@ static int fbcons_paint_row(unsigned r)
 		want = grid[i];
 		if (!all && want == fb_shown[i])
 			continue;
-		if (!paint_cell(want, c, r)) {
+		if (machine_idle_wanted() || !paint_cell(want, c, r)) {
 			if (all)
 				(void) atomic_test_and_set_bit(&fb_stale[r / 64],
 							       r % 64);
 			return 0;
 		}
+		machine_idle_piece();
 		fb_shown[i] = want;
 	}
 	return 1;
@@ -528,7 +538,8 @@ static int fbcons_paint_row(unsigned r)
  * and the scroll's own marks draw it again.
  *
  * #1109: a row the display stopped decoding in, and those after it, are marked
- * again as they were found, before the painter lets go of the flag.
+ * again as they were found, before the painter lets go of the flag.  So is one
+ * that an idle processor's painter leaves for a thread (#849).
  */
 static void fbcons_paint_rows(void)
 {
@@ -642,7 +653,7 @@ static void fbcons_paint_as(int how)
 		if (held < 0)
 			break;
 		(void) atomic_swap32(&fb_painter, 0);
-		if (!fbcons_to_paint())
+		if (!fbcons_to_paint() || machine_idle_wanted())
 			break;
 		how = FBCONS_PAINT_TRY;
 	}
@@ -679,6 +690,18 @@ static void fbcons_repaint(int how)
 	fbcons_mark(fb_dirty);
 	fbcons_paint_as(how);
 }
+
+#if	UROS_DEVELOPMENT
+void fbcons_forget_rows(unsigned rows)
+{
+	unsigned r;
+
+	for (r = 0; r < rows && r < fb_rows; r++) {
+		(void) atomic_test_and_set_bit(&fb_stale[r / 64], r % 64);
+		(void) atomic_test_and_set_bit(&fb_dirty[r / 64], r % 64);
+	}
+}
+#endif
 
 /* Raise the flag, and wait out the draws that began before it (#499). */
 static void fbcons_stop_drawing(void)

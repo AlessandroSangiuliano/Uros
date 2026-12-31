@@ -6,7 +6,7 @@ Premise: clock_event: \[widen\] the RTC's beats held back until 1200 ms after th
 Note: one processor, where the tests keep the boot processor busy, so that it looks at the backstop a hundred times a second and judges it: a look long after the one before judges nothing
 
 diff --git a/uros/src/mach_kernel/x86_64/time/backstop.c b/uros/src/mach_kernel/x86_64/time/backstop.c
-index 04a4981f7..175373eac 100644
+index 9fbd365b9..38f41b303 100644
 --- a/uros/src/mach_kernel/x86_64/time/backstop.c
 +++ b/uros/src/mach_kernel/x86_64/time/backstop.c
 @@ -61,6 +61,8 @@
@@ -74,7 +74,7 @@ index 04a4981f7..175373eac 100644
  	gap = last_look != 0 && now > last_look ? now - last_look : 0;
  	last_look = now;
  	if (gap > look_gap_max)
-@@ -416,6 +448,10 @@ backstop_drain_report(void)
+@@ -417,6 +449,10 @@ backstop_report_piece(void)
  {
  	uint32_t	k = mended, s;
  
@@ -84,4 +84,4 @@ index 04a4981f7..175373eac 100644
 +		       "every %u ms at most (#1026)\n", widen_gap);
  	smp_rmb();
  	while ((s = mended_said) < k && s < BACKSTOP_SAID)
- 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1))
+ 		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1)) {

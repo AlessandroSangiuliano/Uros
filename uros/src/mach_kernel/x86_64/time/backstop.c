@@ -460,7 +460,8 @@ backstop_why_none(void)
  * mended_said past it.  The RTC's own, which had not beaten, are said as well,
  * and are not WRONG (#1026) -- but for a backstop that has not beaten once in
  * all of BACKSTOP_SAID of them, whoever's: a loss is found by nothing then.
- * Thread context, from clock_event_drain_reports().
+ * Thread context, one a call, from clock_event_report_piece(): nonzero when it
+ * has said one.
  */
 static const char *
 backstop_nth(uint32_t s)
@@ -468,14 +469,14 @@ backstop_nth(uint32_t s)
 	return (s == 0 ? "st" : s == 1 ? "nd" : s == 2 ? "rd" : "th");
 }
 
-void
-backstop_drain_report(void)
+int
+backstop_report_piece(void)
 {
 	uint32_t	k = mended, s;
 
 	smp_rmb();
 	while ((s = mended_said) < k && s < BACKSTOP_SAID)
-		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1))
+		if (__sync_bool_compare_and_swap(&mended_said, s, s + 1)) {
 			printf("clock_event: the backstop, %s, was silent %u ms "
 			       "while the master looked every %u ms at most: %s, "
 			       "the %u%s time -- WRONG (#1061)\n",
@@ -484,10 +485,12 @@ backstop_drain_report(void)
 			       "its register C read again" :
 			       "its channel 0 started again", s + 1,
 			       backstop_nth(s));
+			return 1;
+		}
 	k = still;
 	smp_rmb();
 	while ((s = still_said) < k && s < BACKSTOP_SAID)
-		if (__sync_bool_compare_and_swap(&still_said, s, s + 1))
+		if (__sync_bool_compare_and_swap(&still_said, s, s + 1)) {
 			printf("clock_event: the backstop, the RTC, did not "
 			       "beat for %u ms, and none of its interrupts "
 			       "was lost: %s, the %u%s time (#1026)\n",
@@ -495,11 +498,16 @@ backstop_drain_report(void)
 			       "its next one came as the master looked" :
 			       "its register C had no flag, and it was started "
 			       "again", s + 1, backstop_nth(s));
-	if (gone == 1 && __sync_bool_compare_and_swap(&gone, 1, 2))
+			return 1;
+		}
+	if (gone == 1 && __sync_bool_compare_and_swap(&gone, 1, 2)) {
 		printf("clock_event: the backstop, %s, has not beaten since it "
 		       "was mended %u times: a timer interrupt lost by a "
 		       "processor alone is found by nothing -- WRONG (#1026)\n",
 		       backstop_name(), BACKSTOP_SAID);
+		return 1;
+	}
+	return 0;
 }
 
 /*

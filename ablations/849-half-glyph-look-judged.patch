@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #849
+Takes out: fbcons-readback.py's other looks at a screen with a cell that is no glyph -- the first look is judged whatever it found, and a glyph half drawn is read as one that the font does not have, as 920-verdict-log-only's was in one boot under TCG
+Over: 849-widen-glyph-half-drawn.patch
+Screen: --entry=14
+Screen: --smp=4
+Screen: --wait-for=this line is on the wire before the screen has the end of it
+Screen: --freeze
+Screen: --expect=this line is on the wire before the screen has the end of it
+Screen: --budget=300
+Premise: cells matched no glyph, after [0-9]+ looks: [1-9][0-9]* at a glyph half drawn
+Expect: fbcons-readback: [0-9]+ cells hold something that is not a glyph of this font
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 10d83f27a..fa86d1858 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -962,7 +962,7 @@ def main():
+                 look = screen_lines(ppm, by_bitmap)
+                 if look[1] != 0:
+                     half += 1
+-                    continue
++                    break
+                 whole = look
+                 if not paused or says_enough(look[0]):
+                     break

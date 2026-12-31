@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #849
+Takes out: the note that a processor leaves as it goes to run a thread with the console's bytes half handed over -- the others that have nothing to run sleep, and go on with them when one happens to wake up, 0.72 s later in a boot of victus under KVM
+Run: --entry 43 300 -smp 4
+Expect: idle_print_test: \[left\] what cpu [0-9]+ left, which kept a thread: not noted for the others, .* -- WRONG, they go on with it by chance
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
+index c254c9d4e..8257c1ede 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
+@@ -1035,8 +1035,7 @@ machine_idle_exit(int mycpu)
+ 	 * comes by, or the TSC's watchdog's, which looks once a second.
+ 	 */
+ 	idle_looks_no_more(mycpu);
+-	if (cons_idle_leave(mycpu))
+-		machine_idle_note();
++	(void) cons_idle_leave(mycpu);	/* 849-left-with-nobody-told */
+ 
+ 	/* #1026: and the thread finds its processor's tick on. */
+ 	clock_event_idle_exit((unsigned) mycpu);

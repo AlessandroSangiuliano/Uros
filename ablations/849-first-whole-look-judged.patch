@@ -1,0 +1,27 @@
+Kind: ablation
+Issue: #849
+Takes out: fbcons-readback.py's other looks at a stopped machine whose screen lacks what was asked for -- the first with no glyph half drawn is judged, and a line that is on the wire and still to draw is read as one that the console lost
+Over: 849-widen-line-still-to-draw.patch
+Screen: --entry=14
+Screen: --smp=4
+Screen: --wait-for=this line is on the wire before any of it is on the screen
+Screen: --freeze
+Screen: --expect=this line is on the wire before any of it is on the screen
+Screen: --budget=300
+Premise: cells matched no glyph, after [0-9]+ looks: [0-9]+ at a glyph half drawn, [1-9][0-9]* too soon to say
+Expect: not on screen \| this line is on the wire before any of it is on the screen
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 10d83f27a..672f07f12 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -964,8 +964,7 @@ def main():
+                     half += 1
+                     continue
+                 whole = look
+-                if not paused or says_enough(look[0]):
+-                    break
++                break
+         finally:
+             m.close()
+         return *(whole or look), n, half

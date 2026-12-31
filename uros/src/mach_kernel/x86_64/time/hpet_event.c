@@ -123,6 +123,7 @@ static struct report {
 } report;
 static volatile int	report_pending;
 static unsigned		reports_dropped;
+static unsigned		report_next;	/* 0 its own line, c + 1 cpu c's */
 
 static uint32_t ns_to_counts(uint64_t ns)
 {
@@ -926,20 +927,12 @@ const struct clock_event_ops hpet_event_ops = {
 
 /* ------------------------------------------------------------- report -- */
 
-/*
- * The window's line, and one per processor.  Claimed by compare-and-swap,
- * because the idle loop drains reports on every processor and two of them
- * finding the same window would print it twice.
- */
-void hpet_event_drain_report(void)
+/* The window's line. */
+static void report_say(void)
 {
 	struct report	*r = &report;
 	uint64_t	tsc_rate = tsc_hz();
-	unsigned	c;
 	struct line	l;
-
-	if (!handoff_claim(&report_pending))
-		return;
 
 	line_start(&l);
 	put_s(&l, "clock_event: hpet: window ");
@@ -988,28 +981,57 @@ void hpet_event_drain_report(void)
 	}
 	put_s(&l, " (#593)");
 	printf("%s\n", l.b);
+}
 
-	/*
-	 * Each processor's ticks against the TSC and the PM timer are
-	 * clock_event.c's lines, whatever the backend; what only the broadcast
-	 * can say is how long after its deadline each processor re-armed --
-	 * the IPI's delivery and the tick handler together.
-	 */
-	for (c = 0; c < NCPUS; c++) {
-		if (r->w.rearm_n[c] == 0)
-			continue;
-		line_start(&l);
-		put_s(&l, "clock_event: hpet: cpu ");
-		put_u(&l, c);
-		put_s(&l, " re-armed ");
-		put_u(&l, counts_to_ns(r->w.rearm_sum[c] / r->w.rearm_n[c]));
-		put_s(&l, " ns after its deadline on average, ");
-		put_u(&l, counts_to_ns(r->w.rearm_max[c]));
-		put_s(&l, " at most, over ");
-		put_u(&l, r->w.rearm_n[c]);
-		put_s(&l, " ticks");
-		printf("%s\n", l.b);
+/*
+ * Each processor's ticks against the TSC and the PM timer are clock_event.c's
+ * lines, whatever the backend; what only the broadcast can say is how long
+ * after its deadline each processor re-armed -- the IPI's delivery and the tick
+ * handler together.
+ */
+static void report_say_cpu(unsigned c)
+{
+	struct report	*r = &report;
+	struct line	l;
+
+	line_start(&l);
+	put_s(&l, "clock_event: hpet: cpu ");
+	put_u(&l, c);
+	put_s(&l, " re-armed ");
+	put_u(&l, counts_to_ns(r->w.rearm_sum[c] / r->w.rearm_n[c]));
+	put_s(&l, " ns after its deadline on average, ");
+	put_u(&l, counts_to_ns(r->w.rearm_max[c]));
+	put_s(&l, " at most, over ");
+	put_u(&l, r->w.rearm_n[c]);
+	put_s(&l, " ticks");
+	printf("%s\n", l.b);
+}
+
+/*
+ * The window's line, and one per processor, one a call (#849).  Claimed by
+ * compare-and-swap, because the idle loop says reports on every processor and
+ * two of them finding the same line would print it twice.
+ */
+int hpet_event_report_piece(void)
+{
+	unsigned c;
+
+	if (!handoff_claim(&report_pending))
+		return 0;
+	if (report_next == 0)
+		report_say();
+	else
+		report_say_cpu(report_next - 1);
+
+	for (c = report_next; c < NCPUS; c++)
+		if (report.w.rearm_n[c] != 0)
+			break;
+	if (c == NCPUS) {
+		report_next = 0;
+		handoff_release(&report_pending);
+	} else {
+		report_next = c + 1;
+		handoff_publish(&report_pending);
 	}
-
-	handoff_release(&report_pending);
+	return 1;
 }
