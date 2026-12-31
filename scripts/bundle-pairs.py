@@ -43,7 +43,6 @@ SERVERS = {
     "cap_server": "serves the capabilities every task asks for",
     "exec_server": "loads the programs exec() names",
     "hal_server": "owns the devices and starts their drivers",
-    "block_device_server": "serves the disks",
     "ext_server": "serves an ext2 volume",
     "proc_server": "keeps the processes, their sessions and their signals",
     "pipe_server": "serves the pipes",
