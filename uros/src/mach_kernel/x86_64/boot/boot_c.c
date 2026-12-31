@@ -11863,9 +11863,15 @@ static void ap_to_bsp_selftest(void)
  * did.  What step 2 needs is a change that genuinely tells nobody.
  *
  * If step 2 comes back clean, this machine did not keep the stale entry —
- * which is a fact about the machine and not a pass.  Emulators differ here.
- * It is reported as what it is, rather than counted as a success.
+ * which is a fact about the machine and not a pass.  Emulators differ here, and
+ * under KVM a processor that halted between two messages may wake up on another
+ * core, its entries gone (#437).  So they are held awake, and the first two
+ * steps are taken again, up to SHOOTDOWN_TRIES times, until one of them has
+ * kept the old page.  Where none ever does, the third asks nothing, and says so
+ * (#1122): it said that every processor had let go of an entry that none was
+ * seen to have, in five boots of sixteen.
  */
+#define SHOOTDOWN_TRIES	16
 #define STALE_WITNESS	0xA1A1A1A1A1A1A1A1ULL
 #define FRESH_WITNESS	0xB2B2B2B2B2B2B2B2ULL
 
@@ -11904,7 +11910,7 @@ static void tlb_shootdown_selftest(void)
 	uint64_t old_frame, new_frame;
 	uint64_t root = read_cr3() & INTEL_PTE_PFN;
 	pt_entry_t *entry;
-	unsigned stale, fresh;
+	unsigned stale, fresh, tries;
 
 	if (others == 0) {
 		kputs("UrMach x86-64: alone — a shootdown cannot be tested\r\n");
@@ -11930,9 +11936,31 @@ static void tlb_shootdown_selftest(void)
 		return;
 	}
 
-	/* 1 — everyone walks it, everyone caches it. */
-	ipi_call_others(tlb_probe_read, &probe);
-	fresh = tlb_probe_count(&probe, STALE_WITNESS, self);
+	entry = pmap_walk(root, probe.va, 0);
+	if (entry == PT_ENTRY_NULL) {
+		kputs("UrMach x86-64: the probe lost its entry\r\n");
+		return;
+	}
+
+	smp_hold_awake(1);
+	for (tries = 1;; tries++) {
+		/* 1 — everyone walks it, everyone caches it. */
+		ipi_call_others(tlb_probe_read, &probe);
+		fresh = tlb_probe_count(&probe, STALE_WITNESS, self);
+
+		/* 2 — the control: repoint the entry and tell nobody. */
+		*entry = pa_to_pte(new_frame) | (*entry & ~INTEL_PTE_PFN);
+
+		ipi_call_others(tlb_probe_read, &probe);
+		stale = tlb_probe_count(&probe, STALE_WITNESS, self);
+		if (fresh != others || stale > 0 || tries == SHOOTDOWN_TRIES)
+			break;
+		*entry = pa_to_pte(old_frame) | (*entry & ~INTEL_PTE_PFN);
+		tlb_flush_range(PMAP_NULL, probe.va, PAGE_SIZE_4K);
+	}
+
+	/* 3 — now say so. */
+	tlb_flush_range(PMAP_NULL, probe.va, PAGE_SIZE_4K);
 
 	kputs("UrMach x86-64: shootdown probe mapped, ");
 	kputdec(fresh);
@@ -11940,40 +11968,31 @@ static void tlb_shootdown_selftest(void)
 	kputdec(others);
 	kputs(fresh == others ? " processors read it\r\n"
 			      : " processors read it — WRONG\r\n");
-
-	/* 2 — the control: repoint the entry and tell nobody. */
-	entry = pmap_walk(root, probe.va, 0);
-	if (entry == PT_ENTRY_NULL) {
-		kputs("UrMach x86-64: the probe lost its entry\r\n");
-		return;
-	}
-	*entry = pa_to_pte(new_frame) | (*entry & ~INTEL_PTE_PFN);
-
-	ipi_call_others(tlb_probe_read, &probe);
-	stale = tlb_probe_count(&probe, STALE_WITNESS, self);
-
 	kputs("UrMach x86-64: entry repointed silently, ");
 	kputdec(stale);
 	kputs(" of ");
 	kputdec(others);
+	kputs(" still saw the old page, at try ");
+	kputdec(tries);
 	kputs(stale > 0
-	      ? " still saw the old page — that is the bug, reproduced\r\n"
-	      : " still saw the old page — this machine did not keep it, so"
-		" the control is inconclusive here\r\n");
-
-	/* 3 — now say so. */
-	tlb_flush_range(PMAP_NULL, probe.va, PAGE_SIZE_4K);
+	      ? " — that is the bug, reproduced\r\n"
+	      : " — this machine did not keep it in any, so the control is"
+		" inconclusive here\r\n");
 
 	ipi_call_others(tlb_probe_read, &probe);
 	fresh = tlb_probe_count(&probe, FRESH_WITNESS, self);
+	smp_hold_awake(0);
 
 	kputs("UrMach x86-64: after the shootdown, ");
 	kputdec(fresh);
 	kputs(" of ");
 	kputdec(others);
-	kputs(fresh == others
+	kputs(fresh != others
+	      ? " see the new page — WRONG\r\n"
+	      : stale > 0
 	      ? " see the new page — every processor let go of it\r\n"
-	      : " see the new page — WRONG\r\n");
+	      : " see the new page, and none was seen to keep the old one —"
+		" NOT ASKED (#1122)\r\n");
 
 	/*
 	 * 🔴 Taken down, both frames back (#612).  This was

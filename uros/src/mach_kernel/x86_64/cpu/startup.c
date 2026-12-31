@@ -880,6 +880,13 @@ machine_processors_ready(void)
 		 * Here for the same two reasons, no driver having claimed one.
 		 */
 		reserved_region_check();
+
+		/*
+		 * #456, #1122: and the space that was made before there was a
+		 * zone and destroyed after it is back in the boot pool, now
+		 * that a grace period can end.
+		 */
+		pmap_boundary_probe_report();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*
