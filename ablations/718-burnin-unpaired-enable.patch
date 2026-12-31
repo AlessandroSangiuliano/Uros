@@ -5,10 +5,10 @@ Run: --entry 3 600 -smp 4
 Expect: the burn-in found the preemption level at 0 and left it at -[0-9]+ -- WRONG, its handler must give back only what it took \(#718\)
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index f324ea9e..f1f8f9c5 100644
+index c751cf246..4bae4b752 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -625,13 +625,12 @@ burnin_handler(struct trap_frame *frame)
+@@ -1085,13 +1085,12 @@ burnin_handler(struct trap_frame *frame)
  		(void) clock_event_arm_tick();
  
  	/*
@@ -26,4 +26,4 @@ index f324ea9e..f1f8f9c5 100644
 +	enable_preemption_no_check();
  }
  
- void
+ /*

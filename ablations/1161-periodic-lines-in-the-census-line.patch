@@ -6,10 +6,10 @@ Run: --entry 35 600 -smp 4
 Expect: quiet_census: \[widen\] the walk's line held [0-9]+ ms, until cpu 0's report had run, which wrote into it: [0-9]+ bytes before, [0-9]+ after -- WRONG \(#1161\)
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index faed7fda2..63367633c 100644
+index 2b5dc0407..61b209531 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-@@ -999,23 +999,25 @@ quiet_idle_wakes_so_far(int periodic)
+@@ -1135,23 +1135,25 @@ quiet_idle_wakes_so_far(int periodic)
  static void
  quiet_deferrals_so_far(int periodic)
  {
@@ -44,7 +44,7 @@ index faed7fda2..63367633c 100644
  }
  
  /*
-@@ -1049,12 +1051,13 @@ quiet_backstop_so_far(int periodic)
+@@ -1191,12 +1193,13 @@ quiet_backstop_so_far(int periodic)
  static void
  quiet_timer_losses_so_far(int periodic)
  {
@@ -61,7 +61,7 @@ index faed7fda2..63367633c 100644
  	for (c = 0; c < NCPUS; c++) {
  		uint32_t	n;
  		uint64_t	us;
-@@ -1069,18 +1072,16 @@ quiet_timer_losses_so_far(int periodic)
+@@ -1211,18 +1214,16 @@ quiet_timer_losses_so_far(int periodic)
  		}
  		if (n == 0)
  			continue;
@@ -86,6 +86,6 @@ index faed7fda2..63367633c 100644
 +			   census_cut ? " [cut]" : "");
 +	census_len = 0;
 +	census_cut = 0;
+ 	clock_event_missing_so_far("quiet_census: ", periodic);
  }
  
- static void
