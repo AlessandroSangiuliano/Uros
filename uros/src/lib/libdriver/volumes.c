@@ -36,6 +36,8 @@
 
 #include <mach.h>
 #include <mach/cap_name_hash.h>
+#include <mach/mach_traps.h>
+#include <mach/thread_switch.h>
 #include <mach_init.h>			/* name_server_port */
 #include <servers/netname.h>
 #include <servers/netname_defs.h>
@@ -129,20 +131,21 @@ say_not_found(const struct volume *v, struct volume_name *n, const char *why)
 }
 
 /* Every volume is found by the names that are its own, and by no others: asked whenever
- * there is one more, or one less. */
-static void
-names_settle(void)
+ * there is one more, or one less.  How many of them are another task's; and `final', that
+ * they are said to be. */
+static int
+names_ask(int final)
 {
 	mach_port_t	sig = MACH_PORT_NULL;
 	struct volume	*v;
 	kern_return_t	kr;
-	int		i;
+	int		i, others = 0;
 
 	kr = urmach_netname_signature(&sig);
 	if (kr != KERN_SUCCESS) {
 		driver_log(the_driver, "WRONG -- its disks are found by nobody: it has "
 			   "nothing to sign their names with (0x%x)", kr);
-		return;
+		return 0;
 	}
 	for (v = volumes; v != NULL; v = v->next)
 		for (i = 0; i < VOLUME_NAMES; i++) {
@@ -162,13 +165,32 @@ names_settle(void)
 				continue;
 			kr = netname_check_in(name_server_port, n->is, sig, v->port);
 			n->out = kr == NETNAME_SUCCESS;
+			others += kr == NETNAME_NOT_YOURS;
 			if (n->out)
 				n->said = 0;
-			else
+			else if (final || kr != NETNAME_NOT_YOURS)
 				say_not_found(v, n, kr == NETNAME_NOT_YOURS
 					      ? "another task has something by that name"
 					      : "the name server does not take it");
 		}
+	return others;
+}
+
+/*
+ * 🔴 AND A NAME MAY BE THAT TASK'S OF WHICH THIS ONE HAS THE DEVICE, for as long as the
+ * kernel is at the end of it: the ports of a task go one by one, and the death of the task
+ * is known before they have (#968).  So a name that is another's is asked for a few times
+ * more, the first time that any are.
+ */
+static void
+names_settle(void)
+{
+	static int	asked;
+	int		tries = asked ? 0 : 10;
+
+	asked = 1;
+	while (names_ask(tries == 0) != 0 && tries-- > 0)
+		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 10);
 }
 
 /* ---- volumes ---- */
