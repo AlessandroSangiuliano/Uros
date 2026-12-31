@@ -46,3 +46,26 @@ bound_thread_ran(const char *test, const char *who, int cpu,
 	}
 	return TRUE;
 }
+
+/*
+ * By the rounds that it makes, and not by a time for all of them: the 20000 of
+ * ioapic_race, accesses to the I/O APIC, took longer than CPU_SPIN_BUDGET on a
+ * host that had more to run than processors, and a side that was at work was
+ * called WRONG (#1122).
+ */
+boolean_t
+bound_thread_done(volatile int *done, volatile unsigned int *at)
+{
+	unsigned int	was = *at;
+	uint64_t	spins = 0;
+
+	while (!*done) {
+		if (*at != was) {
+			was = *at;
+			spins = 0;
+		} else if (spins++ >= CPU_SPIN_BUDGET)
+			return FALSE;
+		cpu_pause();
+	}
+	return TRUE;
+}

@@ -71,6 +71,7 @@
 static volatile uint32_t	race_state;
 static volatile int		race_stop;	/* the first side's word to quit */
 static volatile int		race_done[2];
+static volatile unsigned int	race_at;	/* the second side's round */
 static volatile uint32_t	race_inside[2];
 static volatile uint64_t	race_overlap[2];
 static volatile uint64_t	race_lost[2];	/* rounds the enable was clear */
@@ -105,6 +106,9 @@ race_side(int side)
 	uint32_t	looks;
 
 	for (uint32_t n = 0; n < RACE_ROUNDS && !race_stop; n++) {
+		if (side)
+			race_at = n;
+
 		/*
 		 * Inside, then a look at the other: the store must be visible
 		 * before the load, the one order x86-TSO does not keep.
@@ -262,16 +266,16 @@ msi_function_race_test_body(int me)
 	race_side(0);
 	race_done[0] = 1;
 
-	for (spins = 0; spins < CPU_SPIN_BUDGET && !race_done[1]; spins++)
-		cpu_pause();
-	if (!race_done[1]) {
+	/* While it goes on, as ioapic_race_test.c waits for its own (#1122). */
+	if (!bound_thread_done(&race_done[1], &race_at)) {
 		race_stop = 1;
 		for (spins = 0; spins < CPU_SPIN_BUDGET && !race_done[1]; spins++)
 			cpu_pause();
 		printf("msi_race: WRONG — the second side did not finish its "
-		       "%u rounds in time on processor %d%s (#598)\n",
-		       RACE_ROUNDS, target->slot_num, race_done[1] ? "" :
-		       ", nor stop when told: its slots are not given back");
+		       "%u rounds on processor %d: it stayed at round %u%s "
+		       "(#598)\n", RACE_ROUNDS, target->slot_num, race_at,
+		       race_done[1] ? "" :
+		       ", nor stopped when told: its slots are not given back");
 		if (race_done[1])
 			race_give_back(claimed);
 		return;

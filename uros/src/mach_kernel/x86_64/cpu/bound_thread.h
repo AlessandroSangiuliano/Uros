@@ -20,6 +20,10 @@
  *				where it does not in BOUND_THREAD_WAIT_S.
  * bound_thread_never_ran()	the line alone, for a test with a wait of its
  *				own.
+ * bound_thread_done()		waits for *done, which the thread sets at its
+ *				end, for as long as *at moves, the round that it
+ *				is at; FALSE where it stays at one of them for
+ *				CPU_SPIN_BUDGET pauses.
  *
  * `cpu' is -1 for a thread that any processor could have run.
  */
@@ -35,5 +39,7 @@ boolean_t	bound_thread_ran(const char *test, const char *who, int cpu,
 				 volatile int *there);
 void		bound_thread_never_ran(const char *test, const char *who,
 				       int cpu);
+boolean_t	bound_thread_done(volatile int *done,
+				  volatile unsigned int *at);
 
 #endif	/* _X86_64_CPU_BOUND_THREAD_H_ */
