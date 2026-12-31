@@ -2224,6 +2224,13 @@ ds_io_done_queue_terminate(mach_port_t queue)
  * ⚠️ And ext2 itself is not required.  A partition that is not ext2 skips the
  * filesystem half and SAYS SO, because a check that quietly does not run is
  * indistinguishable from one that passed.
+ *
+ * 🔴 IT SAID SO AND COUNTED IT AS PASSED, "read-back 4 of 4" (#1125), and a
+ * read that lands a sector off says so too: this server cannot tell a file
+ * system that is not there from one that it did not find.  Who made the disks
+ * can.  What was not asked is counted apart, the last line says how many of
+ * the partitions held a file system, and the harness, which reads the same
+ * images itself, holds that number to theirs (scripts/disks-attached.sh).
  */
 
 #define EXT2_SB_OFFSET		1024u	/* superblock, bytes into the fs */
@@ -2396,7 +2403,7 @@ blk_write_refused(struct blk_partition *part)
 	return 1;
 }
 
-static void blk_readback_one(struct blk_partition *part);
+static int blk_readback_one(struct blk_partition *part);
 static void blk_read_bench_one(struct blk_partition *part);
 
 /* ================================================================
@@ -2630,10 +2637,12 @@ blk_read_bench_one(struct blk_partition *part)
  * Each partition is a different driver's answer about a different disk, so
  * each gets its own five checks and its own verdict line.
  */
+#define	BLK_READBACK_CHECKS	5u
+
 void
 blk_readback_selftest(void)
 {
-	int	i;
+	int	i, ext2 = 0;
 
 	if (n_partitions <= 0) {
 		printf("blk: read-back self-test NOT ASKED — no partition "
@@ -2642,19 +2651,24 @@ blk_readback_selftest(void)
 	}
 
 	for (i = 0; i < n_partitions; i++)
-		blk_readback_one(&partitions[i]);
+		ext2 += blk_readback_one(&partitions[i]);
+
+	printf("blk: read back %d partition(s), %d with an ext2 file system "
+	       "(#1125)\n", n_partitions, ext2);
 }
 
-static void
+/* Returns 1 for a partition in which an ext2 superblock was found, else 0. */
+static int
 blk_readback_one(struct blk_partition *part)
 {
 	struct blk_controller	*ctrl;
 	vm_offset_t		mbr = 0, fs = 0;
 	unsigned int		mbr_size = 0, fs_size = 0;
 	const unsigned char	*m, *f;
-	unsigned int		checks = 0, wrong = 0;
+	unsigned int		asked = 0, wrong = 0;
 	uint32_t		relsect, numsect, fs_blocks, bsize;
 	unsigned int		i, sb;
+	int			ext2;
 	char			label[17];
 
 	ctrl = part->ctrl;
@@ -2663,7 +2677,7 @@ blk_readback_one(struct blk_partition *part)
 	    || ctrl->ops->read_sectors == NULL) {
 		printf("blk: read-back self-test NOT ASKED — %s's driver "
 		       "offers no read_sectors\n", part->name);
-		return;
+		return 0;
 	}
 
 	/*
@@ -2678,7 +2692,7 @@ blk_readback_one(struct blk_partition *part)
 		       "on %s failed\n", part->name);
 		if (mbr != 0)
 			vm_deallocate(mach_task_self(), mbr, mbr_size);
-		return;
+		return 0;
 	}
 
 	/*
@@ -2696,7 +2710,7 @@ blk_readback_one(struct blk_partition *part)
 		vm_deallocate(mach_task_self(), mbr, mbr_size);
 		if (fs != 0)
 			vm_deallocate(mach_task_self(), fs, fs_size);
-		return;
+		return 0;
 	}
 
 	m = (const unsigned char *)mbr;
@@ -2706,7 +2720,7 @@ blk_readback_one(struct blk_partition *part)
 	       part->name, part->stable_name);
 
 	/* [1] sfdisk's signature, at the offset sfdisk put it. */
-	checks++;
+	asked++;
 	if (rd16(m, 510) == MBR_MAGIC) {
 		printf("  [1] LBA 0 ends 0x%x — the boot sector signature, "
 		       "where a boot sector keeps it\n", (unsigned)MBR_MAGIC);
@@ -2734,7 +2748,7 @@ blk_readback_one(struct blk_partition *part)
 			break;
 		}
 	}
-	checks++;
+	asked++;
 	if (relsect == part->start_lba && numsect == part->num_sectors) {
 		printf("  [2] the table says start=%u size=%u and the disk "
 		       "says the same — the read reached sector zero\n",
@@ -2749,7 +2763,7 @@ blk_readback_one(struct blk_partition *part)
 	}
 
 	/* [3] Two different places must give two different answers. */
-	checks++;
+	asked++;
 	if (memcmp(m, f, SECTOR_SIZE) != 0) {
 		printf("  [3] LBA 0 and LBA %u came back different, so the "
 		       "driver is not answering every read from one buffer\n",
@@ -2762,8 +2776,9 @@ blk_readback_one(struct blk_partition *part)
 
 	/* [4] mke2fs's magic, at the offset mke2fs put it. */
 	sb = EXT2_SB_OFFSET;
-	checks++;
-	if (rd16(f, sb + EXT2_SB_OFF_MAGIC) == EXT2_SB_MAGIC) {
+	ext2 = rd16(f, sb + EXT2_SB_OFF_MAGIC) == EXT2_SB_MAGIC;
+	if (ext2) {
+		asked++;
 		printf("  [4] +%u holds 0x%x — the ext2 superblock is where a "
 		       "filesystem writer puts one\n",
 		       sb + EXT2_SB_OFF_MAGIC, (unsigned)EXT2_SB_MAGIC);
@@ -2782,7 +2797,7 @@ blk_readback_one(struct blk_partition *part)
 		 */
 		bsize = 1024u << rd32(f, sb + EXT2_SB_OFF_LOGBSIZE);
 		fs_blocks = rd32(f, sb + EXT2_SB_OFF_BLOCKS);
-		checks++;
+		asked++;
 		if (bsize >= 1024u && bsize <= 65536u
 		    && (uint64_t)fs_blocks * bsize / SECTOR_SIZE
 		       <= (uint64_t)part->num_sectors) {
@@ -2806,14 +2821,20 @@ blk_readback_one(struct blk_partition *part)
 		       sb + EXT2_SB_OFF_MAGIC, (unsigned)EXT2_SB_MAGIC);
 	}
 
-	if (wrong == 0)
+	if (wrong != 0)
+		printf("blk: read-back WRONG — %u of %u checks failed\n",
+		       wrong, asked);
+	else if (asked == BLK_READBACK_CHECKS)
 		printf("blk: read-back %u of %u — the bytes on the disk agree "
 		       "with the table this server built out of them\n",
-		       checks, checks);
+		       asked, asked);
 	else
-		printf("blk: read-back WRONG — %u of %u checks failed\n",
-		       wrong, checks);
+		printf("blk: read-back %u of %u — the bytes on the disk agree "
+		       "with the table this server built out of them, and %u "
+		       "NOT ASKED\n", asked, BLK_READBACK_CHECKS,
+		       BLK_READBACK_CHECKS - asked);
 
 	vm_deallocate(mach_task_self(), mbr, mbr_size);
 	vm_deallocate(mach_task_self(), fs, fs_size);
+	return ext2;
 }

@@ -1328,6 +1328,11 @@ must_report 'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passe
 	'It asks the HAL for QEMU'"'"'s edu (--edu), and where there is not one it says so at once; with it, it waits for the names of its drivers, for the answer of each and for its death, and at most five seconds for each transfer, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s end of a claim (#619).' \
 	'dma_stop_test'
 
+# #1125: its last line, which disks-attached.sh holds to the disks' images.
+must_report 'blk: read-back self-test on' 'blk: read back [0-9]* partition(s), [0-9]* with an ext2' \
+	'The block server reads three sectors of each partition through its driver, one partition after the other, and says after the last how many hold a file system, so silence is a read that never came back: the driver'"'"'s wait for its disk, or the kernel'"'"'s delivery of the interrupt that ends it.' \
+	"the block server's read-back"
+
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for nothing but the HAL'"'"'s name, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
@@ -2947,6 +2952,10 @@ fi
 # why the requirement is not read off the boot.
 # shellcheck disable=SC2086
 DISKS_ON_BOARD=$(uros_board_disks $DISK_ARGS "$@")
+# #1125: and the file systems on them, which its read-back must find.  Before
+# the boot, which writes on some.
+# shellcheck disable=SC2086
+EXT2_ON_BOARD=$(uros_board_ext2 "$REPO/scripts" $DISK_ARGS "$@")
 
 # The tree again, the image made (#587).
 TREE_AT_IMAGE=$(uros_tree_look)
@@ -3313,6 +3322,7 @@ expected_reports() {
 		'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 		'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
+		'blk: read-back self-test on' 'blk: read back [0-9]* partition(s), [0-9]* with an ext2' \
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
 		'blkq_test: started'    'blkq_test: [0-9]* of [0-9]* arms passed' \
@@ -3641,6 +3651,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"processors:   ${QEMU_CPUS:-not asked: qemu was never started}" \
 	"memory:       ${MEM_ARGS:-from the command line}" \
 	"disks:        $DISKS_ON_BOARD" \
+	"ext2:         $EXT2_ON_BOARD" \
 	"pci:          ${QEMU_PCI:-not asked: qemu was never started}" \
 	"entry:        ${UROS_X86_64_BOOT_ENTRY:-from grub.cfg default}" \
 	"budget:       ${SECS}s" \

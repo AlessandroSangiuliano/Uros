@@ -445,6 +445,8 @@ fi
 # does: see scripts/disks-attached.sh.
 # shellcheck disable=SC2086
 DISKS_ON_BOARD=$(uros_board_disks $QEMU_ARGS $EXTRA_ARGS)
+# shellcheck disable=SC2086
+EXT2_ON_BOARD=$(uros_board_ext2 "$REPO_ROOT/scripts" $QEMU_ARGS $EXTRA_ARGS)
 
 # The tree again, the image made (#587): the kernel, the bundle, the disk and
 # its virtio copy are all in place by now.
@@ -475,6 +477,7 @@ uros_conditions_block "i386" "$ACCEL" \
 	"disk:         $([ "$USE_DISK" = true ] && echo yes || echo no)" \
 	"virtio:       $([ "$USE_VIRTIO" = true ] && echo "$VIRTIO_DISK, $VIRTIO_PLACE" || echo no)" \
 	"disks:        $DISKS_ON_BOARD" \
+	"ext2:         $EXT2_ON_BOARD" \
 	"command:      $0 $ORIG_ARGS"
 # Under the block, as run-x86_64.sh's: a tree that moved while the image was
 # made (#587).  The other move, after it, nobody is here to see.

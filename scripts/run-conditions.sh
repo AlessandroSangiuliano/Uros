@@ -358,6 +358,48 @@ uros_board_disks() {
 	echo "${_out:-none}"
 }
 
+# uros_board_images [qemu argument ...] -- the images of the disks that
+# uros_board_disks counts, one a line, read off the same arguments: the file of
+# each -drive that a virtio-blk-pci or an ide-hd names (#1125).
+uros_board_images() {
+	for _a in "$@"; do
+		case $_a in
+		virtio-blk-pci,*drive=*|ide-hd,*drive=*) ;;
+		*) continue ;;
+		esac
+		_id=${_a#*drive=}
+		_id=${_id%%,*}
+		for _b in "$@"; do
+			case ",$_b," in
+			*",id=$_id,"*) ;;
+			*) continue ;;
+			esac
+			case ",$_b" in
+			*,file=*)
+				_f=",$_b"
+				_f=${_f#*,file=}
+				_f=${_f%%,*}
+				# blkdebug:RULES:IMAGE is its last part.
+				echo "${_f##*:}" ;;
+			esac
+		done
+	done
+}
+
+# uros_board_ext2 <scripts directory> [qemu argument ...] -- the conditions
+# field of the file systems on those disks: how many partitions hold an ext2,
+# as the host reads the images before the boot (#1125).
+uros_board_ext2() {
+	_dir=$1
+	shift
+	# shellcheck disable=SC2046
+	if _n=$(python3 "$_dir/disk_image.py" ext2-partitions $(uros_board_images "$@") 2>&1); then
+		echo "$_n on the board's disks, as the host reads their images (#1125)"
+	else
+		echo "not counted: disk_image.py said $(printf '%s\n' "$_n" | tail -n 1)"
+	fi
+}
+
 # ── The tree the image was made from (#587) ───────────────────────────
 #
 # 🔴 BOTH HARNESSES BUILD BEFORE EVERY BOOT, FROM THE TREE AS IT STANDS, and no
@@ -1361,6 +1403,19 @@ A  $(_g hash-object uros/st.c) uros/st.c
 		_tt "no first look: no warning either" \
 			"" "$(uros_tree_warnings "$_b" "$_e")"
 	fi
+	# The images of the disks on the board (#1125), and the ext2 on them.
+	_tt "each disk's image, whatever the order, and no CD, no unnamed drive" \
+		"/a/boot.img /a/one.img /a/bad.img" \
+		"$(uros_board_images -cdrom /a/cd.iso \
+			-drive file=/a/boot.img,if=none,id=v0,format=raw \
+			-device virtio-blk-pci,drive=v0 \
+			-device ich9-ahci,id=ahci0 \
+			-drive id=d0,file=/a/one.img,if=none \
+			-device ide-hd,drive=d0,bus=ahci0.0 \
+			-drive file=blkdebug:/a/rules.conf:/a/bad.img,if=none,id=d1 \
+			-device ide-hd,bus=ahci0.1,drive=d1 \
+			-drive file=/a/cd.img,if=none,id=c0 \
+			-device ide-cd,drive=c0,bus=ahci0.2 | paste -sd ' ' -)"
 	# The build's flavour (#1117): caches and logs written here and read
 	# back, for uros_build_flavour's subject is a file and uros_log_flavour's
 	# which lines of a log count.
