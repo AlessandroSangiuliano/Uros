@@ -215,6 +215,25 @@ regs_equal(const struct x86_64_thread_state *a,
 }
 
 /*
+ * The same seventeen, each where the frame has it (#1122).  A round trip
+ * through two conversions says nothing of two registers that change places in
+ * both, nor of one that both take for its neighbour: this names each pair a
+ * second time.
+ */
+int
+thread_state_is_frame(const struct x86_64_thread_state *s,
+		      const struct trap_frame *f)
+{
+	return s->rax == f->rax && s->rbx == f->rbx && s->rcx == f->rcx
+	    && s->rdx == f->rdx && s->rdi == f->rdi && s->rsi == f->rsi
+	    && s->rbp == f->rbp && s->rsp == f->rsp
+	    && s->r8  == f->r8  && s->r9  == f->r9  && s->r10 == f->r10
+	    && s->r11 == f->r11 && s->r12 == f->r12 && s->r13 == f->r13
+	    && s->r14 == f->r14 && s->r15 == f->r15
+	    && s->rip == f->rip;
+}
+
+/*
  * ── A: a thread with no user frame ────────────────────────────────────
  *
  * Which is every thread this kernel has today.  The answer has to be a
@@ -278,6 +297,8 @@ test_round_trip(void)
 				   (thread_state_t) buf, &count);
 	claim(kr == KERN_SUCCESS, "reading the registers of a thread with a "
 				  "user frame failed");
+	claim(thread_state_is_frame(out, &probe_frame),
+	      "a register read is not its own of the frame's (#1122)");
 	memcpy(&first, buf, sizeof first);
 
 	out->gs_base = KERNEL_BASE_PROBE;
@@ -312,6 +333,8 @@ test_round_trip(void)
 				    x86_64_THREAD_STATE_COUNT)
 	      == KERN_SUCCESS,
 	      "a state with user segment bases was refused");
+	claim(thread_state_is_frame(&first, &probe_frame),
+	      "a register written is not its own of the frame's (#1122)");
 
 	count = x86_64_THREAD_STATE_COUNT;
 	claim(act_machine_get_state(&probe_act, x86_64_THREAD_STATE,

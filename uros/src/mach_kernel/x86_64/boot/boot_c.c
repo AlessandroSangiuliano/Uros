@@ -70,6 +70,7 @@
 #include <thread/context.h>
 #include <thread/fpu.h>
 #include <thread/state.h>
+#include <thread/state_test.h>
 #include <sync/atomic.h>
 #include <sync/barrier.h>
 #include <sync/lock.h>
@@ -1627,12 +1628,17 @@ static void user_pmap_selftest(void)
 	 * So: each length written through copyout() and read back through
 	 * copyin(), with a pattern that makes a short copy visible (the byte
 	 * after the range must stay what it was) and a marker that makes a copy
-	 * of the wrong bytes visible.
+	 * of the wrong bytes visible.  And what copyout() left is read off the
+	 * page here, the bytes on both sides of the range too: copyin() is
+	 * asked for no byte past it, and would say nothing of one there
+	 * (#1122).
 	 */
 	{
 		static const unsigned sizes[] = { 1, 2, 3, 4, 5, 8, 16, 64, 129 };
 		unsigned char	 want[132];
 		unsigned char	 back[132];
+		volatile unsigned char *page =	/* from the byte before it */
+		    (volatile unsigned char *)(uintptr_t)(USER_TEST_VA + 63);
 		unsigned	 si, i;
 		int		 bad = 0;
 
@@ -1644,9 +1650,19 @@ static void user_pmap_selftest(void)
 				want[i] = (unsigned char) (0x40 + si * 16 + i);
 			for (i = 0; i < n + 2; i++)
 				back[i] = 0xa5;
+			pmap_user_access_begin();
+			for (i = 0; i < n + 2; i++)
+				page[i] = 0x5a;
+			pmap_user_access_end();
 
 			wr = copyout((const char *) want,
 				     (char *)(uintptr_t)(USER_TEST_VA + 64), n);
+			pmap_user_access_begin();
+			for (i = 0; i < n + 2; i++)
+				if (page[i] != (i == 0 || i == n + 1 ?
+						0x5a : want[i - 1]))
+					bad = 1;
+			pmap_user_access_end();
 			rd = copyin((const char *)(uintptr_t)(USER_TEST_VA + 64),
 				    (char *) back, n);
 
@@ -4151,6 +4167,7 @@ static void thread_state_selftest(void)
 	uint8_t *area, *copy;
 	uint64_t frames;
 	int regs_ok, refused, base_refused, applied, float_ok = 1;
+	int own_out, own_in;
 
 	/* Distinct values, so a field copied from its neighbour shows up. */
 	for (unsigned i = 0; i < sizeof(frame) / 8; i++)
@@ -4162,6 +4179,7 @@ static void thread_state_selftest(void)
 
 	thread_state_from_frame(&frame, USER_BASE_PROBE,
 				USER_BASE_PROBE + PAGE_SIZE_4K, &out);
+	own_out = thread_state_is_frame(&out, &frame);
 
 	/*
 	 * The bases have to be ones a thread could have before the reverse
@@ -4174,7 +4192,16 @@ static void thread_state_selftest(void)
 	out.fs_base = USER_BASE_PROBE;
 	out.gs_base = USER_BASE_PROBE + PAGE_SIZE_4K;
 
+	/*
+	 * Into a frame with other numbers in it.  And each register is looked
+	 * for by its name in the frame, both ways: two that change places on
+	 * the way out and again on the way in come back where they were, and a
+	 * round trip has nothing to say of them (#1122).
+	 */
+	for (unsigned i = 0; i < sizeof(frame) / 8; i++)
+		((uint64_t *)&frame)[i] = 0x6000000000000000ULL + i;
 	applied = thread_state_to_frame(&out, &frame);
+	own_in = thread_state_is_frame(&out, &frame);
 	thread_state_from_frame(&frame, USER_BASE_PROBE,
 				USER_BASE_PROBE + PAGE_SIZE_4K, &back);
 
@@ -4193,7 +4220,10 @@ static void thread_state_selftest(void)
 	kputs(" words, float ");
 	kputdec(x86_64_FLOAT_STATE_COUNT);
 	kputs(", and seventeen registers ");
-	kputs(regs_ok ? "round-trip unchanged\r\n" : "DO NOT round-trip — WRONG\r\n");
+	kputs(!regs_ok ? "DO NOT round-trip — WRONG\r\n" :
+	      !own_out || !own_in ? "round-trip, and not each to its own place"
+				    " in the frame — WRONG (#1122)\r\n" :
+	      "round-trip unchanged\r\n");
 
 	/* Now the state a caller would send to gain something. */
 	out.cs = KERNEL_CS_SELECTOR;
@@ -10589,7 +10619,7 @@ static void spl_selftest(void)
 {
 	uint64_t handled_before, handled_while, handled_after;
 	uint64_t deferred_before, deferred_after, replayed_before, ran_at_spl0;
-	unsigned int owed_ticks;
+	unsigned int owed_ticks, owed_before, due;
 	uint32_t me = (uint32_t) cpu_number();
 	spl_t old;
 
@@ -10616,8 +10646,11 @@ static void spl_selftest(void)
 	 */
 	old = splx(SPL_ABOVE_TIMER);
 
+	interrupts_disable();	/* the two of one moment */
 	handled_before = ticks[me];
 	deferred_before = spl_deferred_count();
+	owed_before = spl_pending_ticks();
+	interrupts_enable();
 	replayed_before = spl_replayed_count();
 
 	pit_delay_us(20000);
@@ -10655,8 +10688,17 @@ static void spl_selftest(void)
 	 * in the second and not in the first.  Comparing them read "replayed 11
 	 * of the 10 held" in three boots out of twenty -- a level measured
 	 * against a rate.
+	 *
+	 * And what the backlog has to be: what was owed as the readings began,
+	 * and one for each tick that was held since, up to the cap.  The replay
+	 * and the handler were compared with the backlog alone, which is what a
+	 * hold that keeps one tick of ten gets wrong, and all three said one
+	 * (#1122).
 	 */
 	owed_ticks = spl_pending_ticks();
+	due = owed_before + (unsigned int)(deferred_after - deferred_before);
+	if (due > SPL_MAX_PENDING_TICKS)
+		due = SPL_MAX_PENDING_TICKS;
 
 	splx(old);
 	handled_after = ticks[me] - handled_before - handled_while;
@@ -10708,10 +10750,16 @@ static void spl_selftest(void)
 		kputs(" owed, handler ran ");
 		kputdec((unsigned)handled_after);
 		kputs(" more times");
-		kputs(given == owed_ticks && handled_after == owed_ticks
-		      ? " — one per tick owed, because a tick is a time base\r\n"
-		      : " — WRONG, the ticks owed and the ticks given back do "
-			"not match\r\n");
+		if (owed_ticks != due) {
+			kputs(" — WRONG, of ");
+			kputdec(due);
+			kputs(" ticks held, the rest are lost (#1122)\r\n");
+		} else
+			kputs(given == owed_ticks && handled_after == owed_ticks
+			      ? " — one per tick owed, because a tick is a time"
+				" base\r\n"
+			      : " — WRONG, the ticks owed and the ticks given "
+				"back do not match\r\n");
 	}
 }
 
