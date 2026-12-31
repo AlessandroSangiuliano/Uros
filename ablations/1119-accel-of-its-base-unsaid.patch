@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1119
+Takes out: the refusal, by --check, of a patch over one that shows something under one accelerator alone and that does not say so in its own header -- the sweep picks a patch's accelerators from there, has it refused by the run, and nobody ever asks it
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm unsaid: .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index f01d9dd3c..a0cb5496a 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -580,7 +580,6 @@ if [ $CHECK = 1 ]; then
+ 		one_command
+ 		without_said
+ 		premise_quoted
+-		accel_said
+ 		if check_applies "${EXPANDED[@]}"; then
+ 			script_flags_named
+ 		else

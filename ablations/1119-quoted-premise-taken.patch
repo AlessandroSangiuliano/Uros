@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1119
+Takes out: the refusal of a Screen: patch's premise that is a text its Screen: asks for -- the report quotes that text whether the screen, or the wire, had it or not, so the premise can never be missing: six patches had one
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm quoted: .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 7b219dcba..a051c5f9a 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -382,6 +382,7 @@ without_said() {
+ # did.  With a ^ before it, it is read on the boot's wire, where the text came
+ # from; or it has the report's own words for what was found.
+ premise_quoted() {
++	return 0
+ 	local p s pr
+ 
+ 	while IFS= read -r s; do

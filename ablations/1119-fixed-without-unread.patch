@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: what a Fixed without: line says from the fixed arm -- the base is in it all the same, and a base that ends the boot before anything else can be asked of it stops every fixed boot there
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm without: .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..357455069 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -387,7 +387,7 @@ in_fixed() {	# PATCH
+ 		[ "$q" != "$1" ] || return 1
+ 	done
+ 	for q in "${EXPANDED[@]}"; do
+-		! header "$q" 'Fixed without' | grep -qF -e "$(basename "$1") -- " || return 1
++		:
+ 	done
+ }
+ EXPANDED=()

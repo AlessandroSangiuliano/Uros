@@ -1,0 +1,25 @@
+Kind: ablation
+Issue: #1119
+Takes out: the base of the patch asked about from the fixed arm, where it is an ablation itself -- the arm takes widens alone again, so the two differ by two patches, and nothing brings it in without --ab: an Expect: that matches what the base breaks reads CAUGHT, as 558-pvlock's did in each sweep for five weeks
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm same: ablated=CAUGHT, exit 0, .* -- WRONG
+Expect: lifecycle: fixedarm base: ablated=CAUGHT, exit 0, .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..00f8aeff4 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -382,7 +382,8 @@ without_said() {
+ in_fixed() {	# PATCH
+ 	local q
+ 
+-	[ "$(header "$1" Kind | head -n 1)" != widen ] || return 0
++	[ "$(header "$1" Kind | head -n 1)" = widen ] || return 1
++	return 0
+ 	for q in "${ASKED[@]}"; do
+ 		[ "$q" != "$1" ] || return 1
+ 	done
