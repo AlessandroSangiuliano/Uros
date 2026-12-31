@@ -720,6 +720,26 @@ the_hal_keeps_what_it_was_told(void)
 	    scan == KERN_SUCCESS && state == HAL_DEV_BOUND && after == state);
 }
 
+/*
+ * [26]: how often what is no device was refused is a question about nothing.  It was
+ * answered as data, that nothing had been refused and nothing confined it (#599).
+ * block_device_server's AHCI module asked it, on every machine, until x86-64 had it no
+ * more (#968).
+ */
+static void
+no_device_has_faults(void)
+{
+	natural_t	confined = 0, count = 0, lost = 0, undrained = 0;
+	vm_address_t	at = 0;
+	kern_return_t	kr;
+
+	kr = device_dma_faults(device_port, 0x10000, &confined, &count, &at, &lost,
+			       &undrained);
+	printf("dma_reclaim:     the faults of 0x10000, which is no device's number: "
+	       "kr=%d\n", (int)kr);
+	arm(26, "what is no device has no faults to be told", kr == KERN_INVALID_ARGUMENT);
+}
+
 /* What the bridge reaches now, DEVICE_DMA_*; -1 when the kernel would not say. */
 static int
 bridge_reaches(void)
@@ -2554,6 +2574,7 @@ main(int argc, char **argv)
 		else
 			printf("dma_reclaim: [23] NOT ASKED — 0:0.0 is "
 			       "somebody's\n");
+		no_device_has_faults();
 
 		/*
 		 * 🔴 [5] IS THREE OBSERVATIONS AND THE FIRST ONE IS THE POINT.

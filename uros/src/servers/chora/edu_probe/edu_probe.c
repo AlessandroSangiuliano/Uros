@@ -53,6 +53,10 @@
  * refused -- the system going on after it (#821).  chora said the claim, and
  * this says the rest.
  *
+ * Where the machine confines the device, and has said that it refused it, that
+ * every refusal is known: each of eight, and one that nobody has asked about while
+ * this processor was busy (#599, #686).
+ *
  * What the device is told to move is a command, and is slept for until its
  * interrupt (#914).  Last, what becomes of one whose interrupt never comes, of one
  * that never ends, and of many at a time.
@@ -475,6 +479,90 @@ edu_was_closed(struct driver *d, enum driver_dma_verdict verdict,
 }
 
 /*
+ * ── Every refusal is known, and by itself (#599, #686) ───────────────
+ *
+ * A device that was refused says nothing of it: the transfer is over for it as any
+ * other is, with no error and no byte moved.  So the kernel is the only one that can
+ * tell its driver, and it knows what the engines have written down, once somebody has
+ * read it.  block_device_server's AHCI module asked these of a disk's controller, at
+ * each boot of x86-64 until it left it (#968).
+ *
+ * Eight reads of what the device was not given, each asked about before the next: each
+ * has moved the count, or the kernel says that one may be lost.  By how much is not
+ * asked, nor are the eight made back to back: an engine "may collapse additional faults
+ * from the same source-id" while a record of it is unread (Rev 5.20, 7.2.1).
+ *
+ * And one asked about only when this thread has spent 2^32 cycles of its processor's,
+ * calling nobody: a processor that never goes idle.  It has to have been read out by
+ * something other than the question, which is all that read it on a machine whose
+ * processors were busy, for as long as the idle loop was the only other reader.
+ */
+#define EDU_REFUSED_READS	8u
+#define EDU_BUSY_CYCLES		(1ULL << 32)
+
+static uint64_t
+edu_cycles(void)
+{
+	uint32_t	lo, hi;
+
+	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+	return ((uint64_t)hi << 32) | lo;
+}
+
+static int
+edu_refused_again(struct driver *d)
+{
+	struct driver_dma_faults	first, last, now;
+	unsigned int			i, unknown = 0;
+	uint64_t			t0;
+	kern_return_t			kr;
+	int				slot, ok;
+
+	if (driver_dma_faults(d, &first) != KERN_SUCCESS)
+		return -1;
+	for (last = first, i = 0; i < EDU_REFUSED_READS; i++, last = now) {
+		if (edu_dma(d, EDU_NOT_GIVEN, EDU_BUF, 0) != 0 ||
+		    driver_dma_faults(d, &now) != KERN_SUCCESS)
+			return -1;
+		unknown += driver_dma_verdict(&last, &now) == DRIVER_DMA_NOT_REFUSED;
+	}
+	driver_log(d, "%s%u reads of what it was not given, each asked about before the "
+		   "next: %u refusals recorded and %u times some may be lost, and %u reads "
+		   "that the kernel knows nothing of (#599, #686)", unknown != 0
+		   ? "WRONG -- " : "", EDU_REFUSED_READS,
+		   (unsigned)(last.count - first.count),
+		   (unsigned)(last.lost - first.lost), unknown);
+
+	slot = driver_command_begin(&moves);
+	if (slot < 0) {
+		driver_log(d, "WRONG -- no command to be refused while the processor is "
+			   "busy (#599)");
+		return -1;
+	}
+	move.src = EDU_NOT_GIVEN;
+	move.dst = EDU_BUF;
+	move.cmd = EDU_DMA_RAISE;
+	driver_command_give(&moves, (unsigned int)slot);
+	for (t0 = edu_cycles(); edu_cycles() - t0 < EDU_BUSY_CYCLES; )
+		__asm__ volatile("pause");
+	if (driver_dma_faults(d, &now) != KERN_SUCCESS)
+		return -1;
+	kr = driver_command_wait(&moves, (unsigned int)slot, DMA_WAIT_MS);
+	driver_command_end(&moves, (unsigned int)slot);
+
+	/* Another edu's refusal may have been read by this question, and not this one's. */
+	ok = kr == KERN_SUCCESS &&
+	     (now.count != last.count ? now.undrained < now.count - last.count
+				      : now.lost != last.lost);
+	driver_log(d, "%sone more, and 2^32 cycles of its driver's processor before the "
+		   "kernel was asked (0x%x): %u refusals recorded and %u times some may be "
+		   "lost, %u of them read out of the engine by that question itself (#599)",
+		   ok ? "" : "WRONG -- ", kr, (unsigned)(now.count - last.count),
+		   (unsigned)(now.lost - last.lost), (unsigned)now.undrained);
+	return ok && unknown == 0 ? 0 : -1;
+}
+
+/*
  * The reach declared (#417): edu's default 28 bits, and the round trip again,
  * through an address the kernel placed below them -- from the low IOVA window
  * where the machine translates, memory below 256 MiB where it does not; then
@@ -882,8 +970,11 @@ edu_answers(struct driver *d)
 	if (edu_reaches(d) != 0)
 		return -1;
 	/* Once is enough: the others below are here to take its place. */
-	return strcmp(EDU_NAME(EDU_MODULE), "edu_probe") == 0 ? edu_commands(d)
-							      : 0;
+	if (strcmp(EDU_NAME(EDU_MODULE), "edu_probe") != 0)
+		return 0;
+	if (early == DRIVER_DMA_REFUSED && edu_refused_again(d) != 0)
+		return -1;
+	return edu_commands(d);
 }
 
 /* And on whichever way out, a device that is refused is given back whole (#914). */

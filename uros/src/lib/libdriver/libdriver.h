@@ -420,6 +420,8 @@ struct driver_dma_faults {
 	natural_t	count;		/* refusals since boot, modulo 2^32 */
 	uint64_t	address;	/* the last refused */
 	natural_t	lost;		/* times refusals may have gone uncounted */
+	natural_t	undrained;	/* of `count', what this reading itself took
+					 * out of the engines: nobody had before */
 };
 
 kern_return_t	driver_dma_faults(const struct driver *d,

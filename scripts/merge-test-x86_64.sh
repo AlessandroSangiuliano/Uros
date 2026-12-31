@@ -1381,6 +1381,10 @@ chora_commands() {	# log
 # queues' lock would leave waiting for ever (#821).  And
 # never libdriver's line that the kernel placed a buffer past the reach it
 # was told, which would be the kernel's promise broken.
+# #968: and where the kernel said that it refused the device, that it knows of each
+# refusal, and had read out of the engine one that nobody asked about while the
+# driver's processor was busy (#599, #686): the AHCI module's questions, until x86-64
+# had it no more.
 chora_dma() {	# entry full-log
 	local p='edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: ' kind='0x[0-9a-f]{1,8}'
 	local low='0x[0-9a-f]{1,7}' refused='on a device nothing confines' rt='a DMA round trip of 4096 bytes through the device.s buffer'
@@ -1396,6 +1400,10 @@ chora_dma() {	# entry full-log
 		grep -aqE "${p}a DMA buffer within 20 bits, where nothing is free: refused, 0x[0-9a-f]+" "$2" &&
 		grep -aqE "${p}after it, a DMA buffer within 28 bits again: given, at device address $low([^0-9a-f]|\$)" "$2" &&
 		! grep -aq 'the kernel placed a DMA buffer at device address' "$2" || return 1
+	if grep -aqE "${p}before its first buffer the device was told to read memory at 0x[0-9a-f]+, and was refused it" "$2"; then
+		grep -aqE "${p}8 reads of what it was not given, .*, and 0 reads that the kernel knows nothing of" "$2" &&
+			grep -aqE "${p}one more, and 2\^32 cycles of its driver.s processor before the kernel was asked \(0x0\): " "$2" || return 1
+	fi
 	grep -aoE "${p}$rt, at device address $kind: every byte came back, $refused" "$2" | tail -n 1 | grep -oE '0x[0-9a-f]+: every' | cut -d: -f1 | grep .
 }
 
