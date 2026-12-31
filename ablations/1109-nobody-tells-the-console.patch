@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1109
+Over: 1109-widen-dark-screen-held.patch
+Takes out: that the console is told before a write that switches the display's memory decoding off, and after the one that switches it on -- what is said meanwhile is drawn on a display that does not answer, a glyph 128 stores and each store an exit to the emulator, and the thread that is to switch the decoding on again waits for the painter on a machine with one processor
+Run: --entry 14 600 -smp 1
+Expect: fbcons: \[widen\] the display did not decode for [0-9]+ us, .* [1-9][0-9]* glyph\(s\) were drawn on it
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c b/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c
+index de4e754dd..32de3f115 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_cfg.c
+@@ -304,8 +304,7 @@ pci_cfg_write(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t func,
+ {
+ 	int screen = -1;
+ 
+-	if (segment == 0 && reg == PCI_COMMAND)
+-		screen = pci_screen_before(bus, dev, func, value);
++	/* 1109-nobody-tells-the-console */
+ 	cfg_put(segment, bus, dev, func, reg, value);
+ 	if (screen >= 0)
+ 		pci_screen_after(screen, value);

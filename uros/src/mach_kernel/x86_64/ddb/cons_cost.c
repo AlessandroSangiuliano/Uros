@@ -423,4 +423,23 @@ cons_ring_so_far(const char *lead, int log_only)
 		       " -- WRONG: the console paid with a processor's clock "
 		       "stopped");
 	}
+
+	/*
+	 * #1109: and how often the display stopped decoding under it, as its
+	 * regions are measured: a time that is long says who held it there, and
+	 * one that does not end why the screen says no more.
+	 */
+	if (fbcons_present()) {
+		uint64_t times, longest, lost, us = tsc_hz() / 1000000;
+		int dark = fbcons_dark_counts(&times, &longest, &lost);
+
+		printf_log_only_if(log_only && !dark && lost == 0,
+		       "%sthe display stopped decoding %llu times so far, for "
+		       "%llu us at the longest%s; %llu glyphs drawn on it "
+		       "then%s (#1109)\n", lead, (unsigned long long) times,
+		       (unsigned long long) (us != 0 ? longest / us : 0),
+		       dark ? ", and has not begun again" : "",
+		       (unsigned long long) lost, lost == 0 ? "" :
+		       " -- WRONG: they are on no panel");
+	}
 }

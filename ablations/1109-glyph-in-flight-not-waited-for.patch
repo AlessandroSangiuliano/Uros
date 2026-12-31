@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1109
+Over: 1109-widen-glyph-in-flight.patch
+Takes out: the wait for the glyph that another processor is drawing when the display is about to stop decoding -- the rest of it goes where nothing answers, and the console believes it to be on the panel
+Run: --entry 14 600 -smp 4
+Expect: fbcons: \[widen\] [0-9]+ glyph\(s\) in flight as the display was about to stop decoding, [1-9][0-9]* of them ended with it off
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index 8ee715758..48361182a 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -707,8 +707,7 @@ void fbcons_dark(unsigned why)
+ {
+ 	if (atomic_test_and_set_bit(&fb_dark, why))
+ 		return;
+-	while (fb_drawing != 0)
+-		cpu_pause();
++	/* 1109-glyph-in-flight-not-waited-for */
+ 	if (fb_off == 0) {
+ 		fb_dark_times++;
+ 		fb_dark_since = rdtsc_ordered();

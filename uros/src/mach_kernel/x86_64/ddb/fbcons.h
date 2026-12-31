@@ -34,6 +34,9 @@
  * holds preemption off; a writer that finds it held leaves its rows to it, or
  * waits for it only where interrupts are on, and the way down waits a bounded
  * time and then paints regardless.
+ *
+ * ⚠️ And since #1109 one that says that the display does not decode memory:
+ * then nobody paints, the way down no more than another.
  */
 
 #ifndef _X86_64_DDB_FBCONS_H_
@@ -87,6 +90,36 @@ void fbcons_hand_over(void);
 void fbcons_take_back(void);
 void fbcons_way_down(void);
 void fbcons_ddb_left(void);
+
+/*
+ * #1109: the display stops decoding memory, and nothing written to it arrives.
+ * fbcons_dark() is called before it does, and returns once no glyph is still
+ * being written; fbcons_lit() once it decodes again.  The grid goes on between
+ * the two, and its rows wait, marked, for whoever paints next.  `why' is a
+ * number below 64, one for each thing that can darken the display: it is dark
+ * while any of them does, and one said twice counts once.
+ *
+ * ⚠️ On the way down too.  What a panic says while the display is dark is in the
+ * grid, in klog and on the wire, and not on the panel, where nothing written
+ * would have arrived.
+ */
+void fbcons_dark(unsigned why);
+void fbcons_lit(unsigned why);
+
+/*
+ * How many times the display was dark, for how many cycles at the longest, and
+ * the glyphs drawn on it then -- none, on a console that keeps the two rules
+ * above.  Non-zero while it is dark.
+ */
+int fbcons_dark_counts(uint64_t *times, uint64_t *longest, uint64_t *lost);
+
+/*
+ * A line said with the display dark, and read out of the grid and off what is
+ * known of the panel: drawn then neither by a painter that begins nor by one
+ * that had begun, and drawn once the display answers.  While one processor runs
+ * and nothing else prints; a development kernel's.
+ */
+void fbcons_dark_selftest(void);
 
 /*
  * One byte, of a character or of its UTF-8 sequence (#661), so every writer

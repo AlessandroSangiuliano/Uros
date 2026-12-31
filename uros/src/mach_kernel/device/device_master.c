@@ -1417,6 +1417,12 @@ ds_master_device_pci_config_write(
 	if (open)
 		device_md_pci_write(bus, slot, func, reg, data);
 	mutex_unlock(&device_table_lock);
+	/*
+	 * #1109: what was said while this one kept the screen from answering is
+	 * drawn now, and not when somebody next says something.
+	 */
+	if (open && reg == PCI_COMMAND)
+		cnflush();
 	if (open)
 		return KERN_SUCCESS;
 
@@ -1587,6 +1593,7 @@ measure_regions(struct device_claim_entry *e, natural_t bdf)
 	device_md_pci_write(bus, slot, func, PCI_COMMAND, cmd);
 	e->nregions = n;
 
+	/* #1109: and what others said meanwhile, if this was the screen. */
 	printf("device: %u:%u.%u handed over with %u region(s) measured\n",
 	       bus, slot, func, n);
 }

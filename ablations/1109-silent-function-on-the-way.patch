@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1109
+Takes out: that a function which does not decode memory has no address in its regions, nor passes one down -- a register that says where a region was, or will be, is taken for the display's, which is somewhere else
+Run: --entry 14 600 -smp 1
+Expect: UrMach x86-64: pci tree: [0-9]+ questions of a literal configuration space, [1-9][0-9]* wrong
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+index ceab5ac48..2b3bb1829 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
++++ b/uros/src/mach_kernel/x86_64/cpu/pci_tree.c
+@@ -227,9 +227,7 @@ way_on_bus(pci_tree_read_fn read, void *arg, uint8_t bus, uint64_t addr,
+ 				fn |= 7;	/* and no other of its eight */
+ 			continue;
+ 		}
+-		if (!(read(bus, dev, func, PCI_COMMAND, arg)
+-		      & PCI_CMD_MEM_ENABLE))
+-			continue;
++		/* 1109-silent-function-on-the-way */
+ 		type = PCI_HEADER_TYPE_OF(read(bus, dev, func, PCI_HDR_DWORD,
+ 					       arg)) & PCI_HEADER_TYPE_MASK;
+ 		if (type == PCI_HEADER_TYPE_NORMAL) {

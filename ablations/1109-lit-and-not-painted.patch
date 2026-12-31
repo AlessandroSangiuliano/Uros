@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1109
+Over: 1109-widen-dark-screen-held.patch
+Takes out: the painting of what was said while the display did not decode, by the call that switched it on again -- it waits for the next line of anybody's, or for a processor with nothing to do
+Run: --entry 14 600 -smp 1
+Expect: fbcons: \[widen\] the display did not decode for [0-9]+ us, .* and [1-9][0-9]+ row\(s\) are to be drawn after it
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 2437cb9c8..8ae1fbabd 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -1427,8 +1427,7 @@ ds_master_device_pci_config_write(
+ 	 * #1109: what was said while this one kept the screen from answering is
+ 	 * drawn now, and not when somebody next says something.
+ 	 */
+-	if (open && reg == PCI_COMMAND)
+-		cnflush();
++	/* 1109-lit-and-not-painted */
+ 	x1109_report();		/* 1109-widen-dark-screen-held */
+ 	if (open)
+ 		return KERN_SUCCESS;
