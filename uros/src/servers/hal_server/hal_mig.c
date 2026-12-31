@@ -194,6 +194,15 @@ hal_rescan(mach_port_t hal_port)
 	return KERN_SUCCESS;
 }
 
+kern_return_t
+hal_scan_counts(mach_port_t hal_port, unsigned int *scans,
+		unsigned int *writes)
+{
+	(void)hal_port;
+	hal_discovery_counts(scans, writes);
+	return KERN_SUCCESS;
+}
+
 /*
  * ── A driver says what happened, and the HAL checks it (#513) ────────
  *

@@ -10,11 +10,13 @@
  * The SIZES run on every boot.  A region's size is not a field anywhere in
  * configuration space -- it is measured, by writing all ones into the BAR and
  * reading back which bits the device refused -- so a size that arrives here at
- * all is evidence the measurement happened, and a size that survives a
- * hal_rescan is evidence it did not happen twice.  ⚠️ That second one matters
- * more than it looks: the probe writes to the device, and hal_rescan is a
- * public RPC that block_device_server calls on every boot.  A probe on that
- * path would disable the decoding of a disk that is in use.
+ * all is evidence the measurement happened.  That a hal_rescan does not make
+ * it again the sizes cannot say, since a probe puts back what it wrote: the
+ * HAL counts its writes, and is asked for the count before and after (#1125).
+ * ⚠️ That second one matters more than it looks: the probe writes to the
+ * device, and hal_rescan is a public RPC that block_device_server calls on
+ * every boot.  A probe on that path would disable the decoding of a disk that
+ * is in use.
  *
  * The HIGH half needs a device placed above four gigabytes, and no board these
  * suites boot on puts one there by itself.  It is provided deliberately:
@@ -211,11 +213,18 @@ check_rescan(int n_before)
 	int		n_after, n_common, i;
 	unsigned int	b;
 	int		changed = 0, replaced = 0;
+	unsigned int	scans = 0, writes = 0, scans_after = 0;
+	unsigned int	writes_after = 0;
 
-	kr = hal_rescan(hal_port);
+	kr = hal_scan_counts(hal_port, &scans, &writes);
+	if (kr == KERN_SUCCESS)
+		kr = hal_rescan(hal_port);
+	if (kr == KERN_SUCCESS)
+		kr = hal_scan_counts(hal_port, &scans_after, &writes_after);
 	if (kr != KERN_SUCCESS) {
 		arm("[5] a rescan leaves every region exactly as it was", 0,
-		    "hal_rescan itself failed");
+		    "hal_rescan itself failed, or the HAL's count of what it "
+		    "wrote");
 		return;
 	}
 
@@ -284,19 +293,32 @@ check_rescan(int n_before)
 	}
 
 	/*
-	 * ⚠️ This arm proves the record survived; it does not by itself prove
-	 * the DEVICE was left alone, because a probe that ran a second time
-	 * would restore what it wrote and produce the same numbers.  That half
-	 * is in the HAL's own line -- `(N new, M measured)' -- which prints
-	 * zero measured on every rescan of an unchanged bus.  It counts only
-	 * probes that finished, so a probe that was refused or found a region
-	 * moved part-way wrote without being counted; those say so on lines of
-	 * their own (pci_scan.c).  Two observations, because one of them cannot
-	 * distinguish the cases.
+	 * ⚠️ The record survived; whether the DEVICE was left alone it cannot
+	 * say, because a probe that ran a second time would restore what it
+	 * wrote and produce the same numbers.  It was left to the HAL's own
+	 * line, `(N new, M measured)', which nobody read (#1125).  The writes
+	 * themselves are counted, refused ones too, and the boot's scan made
+	 * some: a count of none would be one that does not count.
 	 */
-	arm("[5] a rescan leaves every region exactly as it was", changed == 0,
-	    "a rescan overwrote the record, which is where a measured size "
-	    "goes to die -- a scan has no size to report");
+	printf("hal_bar: the HAL wrote %u time(s) in the devices to measure "
+	       "them in its first %u scan(s), and %u in %u once it had scanned "
+	       "again\n", writes, scans, writes_after, scans_after);
+	if (changed != 0)
+		arm("[5] a rescan leaves every region exactly as it was", 0,
+		    "a rescan overwrote the record, which is where a measured "
+		    "size goes to die -- a scan has no size to report");
+	else if (scans_after == scans)
+		arm("[5] a rescan leaves every region exactly as it was", 0,
+		    "hal_rescan answered, and the HAL has scanned nothing");
+	else if (writes == 0)
+		arm("[5] a rescan leaves every region exactly as it was", 0,
+		    "the HAL counts no write of the measurement that these "
+		    "sizes come from");
+	else
+		arm("[5] a rescan leaves every region exactly as it was",
+		    writes_after == writes,
+		    "the HAL wrote in devices that it had measured already, "
+		    "and a disk in use stops while it is measured");
 }
 
 /*
