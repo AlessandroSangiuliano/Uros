@@ -306,6 +306,15 @@
 #              beside it not askable; an ablated boot alone NOT ASKED is no
 #              miss; and a Premise: that names the check the ablation stands on
 #              passes a fixed boot that shows it, another check NOT ASKED
+#   fixedarm   what ablate.sh says of its fixed arm (#1119), over a repository of
+#              a few files, whose boots are what each arm's files say: one that
+#              its harness failed is FAILED, with its premise or without; an
+#              ablation that the patch asked about goes over is in it, and
+#              passes with what its own Expect: names; a premise is read off a
+#              Screen: boot's wire, and refused where it is no more than what
+#              the report quotes; --before says which tree's fixed arm failed;
+#              the line that a verdict stands on is said; and a run under no
+#              accelerator is refused; nothing is booted or built
 #   hostkind   a patch whose Run: gives a guest its HLT and MWAIT, qemu's
 #              -overcommit cpu-pm=on, is refused on a host that is a guest
 #              itself, by its Host: physical, and planned on one that is not
@@ -370,7 +379,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -4410,11 +4419,151 @@ if wanted unaskedarm; then
 		say "unaskedarm job" "a run has no row, so what a sweep says of it could not be looked at" "NOT ASKED"
 	elif [[ $(ua_said alone) == "1 not askable: a check of its script said NOT ASKED "* ]] &&
 	     [[ $(ua_said arms) == "1 not askable: a check of its script said NOT ASKED "* ]] &&
-	     [ "$(ua_said premise)" = "0 CAUGHT, caught 1 of 1" ]; then
+	     [[ $(ua_said premise) == "0 CAUGHT, caught 1 of 1, by: "* ]]; then
 		say "unaskedarm job" "a sweep says of both runs that were not asked that a check of theirs was NOT ASKED, and of the one that was that it was caught" PASS
 	else
 		say "unaskedarm job" "a sweep says \"$(ua_said alone)\" and \"$(ua_said arms)\" of the runs that were not asked, and \"$(ua_said premise)\" of the one that was ($UA)" WRONG
 	fi
+fi
+
+# ── fixedarm ──────────────────────────────────────────────────────────
+# #1119: what ablate.sh says of its fixed arm.  Nothing is booted or built: the
+# script is asked in a repository made here, whose run-x86_64.sh and
+# fbcons-readback.py say what the arm's own files do, boot/*.log for the log and
+# any boot/*.fail for the status 1, and cmake, ninja and objcopy are stand-ins.
+# So a patch is a file that it adds, and an arm is told by the files it has:
+#   fails    the fixed boot fails inside a widen's window, before the widen's
+#            line: FAILED, exit 1, the premise that it lacks said beside it.
+#            It read NO PREMISE, which asks nothing of the tree;
+#   lacks    it passes without the premise: NO PREMISE, exit 4, as before;
+#   base     a patch over another ablation brings the fixed arm in without
+#            --ab, with that one in it: the harness fails the boot for what the
+#            base takes out, which passes, and the patch is caught by its own
+#            line.  558-pvlock read CAUGHT for five weeks by its base's;
+#   same     its Expect matches its base's line too: FAILED, exit 1;
+#   other    the boot with the base in it fails, and not as the base does:
+#            FAILED, exit 1;
+#   without  a patch that says Fixed without: its base has it left out;
+#   nowhy    and one that gives no reason is refused, 2;
+#   nobase   as is one that names a patch it does not go over;
+#   screen   a premise that is on a Screen: boot's wire and not in what the
+#            script printed is there: PASSED;
+#   quoted   and one that is a text the script is asked for, which its report
+#            quotes whether it is there or not, is refused, 2;
+#   stale    a catch in a boot that the harness passed says that it is one;
+#   before   the older tree's fixed arm fails by the line that catches the patch
+#            there: whether the newer one lost the catch is not told, where it
+#            was said LOST;
+#   accel    --accel '' is refused, 2, where it made no boot and ended with 0;
+#   unsaid   a patch over one that is asked under one accelerator alone, and that
+#            does not say so in its own header, is refused by --check, 2: the
+#            sweep picks a patch's accelerators from there, and never asked it.
+if wanted fixedarm; then
+	FA=$OUT/fixedarm
+	rm -rf "$FA"
+	mkdir -p "$FA/bin" "$FA/ref" "$FA/repo/scripts" "$FA/repo/boot" "$FA/repo/ablations"
+	cp "$REPO/scripts/ablate.sh" "$REPO/scripts/ablate-match.sh" "$REPO/scripts/rejoin-lines.awk" "$FA/repo/scripts/"
+	cat > "$FA/repo/scripts/run-x86_64.sh" <<-'EOF'
+	#!/bin/bash
+	cd "$(dirname "$0")/.." || exit 2
+	cat boot/*.log > "$UROS_X86_64_LOG"
+	! ls boot/*.fail > /dev/null 2>&1
+	EOF
+	cat > "$FA/repo/scripts/fbcons-readback.py" <<-'EOF'
+	import glob, os, sys
+	os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+	with open(os.path.join(sys.argv[sys.argv.index("--out") + 1],
+	                       "fbcons-readback.log"), "w") as wire:
+	    for f in sorted(glob.glob("boot/*.log")):
+	        wire.write(open(f).read())
+	bad = glob.glob("boot/*.fail")
+	print("the screen is", "not as asked" if bad else "as asked")
+	sys.exit(1 if bad else 0)
+	EOF
+	printf '#!/bin/bash\nmkdir -p "$4"\n' > "$FA/bin/cmake"
+	printf '#!/bin/bash\nmkdir -p "$2/export/uros/boot" && echo > "$2/export/uros/boot/mach_kernel"\n' > "$FA/bin/ninja"
+	printf '#!/bin/bash\necho > "${!#}"\n' > "$FA/bin/objcopy"
+	chmod +x "$FA/bin/"* "$FA/repo/scripts/run-x86_64.sh"
+	printf '%s\n' 'CMAKE_GENERATOR:INTERNAL=Ninja' 'CMAKE_BUILD_TYPE:STRING=' > "$FA/ref/CMakeCache.txt"
+	echo 'the boot of the tree' > "$FA/repo/boot/tree.log"
+	fa_patch() {	# NAME LINE FAILS HEADER-LINE...: a patch that adds a boot's line
+		local n=$1 line=$2 fails=$3 f="$FA/repo/ablations/$1.patch"
+		shift 3
+		{
+			printf '%s\n' "$@" '' "diff --git a/boot/$n.log b/boot/$n.log" 'new file mode 100644' \
+				'--- /dev/null' "+++ b/boot/$n.log" '@@ -0,0 +1 @@' "+$line"
+			[ "$fails" = 0 ] || printf '%s\n' "diff --git a/boot/$n.fail b/boot/$n.fail" 'new file mode 100644' \
+				'--- /dev/null' "+++ b/boot/$n.fail" '@@ -0,0 +1 @@' '+1'
+		} > "$f"
+	}
+	fa_over() {	# NAME LINE BASE EXPECT [HEADER-LINE...]: an ablation over BASE
+		local n=$1 line=$2 base=$3 expect=$4
+		shift 4
+		fa_patch "$n" "$line" 1 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' "Over: $base.patch" "$@" "Expect: $expect"
+	}
+	fa_run='Run: --entry 14 60'
+	fa_patch w-fell 'panic: inside the window' 1 'Kind: widen' 'Issue: #1119' 'Holds open: a window that the tree falls into' \
+		'Premise: ^the window was open$'
+	fa_over a-fails 'its own defect -- WRONG' w-fell '^its own defect -- WRONG$' "$fa_run"
+	fa_patch w-shut 'the window stayed shut' 0 'Kind: widen' 'Issue: #1119' 'Holds open: nothing' 'Premise: ^the window was open$'
+	fa_over a-lacks 'its own defect -- WRONG' w-shut '^its own defect -- WRONG$' "$fa_run"
+	fa_patch b-caught 'the defect of its base -- WRONG' 1 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' "$fa_run" \
+		'Expect: ^the defect of its base -- WRONG$'
+	fa_over a-base 'its own defect -- WRONG' b-caught '^its own defect -- WRONG$'
+	fa_over a-same 'its own defect -- WRONG' b-caught '-- WRONG$'
+	fa_patch b-other 'something else -- WRONG' 1 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' "$fa_run" \
+		'Expect: ^the defect of its base -- WRONG$'
+	fa_over a-other 'its own defect -- WRONG' b-other '^its own defect -- WRONG$'
+	fa_over a-without 'its own defect -- WRONG' b-caught '^its own defect -- WRONG$' 'Fixed without: b-caught.patch -- it ends each boot'
+	fa_over a-nowhy 'its own defect -- WRONG' b-caught '^its own defect -- WRONG$' 'Fixed without: b-caught.patch'
+	fa_over a-nobase 'its own defect -- WRONG' b-caught '^its own defect -- WRONG$' 'Fixed without: b-other.patch -- it ends each boot'
+	fa_patch a-screen 'its own defect -- WRONG' 1 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' 'Screen: --entry=14' \
+		'Premise: ^the boot of the tree$' 'Expect: ^the screen is not as asked$'
+	fa_patch a-quoted 'its own defect -- WRONG' 1 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' 'Screen: --entry=14' \
+		'Screen: --expect=the boot of the tree' 'Premise: the boot of the tree' 'Expect: ^the screen is not as asked$'
+	fa_patch a-stale 'a line of a good boot' 0 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' "$fa_run" \
+		'Expect: ^a line of a good boot$'
+	fa_patch w-kvm 'the window was open' 0 'Kind: widen' 'Issue: #1119' 'Holds open: a window under KVM' 'Accel: kvm' \
+		'Premise: ^the window was open$'
+	fa_over a-unsaid 'its own defect -- WRONG' w-kvm '^its own defect -- WRONG$' "$fa_run"
+	fa_patch a-before 'nothing' 0 'Kind: ablation' 'Issue: #1119' 'Takes out: nothing' "$fa_run" 'Expect: ^a line of the older tree$'
+	fa_git() {
+		git -C "$FA/repo" -c user.name=lifecycle -c user.email=lifecycle@localhost -c commit.gpgsign=false "$@"
+	}
+	{
+		fa_git init -q . && echo 'a line of the older tree' > "$FA/repo/boot/older.log" && fa_git add -A &&
+			fa_git commit -q -m older && fa_git tag older && fa_git rm -q boot/older.log && fa_git commit -q -m newer
+	} > "$FA/git.out" 2>&1
+	while IFS='|' read -r n patch want_rc want_rows want opts; do
+		read -r -a fa_opts <<< "$opts"
+		mkdir -p "$FA/$n"
+		PATH="$FA/bin:$PATH" UROS_ABLATE_DIR="$FA/$n" UROS_ABLATE_REF_BUILD="$FA/ref" UROS_ABLATE_SLOTS="" \
+			"$FA/repo/scripts/ablate.sh" --whole "${fa_opts[@]/#NONE/}" "$FA/repo/ablations/$patch.patch" > "$FA/$n.out" 2>&1
+		r=$?
+		rows=$(tail -n +2 "$FA/$n/ablate.csv" 2>/dev/null | awk -F, '{print $6 "=" $13}' | paste -sd';' -)
+		if [ ! -s "$FA/git.out" ] && [ "$r" = "$want_rc" ] && [ "$rows" = "$want_rows" ] && grep -qF -e "$want" "$FA/$n.out"; then
+			say "fixedarm $n" "${rows:-refused}, exit $r, \"$want\"" PASS
+		elif [ -s "$FA/git.out" ]; then
+			say "fixedarm $n" "no repository to ask in: $(head -n 1 "$FA/git.out")" "NOT ASKED"
+		else
+			say "fixedarm $n" "${rows:-no row}, exit $r, where ${want_rows:-no row}, exit $want_rc and \"$want\" are asked ($FA/$n.out)" WRONG
+		fi
+	done <<-'EOF'
+	fails|a-fails|1|fixed=FAILED;ablated=CAUGHT|no line of it matches the premise: ^the window was open$|
+	lacks|a-lacks|4|fixed=NO PREMISE;ablated=CAUGHT|the premise was missing in 1 of 1 fixed boot(s)|
+	base|a-base|0|fixed=PASSED;ablated=CAUGHT|the harness failed it for the defect of its base, b-caught.patch: the defect of its base -- WRONG|
+	same|a-same|1|fixed=FAILED;ablated=CAUGHT|the Expect matches the fixed tree: the defect of its base -- WRONG|
+	other|a-other|1|fixed=FAILED;ablated=CAUGHT|fixed tree passed 0 of 1|
+	without|a-without|0|fixed=PASSED;ablated=CAUGHT| + 0 patches), kernel .text|--ab
+	nowhy|a-nowhy|2||Fixed without: names a base and gives its reason|--check
+	nobase|a-nobase|2||Fixed without: names b-other.patch, which is no ablation that it goes over|--check
+	screen|a-screen|0|fixed=PASSED;ablated=CAUGHT|by: the screen is not as asked|
+	quoted|a-quoted|2||the premise is no more than that: the boot of the tree|--check
+	stale|a-stale|0|ablated=CAUGHT|by a line of a boot that the harness passed: a line of a good boot|
+	before|a-before|1|fixed=PASSED;ablated=NOT CAUGHT;fixed=FAILED;ablated=CAUGHT|the ablated tree caught 1 of 1 beside a fixed tree that FAILED|--ab --before older
+	accel|a-stale|2||--accel takes tcg and kvm, not ''|--accel NONE
+	unsaid|a-unsaid|2||a-unsaid.patch goes over w-kvm.patch, which shows something only under kvm (its Accel:)|--check
+	EOF
 fi
 
 # ── hostkind ──────────────────────────────────────────────────────────
@@ -4594,7 +4743,8 @@ fi
 # exit status and its lines.  Nothing is booted or built: the lines are made
 # by ablate.sh's own commands, taken from it as they are, so that one that is
 # written another way there is not read here in its old words:
-#   caught     the ablated boot CAUGHT beside a fixed one that PASSED, exit 0;
+#   caught     the ablated boot CAUGHT beside a fixed one that PASSED, exit 0,
+#              with the line that caught it (#1119);
 #   missed     the ablated one NOT CAUGHT beside the same, exit 1;
 #   fixed      the ablated one CAUGHT and the fixed one FAILED, exit 1, which
 #              read "NOT CAUGHT, caught 1 of 1" of four patches on 27/12;
@@ -4611,6 +4761,7 @@ if wanted sweepsays; then
 		grep -F -m1 -- "$1" "$REPO/scripts/ablate.sh" | sed 's/^.*; \(die 3 "[^"]*"\);.*$/\1/; s/ ;;$//'
 	}
 	ss_boot=$(ss_take 'echo "ablate: $arm, $acc, $bsaid: $verdict (')
+	ss_by=$(ss_take 'echo "ablate:   by: ')
 	ss_caught=$(ss_take 'echo "ablate: ablated tree caught $caught of')
 	ss_passed=$(ss_take 'echo "ablate: fixed tree passed $passed of')
 	ss_premise=$(ss_take 'echo "ablate: the premise was missing in')
@@ -4637,6 +4788,9 @@ if wanted sweepsays; then
 		*)		missed=1 ;;
 		esac
 		eval "$ss_boot"
+		# shellcheck disable=SC2034
+		by="its line -- WRONG"
+		[ "$1" != CAUGHT ] || eval "$ss_by"
 		eval "$ss_caught"
 		eval "$ss_passed"
 		eval "$ss_premise"
@@ -4645,7 +4799,7 @@ if wanted sweepsays; then
 		ss_lines "$ablated" "$fixed" > "$SS/$n.out" 2>&1
 		said=$("$REPO/scripts/ci/sweep-verdict.sh" "$status" "$SS/$n.out" 2>&1)
 		# shellcheck disable=SC2053
-		if [ -z "$ss_boot" ] || [ -z "$ss_caught" ] || [ -z "$ss_passed" ] || [ -z "$ss_premise" ] ||
+		if [ -z "$ss_boot" ] || [ -z "$ss_by" ] || [ -z "$ss_caught" ] || [ -z "$ss_passed" ] || [ -z "$ss_premise" ] ||
 		   [ -z "$ss_nobuild" ] || [ -z "$ss_norun" ]; then
 			say "sweepsays $n" "a line of ablate.sh's that a sweep reads is no longer there as this check looks for it" "NOT ASKED"
 		elif [[ $said == $want ]]; then
@@ -4654,7 +4808,7 @@ if wanted sweepsays; then
 			say "sweepsays $n" "the ablated boot $ablated, the fixed one $fixed, exit $status: \"$said\" ($SS/$n.out)" WRONG
 		fi
 	done <<-'EOF'
-	caught|CAUGHT|PASSED|0|0 CAUGHT, caught 1 of 1
+	caught|CAUGHT|PASSED|0|0 CAUGHT, caught 1 of 1, by: its line -- WRONG
 	missed|NOT CAUGHT|PASSED|1|1 NOT CAUGHT, caught 0 of 1
 	fixed|CAUGHT|FAILED|1|1 FIXED TREE FAILED, in 1 boot(s), the ablated one caught 1 of 1
 	both|NOT CAUGHT|FAILED|1|1 NOT CAUGHT, caught 0 of 1, and the FIXED TREE FAILED, in 1 boot(s)

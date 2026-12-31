@@ -11,10 +11,10 @@ Note: acceltold boots nothing, so either accelerator reads the same.  In the abl
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -491,11 +491,7 @@
- 		VISITING=()
- 		with_bases "$p"
- 		one_command
+@@ -581,11 +581,7 @@ if [ $CHECK = 1 ]; then
+ 		without_said
+ 		premise_quoted
+ 		accel_said
 -		if check_applies "${EXPANDED[@]}"; then
 -			script_flags_named
 -		else
@@ -24,7 +24,7 @@ diff --git a/scripts/ablate.sh b/scripts/ablate.sh
  	done
  	exit $((bad * 2))
  fi
-@@ -646,8 +642,6 @@
+@@ -742,8 +738,6 @@ if [ $AB = 1 ]; then
  else
  	ARMS=(ablated)
  fi

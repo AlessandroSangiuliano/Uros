@@ -70,7 +70,8 @@ def header(path):
             if line.startswith("diff --git "):
                 break
             key, sep, value = line.partition(":")
-            if sep and (" " not in key.strip() or key in ("Takes out", "Holds open")):
+            if sep and (" " not in key.strip()
+                        or key in ("Takes out", "Holds open", "Fixed without")):
                 fields.setdefault(key.strip(), []).append(value.strip())
     return fields
 

@@ -10,12 +10,12 @@ Note: nothing is booted, so either accelerator reads the same.
 diff --git a/scripts/ci/sweep-verdict.sh b/scripts/ci/sweep-verdict.sh
 --- a/scripts/ci/sweep-verdict.sh
 +++ b/scripts/ci/sweep-verdict.sh
-@@ -38,7 +38,7 @@ missed=1
+@@ -40,7 +40,7 @@ missed=1
  [[ $got =~ ^caught\ ([0-9]+)\ of\ ([0-9]+)$ && ${BASH_REMATCH[1]} = "${BASH_REMATCH[2]}" && ${BASH_REMATCH[1]} != 0 ]] && missed=0
  failed=$(grep -c '^ablate: fixed, .*: FAILED (' "$out")
  judged=$(grep -cE '^ablate: (fixed|ablated), [^:]*: [A-Z][A-Z ]+ \(' "$out")
 -last=$(sed -n 's/^ablate: //p' "$out" | tail -n 1)
 +last=""	# 975-sweep-does-not-say-which
+ by=$(sed -n 's/^ablate:   \(by[ :].*\)$/\1/p' "$out" | head -n 1 | cut -c1-200)
  
  case $status in
- 0)	say="CAUGHT${got:+, $got}" ;;

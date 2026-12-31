@@ -10,7 +10,7 @@ Note: nothing is booted, so either accelerator reads the same.
 diff --git a/scripts/ci/sweep-verdict.sh b/scripts/ci/sweep-verdict.sh
 --- a/scripts/ci/sweep-verdict.sh
 +++ b/scripts/ci/sweep-verdict.sh
-@@ -36,7 +36,7 @@ out=$2
+@@ -38,7 +38,7 @@ out=$2
  got=$(sed -n 's/^ablate: ablated tree \(caught [0-9]* of [0-9]*\)$/\1/p' "$out" | tail -n 1)
  missed=1
  [[ $got =~ ^caught\ ([0-9]+)\ of\ ([0-9]+)$ && ${BASH_REMATCH[1]} = "${BASH_REMATCH[2]}" && ${BASH_REMATCH[1]} != 0 ]] && missed=0
@@ -18,4 +18,4 @@ diff --git a/scripts/ci/sweep-verdict.sh b/scripts/ci/sweep-verdict.sh
 +failed=0	# 975-sweep-reads-the-status-alone
  judged=$(grep -cE '^ablate: (fixed|ablated), [^:]*: [A-Z][A-Z ]+ \(' "$out")
  last=$(sed -n 's/^ablate: //p' "$out" | tail -n 1)
- 
+ by=$(sed -n 's/^ablate:   \(by[ :].*\)$/\1/p' "$out" | head -n 1 | cut -c1-200)

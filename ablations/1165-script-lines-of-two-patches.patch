@@ -8,22 +8,23 @@ Expect: lifecycle: onecommand (plan|check): .* came back 0 without naming the tw
 Premise: lifecycle: onecommand plan: --plan of an ablation over a widen, each with the same Script: line
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
-index d0c151ca6..5c9de73bb 100755
+index f01d9dd3c..8047bb372 100755
 --- a/scripts/ablate.sh
 +++ b/scripts/ablate.sh
-@@ -276,7 +276,6 @@ VISITING=()
+@@ -429,7 +429,7 @@ ASKED=("${PATCHES[@]}")
  for p in "${PATCHES[@]}"; do
  	with_bases "$p"
  done
--[ $CHECK = 1 ] || one_command
+-[ $CHECK = 1 ] || { one_command; without_said; premise_quoted; }
++[ $CHECK = 1 ] || { without_said; premise_quoted; }
  
  # A patch's Accel: line names the accelerators it can show anything under,
  # and the run takes only those (#659): under KVM's full irqchip QEMU's plain
-@@ -394,7 +393,6 @@ if [ $CHECK = 1 ]; then
- 		EXPANDED=()
+@@ -577,7 +577,6 @@ if [ $CHECK = 1 ]; then
  		VISITING=()
+ 		ASKED=("$p")
  		with_bases "$p"
 -		one_command
- 		if check_applies "${EXPANDED[@]}"; then
- 			script_flags_named
- 		else
+ 		without_said
+ 		premise_quoted
+ 		accel_said
