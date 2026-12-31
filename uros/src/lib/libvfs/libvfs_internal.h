@@ -63,6 +63,7 @@ struct vfs_fd_entry {
     vm_offset_t     wb_buf;
     vfs_u64_t       wb_start;   /* file offset of wb_buf[0]            */
     vfs_u32_t       wb_len;     /* buffered bytes (0 = empty)          */
+    kern_return_t   wb_error;   /* the first that a buffered write met */
 };
 
 /* fd table — defined in libvfs.c, shared with vfs_flipc.c. */
@@ -94,7 +95,9 @@ ssize_t vfs_flipc_write_fastpath(vfs_fd_t fd, mach_port_t fs_port,
                                  size_t count);
 
 /* Flush a fd's pending write-behind buffer (no-op when empty / no FLIPC).
- * Called before any op that must see a coherent file. */
-int vfs_flipc_wb_flush(vfs_fd_t fd);
+ * Called before any op that must see a coherent file.  A write that fails here
+ * was said to have succeeded when it was made: the entry keeps the first such
+ * failure, and the next write, sync or close answers with it (#725, #728). */
+void vfs_flipc_wb_flush(vfs_fd_t fd);
 
 #endif /* _LIBVFS_INTERNAL_H_ */

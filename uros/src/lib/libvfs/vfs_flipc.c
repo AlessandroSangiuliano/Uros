@@ -247,22 +247,43 @@ out:
  * Emit one buffered run to the server: FLIPC write when a channel is
  * up, else (or on FLIPC failure) a single Mach fs_write of the whole
  * run.  Re-writing a FLIPC-written prefix via Mach is idempotent (same
- * bytes, same offset), so the fallback stays simple.
+ * bytes, same offset), so the fallback stays simple.  The Mach path's answer
+ * is the run's: KERN_SUCCESS when all of it is written.
  */
-static void
+static kern_return_t
 vfs_wb_emit(struct vfs_flipc_conn *c, mach_port_t fs_port, vfs_u64_t handle,
             vm_offset_t wb_buf, vfs_u64_t wb_start, vfs_u32_t wb_len)
 {
     ssize_t w = -1;
+    vfs_u32_t written = 0;
+    kern_return_t kr;
+
     if (wb_len == 0)
-        return;
+        return KERN_SUCCESS;
     if (c)
         w = vfs_flipc_write(c, handle, wb_start, (void *)wb_buf, wb_len);
-    if (w != (ssize_t)wb_len) {
-        vfs_u32_t written = 0;
-        (void)fs_write(fs_port, handle, wb_start, (pointer_t)wb_buf,
-                       (mach_msg_type_number_t)wb_len, &written);
-    }
+    if (w == (ssize_t)wb_len)
+        return KERN_SUCCESS;
+    kr = fs_write(fs_port, handle, wb_start, (pointer_t)wb_buf,
+                  (mach_msg_type_number_t)wb_len, &written);
+    return kr == KERN_SUCCESS && written != wb_len ? VFS_ERR_IO : kr;
+}
+
+/*
+ * A buffered write that failed was said to have succeeded: the fd keeps the
+ * first failure, for the next write, sync or close to answer with.  It was
+ * dropped, and a full disk was reported to nobody (#728).
+ */
+static void
+vfs_wb_failed(vfs_fd_t fd, kern_return_t kr)
+{
+    struct vfs_fd_entry *e;
+
+    pthread_mutex_lock(&vfs_lock);
+    e = vfs_fd_get(fd);
+    if (e && e->wb_error == KERN_SUCCESS)
+        e->wb_error = kr;
+    pthread_mutex_unlock(&vfs_lock);
 }
 
 /*
@@ -271,10 +292,11 @@ vfs_wb_emit(struct vfs_flipc_conn *c, mach_port_t fs_port, vfs_u64_t handle,
  * emits outside the lock.  Called before any op that must see a
  * coherent file: read, lseek, fstat, sync, close.
  */
-int
+void
 vfs_flipc_wb_flush(vfs_fd_t fd)
 {
     struct vfs_fd_entry *e;
+    kern_return_t kr;
     mach_port_t fs_port;
     vfs_u64_t handle, wb_start;
     vfs_u32_t wb_len;
@@ -285,7 +307,7 @@ vfs_flipc_wb_flush(vfs_fd_t fd)
     e = vfs_fd_get(fd);
     if (!e || e->wb_len == 0) {
         pthread_mutex_unlock(&vfs_lock);
-        return 0;
+        return;
     }
     fs_port  = e->fs_port;
     handle   = e->handle;
@@ -296,8 +318,9 @@ vfs_flipc_wb_flush(vfs_fd_t fd)
     pthread_mutex_unlock(&vfs_lock);
 
     c = vfs_flipc_get(fs_port);
-    vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
-    return 0;
+    kr = vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
+    if (kr != KERN_SUCCESS)
+        vfs_wb_failed(fd, kr);
 }
 
 /*
@@ -316,6 +339,7 @@ vfs_writebehind(vfs_fd_t fd, struct vfs_flipc_conn *c, mach_port_t fs_port,
     vfs_u32_t wb_len;
     vm_offset_t wb_buf;
     size_t done = 0;
+    kern_return_t kr = KERN_SUCCESS;
     const char *in = (const char *)ubuf;
 
     pthread_mutex_lock(&vfs_lock);
@@ -336,13 +360,13 @@ vfs_writebehind(vfs_fd_t fd, struct vfs_flipc_conn *c, mach_port_t fs_port,
 
     /* A non-contiguous write can't extend the current run — emit it. */
     if (wb_len > 0 && offset != wb_start + wb_len) {
-        vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
+        kr = vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
         wb_len = 0;
     }
     if (wb_len == 0)
         wb_start = offset;
 
-    while (done < count) {
+    while (done < count && kr == KERN_SUCCESS) {
         size_t space = VFS_PREFETCH_SIZE - wb_len;
         size_t take  = count - done;
         if (take > space)
@@ -352,7 +376,7 @@ vfs_writebehind(vfs_fd_t fd, struct vfs_flipc_conn *c, mach_port_t fs_port,
         done   += take;
         offset += take;
         if (wb_len == VFS_PREFETCH_SIZE) {
-            vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
+            kr = vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
             wb_len   = 0;
             wb_start = offset;
         }
@@ -364,11 +388,16 @@ vfs_writebehind(vfs_fd_t fd, struct vfs_flipc_conn *c, mach_port_t fs_port,
         e->wb_buf   = wb_buf;
         e->wb_start = wb_start;
         e->wb_len   = wb_len;
-        e->offset   = offset;
         e->pf_len   = 0;        /* content changed — drop read prefetch */
+        if (kr == KERN_SUCCESS)
+            e->offset = offset;
+        else if (e->wb_error == KERN_SUCCESS)
+            e->wb_error = kr;   /* vfs_wb_failed()'s, with the lock held */
     }
     pthread_mutex_unlock(&vfs_lock);
-    return (ssize_t)done;
+    /* Failed, it is all this call's to ask again, by the Mach path: what was
+     * buffered of it before is the same bytes at the same offset. */
+    return kr == KERN_SUCCESS ? (ssize_t)done : -1;
 }
 
 /*
