@@ -1,22 +1,23 @@
 Kind: ablation
 Issue: #1196
-Takes out: the wait of a free for the drivers of the devices that nothing can be taken back from -- they are written down with the buffer, and forgotten as it goes
+Takes out: the wait of a free for the drivers of the devices that the buffer was lent to -- they are written down with the buffer, and forgotten as it goes
 Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[13\] a page lent to the device, its owner dead .* -- WRONG
 Expect: UrMach x86-64: trap (general protection|page fault|invalid opcode) \(vector 0x[0-9a-f]+
 Note: the page goes to whoever asks next, and that may be the kernel before the test, as 619-given-back-as-the-claim-ends says: then the machine dies of what the device writes in it.  Or the test does not find it in time, and says that nobody asked it about the page.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90ee2428b..d356c0fee 100644
+index 84502d210..6c32fd2e0 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -2604,9 +2604,6 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf)
- 		 * drivers are waited for.
+@@ -2809,9 +2809,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 		 * waited for.
  		 */
  		r->nusers = 0;
 -		for (u = 0; u < snap.nusers; u++)
--			if (device_unpoliced(snap.user[u].bdf))
+-			if (device_claimed_locked(snap.user[u].bdf))
 -				r->user[r->nusers++] = snap.user[u];
++		/* 1196-free-does-not-wait */
  		r->going = kva;
  		r->going_id = snap.id;
  		r->going_hold = 1;

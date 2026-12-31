@@ -1,0 +1,39 @@
+Kind: widen
+Issue: #965
+Holds open: a claim that ends with a buffer waiting for its driver, and a domain that could not be released -- the end of such a claim leaves the domain as it is, as an engine that refused would have it, and the next claim of the device releases it
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Premise: 965-widen-domain-stays-for-who-waits: [0-9a-f:.]+ stays in its domain, with a buffer that waits for it
+Premise: dma_stop_test: \[8\] a page lent to the device, .* nobody's until the claim was over, and then this task's
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 84502d210..cfcc1168b 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -7149,6 +7149,7 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+ 	int		out, stopped = 1;
+ 	int		alone = device_unpoliced(bdf);	/* while it has a domain */
+ 	ipc_port_t	notify;				/* #1196 */
++	unsigned int	r, u, waits = 0; /* 965-widen-domain-stays-for-who-waits */
+ 
+ 	/*
+ 	 * #1181: a domain does not stop what a device sends to one that nothing
+@@ -7171,6 +7172,19 @@ claim_end_finish(unsigned int i, natural_t bdf, task_t holder)
+ 	mutex_lock(&device_table_lock);
+ 	if (!stopped && alone)
+ 		regions_keep_locked(bdf);	/* while they name it (#1196) */
++	/* 965-widen-domain-stays-for-who-waits */
++	for (r = 0; r < DEVICE_MAX_DMA_REGIONS; r++)
++		for (u = 0; dma_region[r].going_id != 0
++			    && u < dma_region[r].nusers; u++)
++			waits += dma_region[r].user[u].bdf == bdf;
++	if (waits != 0 && device_md_dma_confined(bdf)) {
++		printf("965-widen-domain-stays-for-who-waits: %02x:%02x.%u "
++		       "stays in its domain, with a buffer that waits for "
++		       "it\n", (unsigned)(bdf >> 8),
++		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 7));
++		out = 0;
++		purge_grants_for_locked(bdf, out);
++	} else
+ 	out = device_leaves_its_domain_locked(bdf);
+ 	reach = device_md_dma_reach(bdf);
+ 	notify = device_claim[i].lent_notify;

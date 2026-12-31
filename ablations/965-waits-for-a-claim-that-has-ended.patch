@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Over: 610-widen-release-fails-once.patch
+Takes out: the free's look at whether the device has a claim at all -- one that its last claim left in its domain is in the buffer's list still, and the memory waits for a driver that there is not
+Run: --iommu intel --entry 16 600 -smp 1
+Expect: Assertion failed: file ".*device_master\.c", line [0-9]+: device_claimed_locked
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 96b6f80bc..26931aa17 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2810,7 +2810,7 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 		 */
+ 		r->nusers = 0;
+ 		for (u = 0; u < snap.nusers; u++)
+-			if (device_claimed_locked(snap.user[u].bdf))
++			if (1)	/* 965-waits-for-a-claim-that-has-ended */
+ 				r->user[r->nusers++] = snap.user[u];
+ 		r->going = kva;
+ 		r->going_id = snap.id;

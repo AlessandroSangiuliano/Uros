@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: that the revocation of a buffer's capability leaves a device which an engine polices on the buffer's list -- its grant is taken back and it is forgotten, and the free that follows asks nobody
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Expect: dma_stop_test: \[10\] a page lent to the device, withdrawn and freed by its owner .* -- WRONG, it was given out with the device at work in it
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 84502d210..06b673e91 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -7396,7 +7396,8 @@ device_master_cap_revoked(uint64_t cap_id)
+ 			 * #1216: and by another it may be granted anew, one
+ 			 * whose grant had failed too: nothing of it is mapped.
+ 			 */
+-			if (device_claimed_locked(r->user[u].bdf)) {
++			/* 965-withdrawn-behind-an-engine */
++			if (device_unpoliced(r->user[u].bdf)) {
+ 				torn += r->user[u].reads || r->user[u].writes
+ 					|| !r->user[u].identity;
+ 				r->user[u].reads = 0;

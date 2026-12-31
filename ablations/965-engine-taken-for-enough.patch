@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #965
+Takes out: the wait of a freed buffer for the driver of a device that an engine polices -- its grant is taken back, and that was taken for enough: the memory goes back at once, whatever the device had looked up before
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Expect: dma_stop_test: \[(8|9|1[023]|24)\] a page lent to the device, .* -- WRONG, it was given out with the device at work in it
+Note: QEMU's edu looks its address up when its timer fires, so the engine refuses it, and the page's bytes stay as the test wrote them: what is seen here is the kernel giving it out.  With QEMU's AHCI disk (entry 87, --queue-disks) the bytes are written, a second after.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 84502d210..91ca72776 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -2810,7 +2810,8 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
+ 		 */
+ 		r->nusers = 0;
+ 		for (u = 0; u < snap.nusers; u++)
+-			if (device_claimed_locked(snap.user[u].bdf))
++			/* 965-engine-taken-for-enough */
++			if (device_unpoliced(snap.user[u].bdf))
+ 				r->user[r->nusers++] = snap.user[u];
+ 		r->going = kva;
+ 		r->going_id = snap.id;

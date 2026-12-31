@@ -3,8 +3,7 @@ Issue: #1216
 Takes out: what makes a device that takes physical addresses one that nothing polices -- it has a domain, and that was taken for being kept to it
 Run: --edu --iommu intel --entry 82 200 -smp 4
 Expect: dma_stop_test: \[17\] said to take physical addresses .* its bus mastering was on -- WRONG
-Expect: dma_stop_test: \[1[89]\] a page lent to the device, .* -- WRONG, it was given out with the device at work in it
-Note: as it was until 27/12.  QEMU's edu goes through the engine, so nothing is written where it should not be here; the boot's own disk does not, and with it 4096 bytes of another task's page changed.
+Note: as it was until 27/12.  QEMU's edu goes through the engine, so nothing is written where it should not be here; the boot's own disk does not, and with it 4096 bytes of another task's page changed.  Whether a lent page waits for the device's driver was of this too, [18] and [19]: since #965 it does behind an engine as well.
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
 index 7ff7d2837..2f70b8971 100644
