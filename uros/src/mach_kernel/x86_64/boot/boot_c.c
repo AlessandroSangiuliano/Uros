@@ -12745,6 +12745,16 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 			kputdec(left);
 			kputs(" more left out past the table of 64 (#663)");
 		}
+		/*
+		 * #1122: and one that was sent for and never came is no smaller
+		 * machine.  Every count from here on is of the ones that came,
+		 * the scheduler's own among them, and every test that needs a
+		 * second processor says that it has none to ask with: at two,
+		 * with one silent, the boot passed.
+		 */
+		if (up < smp_woken_count())
+			kputs(" -- WRONG: a processor was woken and never "
+			      "reported in (#1122)");
 		kputs("\r\n");
 
 		/*

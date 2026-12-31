@@ -1364,6 +1364,9 @@ machine_processors_ready(void)
 	 * failure is otherwise invisible: a processor stuck before cpu_up() is a
 	 * processor nothing ever dispatches to, which on the console looks
 	 * exactly like a machine that has fewer processors.
+	 *
+	 * Of those that reported in: `want' is their count.  One that was woken
+	 * and never did is said where they are woken (boot_c.c, #1122).
 	 */
 	printf("startup: WRONG — %u of %u processors reached the scheduler; "
 	       "the rest were woken and never arrived (#461)\n", got, want);

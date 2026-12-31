@@ -861,6 +861,25 @@ case $PCI_RC in
 	exit 1 ;;
 esac
 
+# 🔴 AND EVERY PROCESSOR ON THE BOARD MUST HAVE COME UP (#1122).
+#
+# One that was woken and never reported in is WRONG by the kernel's own line.
+# One that the kernel never counted is not: it is a smaller machine to every
+# line that comes after, and at two processors each test that needs a second
+# one said that it had none to ask with, and the boot passed.
+CPUS_RC=0
+CPUS=$("$REPO/scripts/cpus-online.sh" "$LOG" 2>&1) || CPUS_RC=$?
+case $CPUS_RC in
+0)	[ -z "$CPUS" ] || printf '%s\n' "$CPUS" ;;
+1)	printf '%s\n' "$CPUS"
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1 ;;
+*)	echo "  FAILED: the kernel's processors could not be held to the board (cpus-online.sh, exit $CPUS_RC):"
+	printf '%s\n' "$CPUS" | sed 's/^/    /'
+	echo "  log: ${RAWLOG:-$LOG}"
+	exit 1 ;;
+esac
+
 # 🔴 A PROGRAM BOOTSTRAP COULD NOT LOAD (#778).  It says so in one line and
 # waits at its prompt for another name (#541), and none of that program's
 # pairs ever opens, so nothing else here asks after it.  With stage 2's pair --
@@ -2500,7 +2519,7 @@ give_back() {
 	# #1040: the monitor's socket and the file its answer came back through,
 	# named by this script's PID, so no other run's.  Unlinked while qemu
 	# may still hold the socket open, which takes nothing from it.
-	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci"
+	[ -z "${QMP_SOCK:-}" ] || rm -f "$QMP_SOCK" "$LOG.qemu-pci" "$LOG.qemu-cpus"
 
 	# Before the line that sets QPID, the qemu just started is $!, the only
 	# job this script has put in the background by then: the wait's own
@@ -2952,16 +2971,28 @@ QEMU_STARTED_EPOCH=$(date +%s)
 # (give_back).
 QMP_SOCK=/tmp/uros-x86_64-$$.qmp
 rm -f "$QMP_SOCK"
-qemu_pci_functions() {
+# #1122: and its processors, which scripts/cpus-online.sh holds the kernel's to.
+qemu_monitor_there() {
 	_qp_i=0
 	while [ ! -S "$QMP_SOCK" ] && [ "$_qp_i" -lt 100 ]; do
 		sleep 0.1
 		_qp_i=$((_qp_i + 1))
 	done
-	if [ ! -S "$QMP_SOCK" ]; then
-		echo "not asked: qemu's monitor socket was not there 10 s after qemu started"
+	[ -S "$QMP_SOCK" ]
+}
+qemu_processors() {
+	if ! _qp_out=$(python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" 'info cpus' 2>&1); then
+		echo "not asked: qmp-hmp.py said $(printf '%s\n' "$_qp_out" | tail -1)"
 		return
 	fi
+	_qp_n=$(printf '%s\n' "$_qp_out" | grep -c 'CPU #[0-9]')
+	if [ "$_qp_n" = 0 ]; then
+		echo "not asked: qemu's \`info cpus' named no processor"
+		return
+	fi
+	echo "$_qp_n, from qemu's monitor (#1122)"
+}
+qemu_pci_functions() {
 	if ! _qp_out=$(python3 -I "$REPO/scripts/qmp-hmp.py" "$QMP_SOCK" 'info pci' 2>&1); then
 		echo "not asked: qmp-hmp.py said $(printf '%s\n' "$_qp_out" | tail -1)"
 		return
@@ -3002,6 +3033,17 @@ qemu_pci_functions() {
 	fi
 	echo "$(printf '%s\n' "$_qp_list" | wc -l) functions, from qemu's monitor (#1040): $(printf '%s\n' "$_qp_list" | paste -sd, - | sed 's/,/, /g')"
 }
+# The processors first: the functions of a board with a bridge wait for the
+# kernel to speak.
+qemu_board() {
+	if qemu_monitor_there; then
+		qemu_processors > "$LOG.qemu-cpus"
+		qemu_pci_functions > "$LOG.qemu-pci"
+	else
+		echo "not asked: qemu's monitor socket was not there 10 s after qemu started" |
+			tee "$LOG.qemu-cpus" > "$LOG.qemu-pci"
+	fi
+}
 # #1130: a run in a slot pins its qemu, every thread of it, to the slot's
 # processors; taskset execs qemu, so the PID is qemu's as before.
 PIN=""
@@ -3018,10 +3060,12 @@ QPID=$!
 # wait below asks its commands: a signal that came while bash waited for a
 # $(...) would be dropped (#801).
 QEMU_PCI=""
-qemu_pci_functions > "$LOG.qemu-pci" &
+QEMU_CPUS=""
+qemu_board &
 wait $!
+read -r QEMU_CPUS < "$LOG.qemu-cpus" || true
 read -r QEMU_PCI < "$LOG.qemu-pci" || true
-rm -f "$LOG.qemu-pci"
+rm -f "$LOG.qemu-cpus" "$LOG.qemu-pci"
 
 # Watch the log, not the clock.
 #
@@ -3593,6 +3637,7 @@ UROS_COND=$(uros_conditions_block "x86-64" "$ACCEL" \
 	"machine:      $MACHINE_SAID" \
 	"iommu:        $IOMMU_NAME" \
 	"cpu:          ${CPU_ARGS:-from the command line}${SOCKET1_ARGS:+, and $SOCKET1_ARGS (#663)}" \
+	"processors:   ${QEMU_CPUS:-not asked: qemu was never started}" \
 	"memory:       ${MEM_ARGS:-from the command line}" \
 	"disks:        $DISKS_ON_BOARD" \
 	"pci:          ${QEMU_PCI:-not asked: qemu was never started}" \
