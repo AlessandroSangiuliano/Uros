@@ -1,35 +1,72 @@
 Kind: widen
 Issue: #687
-Holds open: the hot path's park window, where a thread marked TH_WAIT for its reply gave back the reference on its reply port under the port's lock -- a status call that finds a thread parked on the port and not yet asleep holds the port's lock 10 ms longer, so that the parked thread finds it held if it takes it before it switches away; each hold says so, so that a fixed arm that passes shows the window was open, and says again when the parked thread is found asleep on the lock with its receive in progress; in the fixed tree the thread takes the lock only after its wait has ended; only the first 16 holds in a boot, since act_test [12] reads the status thousands of times
+Holds open: the hot path's park window, where a thread marked TH_WAIT for its reply gave back the reference on its reply port under the port's lock.  A thread that parks on the port whose status was asked for last waits there, before anything else and for a millisecond at the most, until a status call has that port's lock; the call finds it parked and not yet asleep, says so, and holds the lock 10 ms longer.  So whoever takes that lock between the park and the switch finds it held: in the fixed tree the thread takes it only after its wait has ended.  The call says again when the parked thread is asleep on the lock with its receive in progress.  Only the first 16 holds in a boot, since act_test [12] reads the status thousands of times
 Run: --entry 14 600 -smp 4
 Premise: #687 widen: thread 0x[0-9a-f]+ is parked on port 0x[0-9a-f]+ and not asleep, and the port's lock is held [0-9]+ us
 
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index 916be9bdb..f5f761a52 100644
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -2119,6 +2119,12 @@ urmach_msg_overwrite_trap_call(
+ 		 * sleep, separate from the cost of waking somebody else.
+ 		 */
+ 		SP_MARK(SP_PARK);
++		{
++			extern void	widen_687_park(ipc_object_t object);
++
++			/* #687's widen: until a status call has the lock. */
++			widen_687_park((ipc_object_t) rcv_object);
++		}
+ 
+ 		/*
+ 		 *	Extract receiver from dest_mqueue, and store the
 diff --git a/uros/src/mach_kernel/ipc/mach_port.c b/uros/src/mach_kernel/ipc/mach_port.c
-index cd56af8d..8fba81a6 100644
+index 04d31d00f..d3f3f4969 100644
 --- a/uros/src/mach_kernel/ipc/mach_port.c
 +++ b/uros/src/mach_kernel/ipc/mach_port.c
-@@ -1566,6 +1566,43 @@ mach_port_extract_right(
- 	return kr;
+@@ -1532,6 +1532,66 @@ mach_port_extract_right(
  }
  
+ 
 +/*
-+ * #687's widened window, and not an ablation.  A status call that finds a
-+ * thread parked on the port and not yet asleep -- TH_WAIT and still TH_RUN,
-+ * between its park and its switch -- holds the port's lock WIDEN_687_HOLD_US
-+ * longer, so that the parked thread, if it takes that lock before it is
-+ * asleep, finds it held.  With the fix in, it takes the lock only after its
-+ * wait has ended; with the fix out, it sleeps on the lock inside its park,
-+ * and the mutex's wakeup ends the wait declared for its reply.  Each hold
-+ * says so, so that a fixed arm that passes shows the window was open, and
-+ * says again when the parked thread is found asleep on the lock with its
-+ * receive still in progress.  Only the first WIDEN_687_TIMES in a boot:
-+ * act_test [12] reads the status thousands of times.
++ * #687's widened window, and not an ablation, in two halves.  A thread that
++ * parks on a port whose status was asked for last waits in its park for a
++ * status call to have the port's lock (widen_687_park(), called from the hot
++ * path); and the call that finds it so, TH_WAIT and still TH_RUN, holds that
++ * lock WIDEN_687_HOLD_US longer.  With the fix in, the thread takes the lock
++ * only after its wait has ended; with the fix out it sleeps on it inside its
++ * park, and the mutex's wakeup ends the wait declared for its reply.  The
++ * parks waited for nobody at first, and a call that found one after the lock
++ * had been given back in it asked nothing: eleven and twelve holds of two boots
++ * (omen, 31/12).  Each hold says so, so that a fixed arm that passes shows the
++ * window was open, and says again when the parked thread is found asleep on the
++ * lock with its receive still in progress.  Only the first WIDEN_687_TIMES in a
++ * boot: act_test [12] reads the status thousands of times.
 + */
 +#define	WIDEN_687_HOLD_US	10000
++#define	WIDEN_687_PARK_US	1000
 +#define	WIDEN_687_TIMES		16
 +
 +/* Not atomic: a budget, not a census. */
-+static int	widen_687_holds;
++static int			widen_687_holds;
++static ipc_port_t volatile	widen_687_asked;
++static ipc_port_t volatile	widen_687_held;
++
++extern void	widen_687_park(ipc_object_t object);
++
++void
++widen_687_park(ipc_object_t object)
++{
++	int	us;
++
++	if (object != (ipc_object_t) widen_687_asked)
++		return;
++	for (us = 0; us < WIDEN_687_PARK_US &&
++	     widen_687_holds < WIDEN_687_TIMES &&
++	     (ipc_object_t) widen_687_held != object; us++)
++		delay(1);
++}
 +
 +static void
 +widen_687_port_held(ipc_port_t port, thread_t parked)
@@ -37,11 +74,13 @@ index cd56af8d..8fba81a6 100644
 +	if ((parked->state & (TH_WAIT | TH_RUN)) != (TH_WAIT | TH_RUN) ||
 +	    widen_687_holds >= WIDEN_687_TIMES)
 +		return;
++	widen_687_held = port;
 +	widen_687_holds++;
 +	printf("#687 widen: thread %p is parked on port %p and not asleep, "
 +	       "and the port's lock is held %d us\n", parked, port,
 +	       WIDEN_687_HOLD_US);
 +	delay(WIDEN_687_HOLD_US);
++	widen_687_held = IP_NULL;
 +	if (parked->wait_event ==
 +	    (event_t) &((ipc_common_t) port)->ic_lock &&
 +	    parked->ith_state == MACH_RCV_IN_PROGRESS)
@@ -49,15 +88,17 @@ index cd56af8d..8fba81a6 100644
 +		       "parked on it with its receive in progress\n", parked,
 +		       port);
 +}
- 
++
  kern_return_t
  mach_port_get_attributes(
-@@ -1631,10 +1668,16 @@ mach_port_get_attributes(
+ 	ipc_space_t		space,
+@@ -1596,10 +1656,17 @@ mach_port_get_attributes(
                          }
                  }
                  if (!have_pset) {
 +                        ipc_thread_t parked;
 +
++                        widen_687_asked = port;
                          statusp->mps_pset = MACH_PORT_NULL;
                          imq_lock(&port->ip_messages);
                          statusp->mps_seqno = port->ip_seqno;

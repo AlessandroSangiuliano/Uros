@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1123
+Over: 881-reply-makes-room.patch
+Over: 1123-widen-a-round-sees-none-parked.patch
+Takes out: that act_test [45] goes on past a round with no sender parked until five have let one go -- it makes five in all, as it did, and where one of them saw no sender parked it is NOT ASKED of a kernel whose replies let a sender go in each of the others, as it was under KVM on omen
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[45\] the sender, around a kernel RPC, .* in 5 rounds not seen parked [1-5], .* NOT ASKED
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 23521723a..4e27ea89e 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -10826,7 +10826,7 @@ arm_forty_four_index_zero_name(void)
+ #define	A45_FIN		4503
+ #define	A45_NO_SUCH_ID	999999	/* the kernel answers it with MIG_BAD_ID */
+ #define	A45_RPCS	8	/* of them, to a port with a sender parked */
+-#define	A45_ROUNDS	10	/* of each question, until one has asked it */
++#define	A45_ROUNDS	5	/* 1123-a45-five-rounds-in-all */
+ #define	A45_ALL_GO	5	/* rounds that let a sender go, and it is so */
+ #define	A45_MISSED	(-1)	/* one that has not: no sender seen parked, */
+ #define	A45_QUEUED	(-2)	/* the first message was not handed over, or */

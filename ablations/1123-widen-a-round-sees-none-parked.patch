@@ -1,0 +1,22 @@
+Kind: widen
+Issue: #1123
+Holds open: a round of act_test [45]'s second question that has no sender parked, as one of omen's had under KVM -- the first of them is taken for one, whatever was seen
+Run: --entry 14 600 -smp 4
+Premise: act_test: \[widen\] \[45\] the first round around a kernel RPC goes for one that saw no sender parked
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 08786cd65..23521723a 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -11055,6 +11055,11 @@ a45_round(int with_rpc, int nth)
+ 			(void) thread_switch(MACH_PORT_NULL,
+ 					     SWITCH_OPTION_WAIT, 10);
+ 	}
++	if (with_rpc && nth == 1) {	/* 1123-widen-a-round-sees-none-parked */
++		parked = 0;
++		printf("act_test: [widen] [45] the first round around a kernel "
++		       "RPC goes for one that saw no sender parked\n");
++	}
+ 	if (with_rpc && parked) {
+ 		/* Replies to this port, with the sender parked on it. */
+ 		for (i = 0; i < A45_RPCS && ok && !unasked; i++) {

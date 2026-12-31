@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1123
+Takes out: half of the time a receive with a timeout is to wait -- cap_test [31]'s sender waits 150 ms where it asked for 300, and the message it sends is there as early.  The arm said WRONG (#708) of any message that had come early by the receiver's clock, which a clock read late did as well, and named the wrong defect; it times the sender's wait on both sides now, and says so of it
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[31\] a receive told 300 ms timed out after [0-9]+ us -- WRONG, a timeout that came early \(#1123\)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 83cb229c0..8aaa35d39 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -906,7 +906,8 @@ thread_will_wait_with_timeout(thread_t thread, mach_msg_timeout_t msecs)
+ 	 * past: no tick added, where convert_ipc_timeout_to_ticks() added one
+ 	 * so that a wait counted in ticks would never end early (#923).
+ 	 */
+-	thread_timer_set(thread, (uint64_t) msecs * 1000000, 0, 0);
++	/* 1123-receive-times-out-early */
++	thread_timer_set(thread, (uint64_t) msecs * 1000000 / 2, 0, 0);
+ 
+ 	thread_unlock(thread);
+ 	splx(s);

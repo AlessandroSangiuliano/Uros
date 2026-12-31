@@ -1,15 +1,14 @@
 Kind: ablation
 Issue: #881
-Over: 881-widen-receiver-held.patch
-Takes out: the removal of the hot path's assert that a reply port with no message has no parked sender -- a kernel RPC with that reply port stops a development kernel
+Takes out: the removal of the hot path's assert that a reply port with no message has no parked sender -- a kernel RPC with that reply port stops a development kernel.  act_test [45] parks a sender there by itself (#1123); it went over a widen that held the receiver for 60 ms
 Run: --entry 14 600 -smp 4
 Expect: reply_port->ip_blocked
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index 47be94b4..852186a4 100644
+index 916be9bdb..69590cdd2 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -3065,6 +3065,9 @@ urmach_msg_overwrite_trap_call(
+@@ -2907,6 +2907,9 @@ urmach_msg_overwrite_trap_call(
  		 * count, so it makes no room, and the sender stays where it is.
  		 */
  

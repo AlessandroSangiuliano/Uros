@@ -1,0 +1,40 @@
+Kind: ablation
+Issue: #1123
+Takes out: the going on of a program's monotonic clock -- from its 100000th reading it gives the same one for five seconds of the calendar's.  musl_test [25]'s threads take that many, and the arm sleeps fifty times after them: no reading goes back, every sleep is short by that clock and none by the other, and the arm passed
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[25\] WRONG -- and 0 of 50 10 ms sleeps short by both clocks, 50 by the monotonic one, .* over them it went on by 0 ms, and the calendar by [0-9]+
+
+diff --git a/uros/src/lib/libposix-uros/posix_time.c b/uros/src/lib/libposix-uros/posix_time.c
+index 6680d10bd..336548974 100644
+--- a/uros/src/lib/libposix-uros/posix_time.c
++++ b/uros/src/lib/libposix-uros/posix_time.c
+@@ -202,6 +202,29 @@ __uros_clock_gettime(long clk, void *ts_p)
+         return -EIO;
+     ts->tv_sec = (long)now.tv_sec;
+     ts->tv_nsec = (long)now.tv_nsec;
++    if (clk == UROS_CLOCK_MONOTONIC) {
++        /* 1123-clock-stands-still: a millisecond on, so that none goes back. */
++        static struct uros_ktimespec held;
++        static unsigned int readings;
++        static long until;
++        tvalspec_t day;
++
++        if (clock_get_time(uros_clock(UROS_CLOCK_REALTIME), &day) ==
++            KERN_SUCCESS) {
++            if (__atomic_add_fetch(&readings, 1, __ATOMIC_SEQ_CST) == 100000) {
++                held = *ts;
++                held.tv_nsec += 1000000;
++                if (held.tv_nsec >= 1000000000) {
++                    held.tv_nsec -= 1000000000;
++                    held.tv_sec++;
++                }
++                __atomic_store_n(&until, (long)day.tv_sec + 5,
++                                 __ATOMIC_SEQ_CST);
++            }
++            if ((long)day.tv_sec < __atomic_load_n(&until, __ATOMIC_SEQ_CST))
++                *ts = held;
++        }
++    }
+ #if !defined(__x86_64__)
+     if (clk == UROS_CLOCK_REALTIME) {
+         long epoch;
