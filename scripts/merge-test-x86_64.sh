@@ -1424,8 +1424,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		NOTE="$(grep -aoE 'flipc_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1); $(grep -aoE 'flipc_bench: [0-9]+ of [0-9]+ ways' "$f" | tail -n 1) with their data" ;;
 	# #965: a question that was not asked has the count say so.
 	blkq)	harness_ended "$h" &&
-		grep -aq 'blkq_test: 30 of 30 arms passed' "$f" &&
-		NOTE="blkq_test: 30 of 30 arms passed" ;;
+		grep -aq 'blkq_test: 34 of 34 arms passed' "$f" &&
+		NOTE="blkq_test: 34 of 34 arms passed" ;;
 	# #967: and what the host read on the disks afterwards.
 	volumes) harness_ended "$h" &&
 		grep -aq 'volume_test: 10 of 10 arms passed' "$f" &&
