@@ -5,12 +5,12 @@ Run: --entry 86 300 -smp 4
 Expect: written by FLIPC, [0-9]+ requests, and read by Mach, 0: 0 of 2097152 bytes right -- WRONG
 
 diff --git a/uros/src/lib/libvfs/vfs_flipc.c b/uros/src/lib/libvfs/vfs_flipc.c
-index 9c3a3e5f0..da6ab2a5c 100644
+index a83290d41..bac4dea02 100644
 --- a/uros/src/lib/libvfs/vfs_flipc.c
 +++ b/uros/src/lib/libvfs/vfs_flipc.c
-@@ -354,7 +354,6 @@ vfs_writebehind(vfs_fd_t fd, struct vfs_flipc_conn *c, mach_port_t fs_port,
+@@ -378,7 +378,6 @@ vfs_writebehind(vfs_fd_t fd, struct vfs_flipc_conn *c, mach_port_t fs_port,
          if (wb_len == VFS_PREFETCH_SIZE) {
-             vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
+             kr = vfs_wb_emit(c, fs_port, handle, wb_buf, wb_start, wb_len);
              wb_len   = 0;
 -            wb_start = offset;
          }

@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #728
+Takes out: what a file descriptor keeps of a buffered write that failed: the write said that it had succeeded, and the sync, the next write and the close say so too
+Expect: xfile_large: \[[23]\] WRONG
+Run: --queue-root large --entry 90 260 -smp 4
+
+diff --git a/uros/src/lib/libvfs/vfs_flipc.c b/uros/src/lib/libvfs/vfs_flipc.c
+index a83290d41..46bb05836 100644
+--- a/uros/src/lib/libvfs/vfs_flipc.c
++++ b/uros/src/lib/libvfs/vfs_flipc.c
+@@ -281,8 +281,9 @@ vfs_wb_failed(vfs_fd_t fd, kern_return_t kr)
+ 
+     pthread_mutex_lock(&vfs_lock);
+     e = vfs_fd_get(fd);
+-    if (e && e->wb_error == KERN_SUCCESS)
+-        e->wb_error = kr;
++    /* ablations/728-late-failure-dropped.patch */
++    (void)e;
++    (void)kr;
+     pthread_mutex_unlock(&vfs_lock);
+ }
+ 
