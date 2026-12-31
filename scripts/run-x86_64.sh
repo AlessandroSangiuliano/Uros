@@ -1424,15 +1424,15 @@ must_report 'mount_test (die): started' 'mount_test (die): dying' \
 must_report 'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 	'It is the only client of the name server on this target (#426), so its silence means the RPC surface went quiet rather than that one arm disagreed -- and it runs second in the bundle, before the three programs that fault and kill threads on purpose, precisely so that a failure here cannot be blamed on them.'
 
-# 🔴 #778: BOOTSTRAP'S STAGE 2 MUST END WITH THE BOOT DISK.  Every program it
-# loads after stage 2 comes off disk0a -- ext_server, xfile_test, hal_bar_test,
-# io_claim_race, taskpanic_load -- and each pair below opens only on its own
-# first line, so a boot whose stage 2 never ended lost all five without a word
-# and was passed: #697's A/B, the boot disk's MBR read timed out, four boots of
-# four.  The wait is on the same pair, in expected_reports().
-must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
-	'Bootstrap waited for the boot disk'"'"'s partition and never got it, so none of the programs it loads from the boot disk after stage 2 started, and no pair of theirs ever opened to ask (#778).' \
-	"bootstrap's stage 2"
+# 🔴 #778: WHAT BOOTSTRAP LOADS FROM THE ROOT MUST BE LOADED.  A program that the
+# bundle does not hold is read once "/" is served (#968), and every program after it
+# in the list waits for that: each pair below opens only on its own first line, so
+# a boot whose root never came would lose them all without a word and be passed.
+# It was so of the boot disk that bootstrap read before (#697's A/B, four boots of
+# four).  The wait is on the same pair, in expected_reports().
+must_report 'bootstrap: /mach_servers/[a-z_0-9]* is not in the bundle' 'bootstrap: /mach_servers/[a-z_0-9]* is read from "/"' \
+	'Bootstrap waited for the root'"'"'s file system to be served and never read from it the program that the bundle does not hold, so neither that program nor any after it in the list was started, and no pair of theirs ever opened to ask (#778, #968).' \
+	"a program from the root"
 
 # #995: bootstrap makes, as it starts, the four notifications it does not ask
 # for, on its servers' notification port and on its trusted one, and says
@@ -3377,7 +3377,7 @@ missing_keyed_reports() {
 # whose [grace] ends only when its callback has run.
 expected_reports() {
 	"$@" \
-		"bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
+		'bootstrap: /mach_servers/[a-z_0-9]* is not in the bundle' 'bootstrap: /mach_servers/[a-z_0-9]* is read from "/"' \
 		'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 		'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
 		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \

@@ -125,12 +125,25 @@ extern char *boot_device;
 #define BOOT_DEVICE_NAME "boot_device"
 
 /*
- * Issue #185: stage-aware file opener.  Returns a struct file usable
- * with read_file / file_size / close_file.  Routes via the kernel
- * master device port until block_device_server is up; routes via a
- * BDS handle (device_open_cap) afterwards.  Defined in bootstrap.c.
+ * A program or a list of bootstrap.conf's, by its path there.  Returns a struct
+ * file usable with read_file / file_size / close_file.  The bundle's, or
+ * boot_disk_open()'s.  Defined in bootstrap.c; the main thread's alone, which
+ * may wait for servers.
  */
 extern int boot_open_file(const char *path, struct file *fp);
+
+/*
+ * What the bundle does not hold, which each machine finds its own way: its
+ * boot_files.c.  boot_disk_open_now() waits for no server, and is for the thread
+ * that answers them.
+ */
+extern int boot_disk_open(const char *path, struct file *fp);
+extern int boot_disk_open_now(const char *path, struct file *fp);
+/* A message for boot_files.c, taken: bootstrap_demux() asks it first. */
+extern int boot_files_demux(mach_msg_header_t *in, mach_msg_header_t *out);
+
+/* #511: this task's own port to cap_server, before what it first asks of it. */
+extern void bootstrap_provision_self(void);
 
 /* Issue #185: send right to the name_server task bootstrap launched. */
 extern mach_port_t bootstrap_name_server_port(void);
@@ -147,6 +160,7 @@ extern void service_cap_server_refuse(void);
 extern const char *bootstrap_server_name(mach_port_t bootstrap_port);
 /* #744: bootstrap.c -- a slot taken or a server dead, for whoever waits */
 extern void bootstrap_wake(void);
+extern void bootstrap_wait_until(int (*fact)(void));
 
 /* Attempt to load the server into the kernel's address space (collocate).  */
 #define SERVER_IN_KERNEL_F 0x1
@@ -182,6 +196,9 @@ struct server {
 };
 
 typedef struct server *server_entry_t;
+
+/* boot_files.c: `sp' has been started, the `last' of the list or not. */
+extern void boot_server_started(struct server *sp, int last);
 
 extern int boot_load_program(mach_port_t, mach_port_t,
 			     task_port_t, thread_port_t, 
@@ -220,8 +237,12 @@ extern boolean_t service_demux(mach_msg_header_t *, mach_msg_header_t *);
 extern boolean_t service_server(mach_msg_header_t *, mach_msg_header_t *);
 
 extern char *program_name;
+extern struct server *servers;
+extern int nservers;
 extern mach_port_t bootstrap_set;
 extern mach_port_t bootstrap_notification_port;
+extern mach_port_t bootstrap_master_device_port;
+extern task_port_t bootstrap_self;
 
 #ifndef	PATH_MAX
 #define PATH_MAX	512

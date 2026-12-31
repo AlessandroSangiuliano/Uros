@@ -125,12 +125,14 @@ list(APPEND BOOTSTRAP_SOURCES parse_args.c)
 if(UROS_TARGET_ARCH STREQUAL "i386")
   list(APPEND BOOTSTRAP_SOURCES
     i386/boot_dep.c
+    i386/boot_files.c
     i386/set_regs.c
     i386/formats.c
   )
 else()
   list(APPEND BOOTSTRAP_SOURCES
     x86_64/boot_dep.c
+    x86_64/boot_files.c		# what the bundle has not is under "/" (#968)
     x86_64/set_regs.c
     x86_64/formats.c
   )
@@ -181,8 +183,6 @@ target_include_directories(bootstrap_server PRIVATE
   ${CMAKE_SOURCE_DIR}/src/mach_kernel
   # Top-level include
   ${CMAKE_SOURCE_DIR}/include
-  # Issue #185: stage-2 reads via BDS (libblk) gated by Uros caps (libcap)
-  ${CMAKE_SOURCE_DIR}/src/lib/libblk
   ${CMAKE_SOURCE_DIR}/src/lib/libcap
   # libgpu_console (#199 prep) — printf mirror to gpu_server
   ${CMAKE_SOURCE_DIR}/src/lib/libgpu_console
@@ -195,7 +195,9 @@ target_include_directories(bootstrap_server PRIVATE
 target_link_libraries(bootstrap_server PRIVATE
   -Wl,--start-group
   libsa_fs
-  libblk
+  # What the bundle has not (boot_files.c): i386's is on a disk, whose blocks
+  # libsa_fs reads through libblk, and x86-64's is a file under "/" (#968).
+  $<IF:$<STREQUAL:${UROS_TARGET_ARCH},i386>,libblk,libvfs$<SEMICOLON>libflipc2>
   libcap
   libgpu_console
   libnetname

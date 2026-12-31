@@ -38,6 +38,7 @@
 #ifndef _BOOTSTRAP_BUNDLE_H_
 #define _BOOTSTRAP_BUNDLE_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define BOOT_BUNDLE_MAGIC0	0x534f5255U	/* "UROS" */
@@ -79,5 +80,12 @@ extern int  bundle_list(const char *prefix,
 			char *out, uint32_t out_max, uint32_t *out_used,
 			uint32_t *out_count);
 extern int  bundle_active(void);
+
+/*
+ * A file of `size' bytes that were read elsewhere, `data' being pages of
+ * vm_allocate()'s: they are the file's from here on, and go when it is closed.
+ * 0, or FS_INVALID_FS and they are the caller's still.
+ */
+extern int  bundle_file_of(uintptr_t data, size_t size, struct file *fp);
 
 #endif /* _BOOTSTRAP_BUNDLE_H_ */
