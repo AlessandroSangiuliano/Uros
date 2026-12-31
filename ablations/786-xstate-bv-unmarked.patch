@@ -1,9 +1,9 @@
 Kind: ablation
 Issue: #786
-Takes out: fpu_area_set_legacy()'s marking of x87 and SSE in XSTATE_BV -- a thread that has never used SSE is restored with them initial, and act_test's arm twenty-three's thread finds XMM0 zero rather than what was written
-Accel: kvm
+Takes out: fpu_area_set_legacy()'s marking of x87 and SSE in XSTATE_BV -- a FLOAT_STATE written into an area that no save has marked is read back as the initial one, which state_test sees, and a thread that has never used SSE is restored with them initial: act_test's arm twenty-three's thread finds XMM0 zero rather than what was written
 Run: --entry 14 1200 -smp 4
-Note: KVM only, a true property and not a flake -- the defect is XRSTOR loading the initial XMM registers when XSTATE_BV[1] is clear (SDM Vol. 1, 253665-093US, Sec. 13.8), and TCG's XRSTOR loads the legacy region regardless, so on TCG the written XMM0 comes back whether the marking is there or not and nothing can see the defect.  Caught 2 of 2 KVM boots on OMEGA, missed 2 of 2 TCG boots, which is this line.
+Note: state_test asks it of an area that no thread has run with, so its line comes on every machine and under both accelerators.  Arm twenty-three's comes where the thread's first save has left SSE unmarked, and of a component that is initial a processor may write either (SDM Vol. 1, 253665-093US, Sec. 13.9): under KVM it came in each of 8 boots on OMEGA's P cores, in none of 2 on its E cores and in one of 6 on victus.  Under TCG it does not come, whose XRSTOR loads the legacy region whether XSTATE_BV[1] is set or not; the patch was asked under KVM alone for that, with this arm's line alone.
+Expect: state_test: WRONG — the floating-point image did not survive the round trip through the dispatch
 Expect: act_test: \[23\] .* and the thread found XMM0 0x0{32} and MXCSR
 
 diff --git a/uros/src/mach_kernel/x86_64/thread/fpu.c b/uros/src/mach_kernel/x86_64/thread/fpu.c
