@@ -29,6 +29,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <cpu/sprintf_test.h>
 #include <time/tsc.h>
@@ -170,18 +171,15 @@ sprintf_test(void)
 		thread_bind(current_thread(), PROCESSOR_NULL);
 		return;
 	}
-	if (!sprintf_test_wait(&sprintf_test_bound, hz)) {
-		printf("sprintf_test: NOT ASKED — the second thread did not "
-		       "reach processor %d in %u s (#655)\n", r,
-		       SPRINTF_TEST_WAIT_S);
+	printf("sprintf_test: starting: processors %d and %d each format their "
+	       "own string %u times at once (#655)\n", me, r,
+	       SPRINTF_TEST_CALLS);
+	if (!bound_thread_ran("sprintf_test", "the second thread", r,
+			      &sprintf_test_bound)) {
 		sprintf_test_go = 1;
 		thread_bind(current_thread(), PROCESSOR_NULL);
 		return;
 	}
-
-	printf("sprintf_test: starting: processors %d and %d each format their "
-	       "own string %u times at once (#655)\n", me, r,
-	       SPRINTF_TEST_CALLS);
 	sprintf_test_go = 1;
 	wrong = sprintf_test_side(sprintf_test_slot[0], 'L', "left");
 	(void) sprintf_test_wait(&sprintf_test_done, hz);

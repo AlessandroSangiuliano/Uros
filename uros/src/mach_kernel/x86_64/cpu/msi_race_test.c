@@ -31,6 +31,7 @@
 #include <kern/thread_act.h>
 #include <kern/thread_swap.h>
 #include <mach/machine.h>
+#include <cpu/bound_thread.h>
 #include <cpu/msi_race_test.h>
 #include <cpu/pci_cfg.h>
 #include <cpu/pci_msix.h>
@@ -250,9 +251,9 @@ msi_function_race_test_body(int me)
 		cpu_pause();
 	if (atomic_cmpxchg32(&race_state, RACE_WAITING, RACE_GIVEN_UP) ==
 	    RACE_WAITING) {
-		printf("msi_race: WRONG — the second side never ran on "
-		       "processor %d; if it runs now it parks without touching "
-		       "its slot (#598)\n", target->slot_num);
+		/* If it runs now it parks without touching its slot. */
+		bound_thread_never_ran("msi_race", "the second side",
+				       target->slot_num);
 		race_give_back(claimed);
 		return;
 	}

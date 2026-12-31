@@ -81,6 +81,7 @@
 #include <mach/policy.h>
 #include <mach/mach_host_server.h>	/* thread_set_policy */
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/clock_event.h>
 #include <time/slice_test.h>
@@ -601,9 +602,13 @@ slice_test(void)
 	thread_block();
 	if (kernel_thread(kernel_task, st_a, (char *) 0) == THREAD_NULL ||
 	    kernel_thread(kernel_task, st_b, (char *) 0) == THREAD_NULL ||
-	    !st_both(st_parked)) {
-		printf("slice_test: NOT ASKED — A and B did not both park "
-		       "(#1027)\n");
+	    !bound_thread_ran("slice_test", "A", st_on->slot_num,
+			      &st_parked[0]) ||
+	    !bound_thread_ran("slice_test", "B", st_on->slot_num,
+			      &st_parked[1])) {
+		st_leave = st_stop = 1;
+		thread_wakeup((event_t) &st_event[0]);
+		thread_wakeup((event_t) &st_event[1]);
 		thread_bind(current_thread(), PROCESSOR_NULL);
 		return;
 	}

@@ -51,6 +51,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/clock_event.h>		/* clock_event_ticks */
 #include <time/rcu_tick_test.h>
@@ -205,17 +206,14 @@ rcu_tick_reader_test(void)
 		       "created (#563)\n");
 		return;
 	}
-	if (!rcu_tick_wait(&rcu_tick_bound, 1, hz, RCU_TICK_WAIT_S)) {
-		printf("rcu_tick: NOT ASKED — the reader did not reach processor "
-		       "%d in %u s (#563)\n", r, RCU_TICK_WAIT_S);
-		rcu_tick_stop = 1;
-		return;
-	}
-
 	printf("rcu_tick: starting: a reader bound to processor %d holds a "
 	       "read section for %u ms while a callback is queued from "
 	       "another processor, %u rounds (#649)\n", r,
 	       RCU_TICK_SECTION_MS, RCU_TICK_ROUNDS);
+	if (!bound_thread_ran("rcu_tick", "the reader", r, &rcu_tick_bound)) {
+		rcu_tick_stop = 1;
+		return;
+	}
 
 	for (k = 1; k <= RCU_TICK_ROUNDS; k++) {
 		rcu_tick_round = k;

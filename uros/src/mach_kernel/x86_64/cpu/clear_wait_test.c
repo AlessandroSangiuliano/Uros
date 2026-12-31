@@ -36,6 +36,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/clear_wait_test.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/tsc.h>
@@ -49,7 +50,8 @@ static volatile int	clear_wait_test_bound;	/* it is there */
 static volatile int	clear_wait_test_go;	/* both start */
 static volatile int	clear_wait_test_stop;	/* the rounds are over */
 static volatile int	clear_wait_test_done;	/* the waker has stopped */
-static volatile int	clear_wait_test_gone;	/* so has the one ahead */
+static volatile int	clear_wait_test_waits;	/* the one ahead is there */
+static volatile int	clear_wait_test_gone;	/* and has stopped too */
 static volatile unsigned int clear_wait_test_wakeups;
 
 /*
@@ -61,6 +63,7 @@ clear_wait_test_ahead(void)
 {
 	thread_bind(current_thread(), cpu_to_processor(clear_wait_test_cpu));
 	thread_block();
+	clear_wait_test_waits = 1;
 	while (!clear_wait_test_stop) {
 		assert_wait((event_t) &clear_wait_test_event, FALSE);
 		thread_block();
@@ -139,20 +142,25 @@ clear_wait_test(void)
 		thread_bind(self, PROCESSOR_NULL);
 		return;
 	}
-	if (!clear_wait_test_wait(&clear_wait_test_bound, hz)) {
-		printf("clear_wait_test: NOT ASKED — the waker did not reach "
-		       "processor %d in %u s (#599)\n", r,
-		       CLEAR_WAIT_TEST_WAIT_S);
+	printf("clear_wait_test: starting: processor %d asserts and clears its "
+	       "own wait %u times while processor %d wakes the same event "
+	       "(#599)\n", me, CLEAR_WAIT_TEST_ROUNDS, r);
+	if (!bound_thread_ran("clear_wait_test", "the waker", r,
+			      &clear_wait_test_bound)) {
 		clear_wait_test_stop = 1;
 		clear_wait_test_go = 1;
 		thread_bind(self, PROCESSOR_NULL);
 		return;
 	}
 	(void) kernel_thread(kernel_task, clear_wait_test_ahead, (char *) 0);
-
-	printf("clear_wait_test: starting: processor %d asserts and clears its "
-	       "own wait %u times while processor %d wakes the same event "
-	       "(#599)\n", me, CLEAR_WAIT_TEST_ROUNDS, r);
+	if (!bound_thread_ran("clear_wait_test", "the one ahead", r,
+			      &clear_wait_test_waits)) {
+		clear_wait_test_gone = 1;	/* the waker waits for it */
+		clear_wait_test_stop = 1;
+		clear_wait_test_go = 1;
+		thread_bind(self, PROCESSOR_NULL);
+		return;
+	}
 	met = clear_wait_relock_waits;
 	clear_wait_test_go = 1;
 	for (i = 0; i < CLEAR_WAIT_TEST_ROUNDS; i++) {

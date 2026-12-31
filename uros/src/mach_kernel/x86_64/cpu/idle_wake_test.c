@@ -77,6 +77,7 @@
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 
+#include <cpu/bound_thread.h>
 #include <cpu/idle_wake_test.h>
 #include <cpu/ipi.h>			/* ipi_ast_counts */
 #include <cpu/regs.h>			/* cpu_pause */
@@ -762,20 +763,19 @@ idle_wake_test(void)
 	iw_ready = 0;
 	iw_gone = 0;
 	iw_x = THREAD_NULL;
-	if (kernel_thread(kernel_task, iw_x_main, (char *) 0) == THREAD_NULL ||
-	    !iw_wait_flag(&iw_ready)) {
-		thread_bind(self, PROCESSOR_NULL);
-		printf("idle_wake_test: NOT ASKED — X did not reach processor "
-		       "%d in %u ticks (#738)\n", iw_cpu, IW_WAIT);
-		return;
-	}
-
 	iw_tick_tsc = iw_measure_tick();
 	printf("idle_wake_test: starting: X, bound to processor %d, woken from "
 	       "processor %d, and calls to it; %u rounds of [wait], [window], "
 	       "[call], [call poll] and [call busy]; a tick is %llu TSC here "
 	       "(#738)\n", iw_cpu, master_cpu, IW_ROUNDS,
 	       (unsigned long long) iw_tick_tsc);
+	if (kernel_thread(kernel_task, iw_x_main, (char *) 0) == THREAD_NULL ||
+	    !bound_thread_ran("idle_wake_test", "X", iw_cpu, &iw_ready)) {
+		iw_stop = 1;
+		thread_wakeup((event_t) &iw_event);
+		thread_bind(self, PROCESSOR_NULL);
+		return;
+	}
 
 	iw_half(0);
 	iw_half(1);

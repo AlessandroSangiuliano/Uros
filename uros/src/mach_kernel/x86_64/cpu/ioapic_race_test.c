@@ -37,6 +37,7 @@
 #include <kern/thread_swap.h>
 #include <mach/machine.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/ioapic.h>
 #include <cpu/ioapic_race_test.h>
 #include <cpu/regs.h>
@@ -210,9 +211,9 @@ ioapic_window_race_test_body(int me)
 		cpu_pause();
 	if (atomic_cmpxchg32(&race_state, RACE_WAITING, RACE_GIVEN_UP) ==
 	    RACE_WAITING) {
-		printf("ioapic_race: WRONG — the second side never ran on "
-		       "processor %d; if it runs now it parks without touching "
-		       "its pin (#599)\n", target->slot_num);
+		/* If it runs now it parks without touching its pin. */
+		bound_thread_never_ran("ioapic_race", "the second side",
+				       target->slot_num);
 		return;
 	}
 

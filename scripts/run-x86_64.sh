@@ -1450,8 +1450,9 @@ must_report 'startup: [0-9]* processors in the scheduler' 'time: \(cpu 0, [0-9.]
 	'The kernel put its processors in the scheduler and never said what woke its first processor over a second with nothing to run: the window did not run, or did not end (#1024).' \
 	'the kernel'"'"'s idle window'
 # #318: and clock_walk, the clocks read from every processor one reading at a
-# time, says its last line for the monotonic clock, or why it could not ask.
-must_report 'startup: [0-9]* processors in the scheduler' 'clock_walk: \(URMACH_MONOTONIC_CLOCK against each reader.s own counter\|NOT ASKED\)' \
+# time, says its last line for the monotonic clock, or why it could not ask, or
+# that one of its readers never ran, which ends it (#1122).
+must_report 'startup: [0-9]* processors in the scheduler' 'clock_walk: \(URMACH_MONOTONIC_CLOCK against each reader.s own counter\|WRONG\|NOT ASKED\)' \
 	'The kernel put its processors in the scheduler and never said whether its clocks, read from every processor, held: clock_walk did not run, or did not end (#318).' \
 	clock_walk
 # #318, #717: and tick_hold, the master held at SPLHI and with interrupts off,

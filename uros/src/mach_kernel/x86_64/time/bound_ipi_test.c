@@ -38,6 +38,7 @@
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 
+#include <cpu/bound_thread.h>
 #include <cpu/ipi.h>			/* ipi_ast_counts */
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/clock_event.h>		/* clock_event_interrupts */
@@ -179,26 +180,25 @@ bound_ipi_test(void)
 	for (i = 0; i < 3; i++)
 		bound_ipi_ready[i] = bound_ipi_gone[i] = 0;
 
-	if (kernel_thread(kernel_task, bound_ipi_s, (char *) 0) == THREAD_NULL ||
-	    kernel_thread(kernel_task, bound_ipi_q, (char *) 0) == THREAD_NULL ||
-	    kernel_thread(kernel_task, bound_ipi_x_main, (char *) 0) ==
-								THREAD_NULL ||
-	    !bound_ipi_wait_flag(&bound_ipi_ready[BOUND_IPI_S]) ||
-	    !bound_ipi_wait_flag(&bound_ipi_ready[BOUND_IPI_Q]) ||
-	    !bound_ipi_wait_flag(&bound_ipi_ready[BOUND_IPI_X])) {
-		bound_ipi_stop = 1;
-		thread_wakeup((event_t) &bound_ipi_event);
-		thread_bind(self, PROCESSOR_NULL);
-		printf("bound_ipi_test: NOT ASKED — the spinners and X did not "
-		       "all reach processor %d in %u ticks (#787)\n",
-		       bound_ipi_cpu, BOUND_IPI_WAIT);
-		return;
-	}
-
 	printf("bound_ipi_test: starting: %u rounds; processor %d runs two "
 	       "spinners bound to it at %d, and X, bound to it at %d, is woken "
 	       "from processor %d (#787)\n", BOUND_IPI_ROUNDS, bound_ipi_cpu,
 	       BOUND_IPI_LO_PRI, BASEPRI_SYSTEM, master_cpu);
+	if (kernel_thread(kernel_task, bound_ipi_s, (char *) 0) == THREAD_NULL ||
+	    kernel_thread(kernel_task, bound_ipi_q, (char *) 0) == THREAD_NULL ||
+	    kernel_thread(kernel_task, bound_ipi_x_main, (char *) 0) ==
+								THREAD_NULL ||
+	    !bound_thread_ran("bound_ipi_test", "a spinner", bound_ipi_cpu,
+			      &bound_ipi_ready[BOUND_IPI_S]) ||
+	    !bound_thread_ran("bound_ipi_test", "the other spinner",
+			      bound_ipi_cpu, &bound_ipi_ready[BOUND_IPI_Q]) ||
+	    !bound_thread_ran("bound_ipi_test", "X", bound_ipi_cpu,
+			      &bound_ipi_ready[BOUND_IPI_X])) {
+		bound_ipi_stop = 1;
+		thread_wakeup((event_t) &bound_ipi_event);
+		thread_bind(self, PROCESSOR_NULL);
+		return;
+	}
 
 	for (round = 0; round < BOUND_IPI_ROUNDS; round++) {
 		if (!bound_ipi_x_blocked()) {
