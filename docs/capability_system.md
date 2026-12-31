@@ -33,7 +33,7 @@ no lookup, no RPC back to cap_server, no shared table. The token carries its
 own rights and its own proof.
 
 **Therefore verification is decentralised.** cap_server *issues*; whoever owns
-the resource *checks*. The block server checks block-device tokens; the device
+the resource *checks*. A disk's driver checks the tokens for its disks; the device
 master checks PCI-device and DMA-buffer tokens; a filesystem server would check
 file tokens. There is no central chokepoint on the use of authority, only on
 its creation.
@@ -126,7 +126,7 @@ targets; the two static assertions in `cap_types.h` name the versions.
 |---|---|---|
 | `RESOURCE_FILE`, `DIRECTORY` | reserved | a filesystem server |
 | `RESOURCE_MOUNT_POINT` (3) | `cap_name_hash()` of the prefix, exactly as it is checked in | the name server, at `netname_check_in_mount` |
-| `RESOURCE_BLK_DEVICE` (4) | `cap_name_hash()` of the name: a partition's of block_device_server's, or that of the whole of a disk of chora's | block_device_server, or the disk's driver, at the open (#965) |
+| `RESOURCE_BLK_DEVICE` (4) | `cap_name_hash()` of the name of the whole of a disk; on i386, of a partition of block_device_server's | the disk's driver, or block_device_server, at the open (#965) |
 | `RESOURCE_VOLUME` (15) | `cap_name_hash()` of a name of a partition of a disk of chora's, `part:uros` or `partuuid:` and its identifier. A type of its own, so that a manifest that says `any` gives no whole disk; and a partition that is another system's is written only with `CAP_OP_VOLUME_OTHERS` (0x4) beside `WRITE`, which is given by that partition's name (`disk_queues.md`) | the disk's driver, at the open (#967) |
 | `RESOURCE_PCI_DEVICE` (5) | **the device CLASS**, not the bus address | the device master |
 | `RESOURCE_DMA_BUFFER` (10) | the kernel's region id | the device master |
@@ -479,7 +479,7 @@ cannot carry.
 handed it over, and the trap cannot know either -- its caller is the server.
 So the server reads the presenter from the trailer of the request that carried
 the token (`urmach_msg_sender()`, receiving with `URMACH_RCV_SENDER`) and passes
-it: the block server at an open, keeping it with the handle for every check
+it: a disk's driver at an open, keeping it with the window for every check
 after; char_server, gpu_server, and the name server for a mount. Inside the
 kernel -- a device claim, the foreign DMA maps -- the presenter is the calling
 task. A task asking about its own token passes its own identity, `cap_self()`.
@@ -488,8 +488,8 @@ task. A task asking about its own token passes its own identity, `cap_self()`.
 skips what cannot change while a token's bytes do not; the deadline's answer
 changes while the bytes stay the same, so it is asked on every check, outside
 `cap_lock`. A token with a deadline is refused when the clock cannot be read,
-rather than made endless. An open handle and a lent buffer's kept translation,
-which the block server asks again only when the revocation epoch moves, meet
+rather than made endless. A window of a disk and a lent buffer's kept translation,
+which the disk's driver asks about again only when the revocation epoch moves, meet
 the deadline by its revocation (§6.5), which moves the epoch.
 
 ⚠️ **The type as well as the id.** Ids are numbered per type, so a block
@@ -633,7 +633,7 @@ rest, and only then lets it at memory.
 
 🔴 **And a buffer lent to it goes back when its driver is done with it (#1196).** A
 task lends its buffers to another task's device: ext_server its page cache, to the
-block server's disk. When the owner frees one, or dies, an engine takes it out of
+disks. When the owner frees one, or dies, an engine takes it out of
 the device's reach. Without an engine nothing does, and the device cannot be
 stopped for it, since its driver is alive and has other transfers to do: the pages
 went to whoever asked next, with the disk still writing in them. And an engine
@@ -660,8 +660,8 @@ The driver then has the transfer done into memory of its own, and the kernel cop
 between the two (`device_dma_copy_lent`), on the same capability, for the direction
 it allows. A driver gains nothing by it, since its device could have moved the same
 bytes; and a revocation, or the buffer's free, ends it at once, for the kernel asks
-and copies in one hold. The block server does so by itself, and its clients do not
-know.
+and copies in one hold. A disk's driver does so by itself, and its clients do not
+know (`disk_queues.md`).
 
 🔴 **So a device that nothing confines goes to a driver the policy trusts
 (`CAP_OP_PCI_UNCONFINED`, #619).** Its driver writes the addresses into the device
@@ -816,7 +816,7 @@ way; it used to have them masked only, with the message-signalled slots left
 armed in the device and the lines held.
 
 🔑 **And the notice is not what stops a mediated use (#744).** A server that
-keeps a handle opened on a token — the block server does — reads
+keeps what it opened on a token — a disk's driver keeps a window — reads
 `urmach_cap_epoch()` on each use and asks the token again whenever the epoch
 has moved, so a revocation reaches the handle whether or not a notice does.
 cap_server sends `cap_revoke_notify` without blocking (`MACH_SEND_TIMEOUT` 0)
@@ -883,8 +883,8 @@ that revokes a tree finds all of it due.
 ⚠️ **The deadline holds at its instant; the revocation follows it.** The
 trap's checks and cap_server's refuse the token from the deadline on, by the
 clock. The revocation comes a wake-up and a message later -- 0 to 14 ms after
-it in eleven boots under KVM on 19/11, at one processor and at four: an open
-block handle reads up to it (`cap_test [54]`), and a claim keeps its page that
+it in eleven boots under KVM on 19/11, at one processor and at four: a window
+of a disk reads up to it (`blkq_test [16]`), and a claim keeps its page that
 long (`irq_claim_test [21]`). Without the waiter a
 lifetime is refused, since nothing would take back what the capability
 bought.
@@ -943,7 +943,7 @@ dead-name notification ──▶ cap_server's death port
   makes none (#1007), so telling it would be a walk for nothing; what the token
   bought the kernel took back when the task
   terminated, and what a subscriber kept for it ends with the dead task's ports
-  -- the block server's handle with its no-senders -- as it did before #983,
+  -- a disk's window with its no-senders -- as it did before #983,
   when a death revoked nothing. So an exact watch's walk tells the kernel and
   the subscribers only of capabilities other tasks own, and knows whose death
   it is by `urmach_task_identity()`, a kernel call that answers the identity of
@@ -987,7 +987,7 @@ does as asked it says only:
 
 A capability issued or derived, a revocation by its holder, a slot given back
 when its port has no senders, and a per-task port derived for a program are
-not said. The block server, char_server and gpu_server say nothing of a
+not said. char_server and gpu_server say nothing of a
 notice for an id they hold nothing of. What the table holds is asked of
 `cap_census` (entries, ids issued, watches, revocations told to nobody) and
 `cap_slots` (slots in use, derived, the quota).
@@ -1178,8 +1178,8 @@ one is a port that was made for it (`disk_queues.md`).
 5. The filesystem server may write *those blocks* — the window that it holds
    says so, and the driver sets every request against it (#965).
 
-The boot's disks are `block_device_server`'s still, and i386's always: there
-steps 1 to 4 are the same, by messages. The filesystem server hands the
+i386's disks are `block_device_server`'s: there steps 1 to 4 are the same, by
+messages. The filesystem server hands the
 capability over with `device_register_dma()` and then names each page by its
 physical address in `device_write_phys()`, which `libblk` does for it.
 
@@ -1271,12 +1271,12 @@ Stated so nobody reads this document as a description of a finished system.
   with no enforcement behind them — the browser example above is therefore
   *architecture*, not a transcript.
 - **A manifest decides every capability.** A task that ships none is refused
-  all of them (`cap_manifest_allows()`, #511). In the x86-64 build fifteen
-  programs ship one: eleven in the bundle, for the tasks bootstrap starts
-  (block_device_server, hal_server, ext_server, proc_server, `cap_test`,
-  mount_test, dma_reclaim_test, irq_claim_test, `fork_cap_test`, ipc_bench
-  when it is bundled, and bootstrap's own stage 2), and four in the binary
-  itself as `.uros_manifest` (`hello_exec`, `ush`, `hello_dyn_world`,
+  all of them (`cap_manifest_allows()`, #511). In the x86-64 build each task
+  that bootstrap starts and that asks for one ships it in the bundle, as
+  `NAME.cmf` (`hal_server`, `ext_server`, `cap_test`, `disk_test`, and
+  bootstrap itself among them), a chora is given its own by the HAL, for the
+  one device that it drives, and a program that exec_server loads has it in
+  the binary, as `.uros_manifest` (`hello_exec`, `ush`, `hello_dyn_world`,
   `mach_error_dyn`).
   For those four and every other program exec'd rather than started by
   bootstrap, the file says only what they ask for: what they get is cut by
@@ -1323,16 +1323,16 @@ this is where to look, and what to break to confirm it still works.
 | check | arm | ablate by |
 |---|---|---|
 | a device has one driver | `cap_test [11]` | removing `check_claim` from `device_dma_alloc` |
-| a client's buffer needs a capability | `cap_test [12]` | not calling `device_register_dma` |
+| a client's buffer needs a capability | `blkq_test [17]` | not asking the kernel about what is lent |
 | the manifest refuses what it does not declare | `cap_test [13]` | shipping no `.cmf` |
-| revocation tears the mapping down | `blk: gave 0:31.2 back …` | removing `urmach_cap_revoke` from cap_server's `cap_revoke` |
+| revocation tears the mapping down | `dma_reclaim_test [7]`, `[14]` | removing `urmach_cap_revoke` from cap_server's `cap_revoke` |
 | a claim's operations are its own | `irq_claim_test [14]`, `[15]`, `[16]` | `ablations/621-dma-unchecked`, `621-irq-unchecked`, `621-mmio-unchecked` |
 | a second claim only narrows | `irq_claim_test [14]`, `[17]` | `ablations/621-claim-not-narrowed`, `621-claim-widened` |
 | the kernel takes the key from bootstrap's cap_server only | `netname_test [9]`; `cap: urmach_cap_register (setup) failed` | `ablations/744-key-from-the-first-task`, `744-cap-server-never-named` |
 | "cap_server" is held before cap_server starts | `netname_test [10]`, `cap_test [33]` | `ablations/744-cap-server-name-unpublished`, `744-cap-server-taken-over` |
 | a slot's port is its own server's | `cap_test [34]` | `ablations/744-service-checkin-to-anyone` |
 | subscribing to revocations is a permission | `cap_test [35]` | `ablations/744-subscribe-from-anyone` |
-| a revoked handle stops with no notice | `cap_test [5]` | `ablations/744-handle-not-reverified`, over `744-widen-no-revoke-notices` |
+| what was opened with a capability ends with it, with no notice | `blkq_test [16]` | `ablations/968-window-outlives-its-capability` |
 | a mount is put on a capability for its prefix | `mount_test [4]`, `[6]` | `ablations/716-mount-without-capability` |
 | a mount is checked in and out on a signature | `mount_test [2]`, `[7]`, `[11]` | `ablations/716-null-mount-signature-accepted` |
 | `fs_open` hands a server no task port | `mount_test [27]` | `ablations/911-fs-open-hands-the-task` |
@@ -1374,11 +1374,10 @@ this is where to look, and what to break to confirm it still works.
 | a device that nothing polices is stopped by the end of its claim, before its buffers go to anybody | `dma_stop_test [2]` to `[6]` | `ablations/619-goes-on-without-its-claim`; `619-stopped-after-its-buffers`, over `619-widen-claims-end-late`; `619-given-back-as-the-claim-ends`, over `619-widen-stopped-late`; `619-unstopped-pages-given-out`, over `619-widen-bus-master-sticks`; `619-dying-thread-does-not-wait`, over `619-widen-read-unanswered` |
 | a buffer lent to a device is nobody's, once freed, until that device's driver is done with it, or has no claim | `dma_stop_test [3]`, `[8]` to `[13]` | `ablations/1196-lent-not-written-down`, `1196-free-does-not-wait`, `1196-driver-not-told`, `1196-port-given-late-not-rung`, `1196-anyone-answers`, `1196-answer-gives-nothing-back`, `1196-revocation-forgets-the-device`, `1196-claims-end-forgets-who-waits`, `1196-claims-end-looks-for-none`, `1196-waiting-in-no-share`; `1196-unstopped-keeps-only-its-own`, over `1196-widen-lent-not-stopped` |
 | with an engine as without one | the same, on a board with an IOMMU; `blkq_test [11]` | `ablations/965-engine-taken-for-enough`, `965-withdrawn-behind-an-engine`; `965-waits-for-a-claim-that-has-ended`, over `610-widen-release-fails-once` |
-| and the block server answers for its controllers | `cap_test [69]` | `ablations/1196-disk-server-does-not-answer`, `1196-full-handle-keeps-the-gone` |
 | and so is one of chora's disks, a buffer at a time, with another client's requests still going | `dma_stop_test [23]` to `[25]`, `blkq_test [11]` | `ablations/965-whole-loan-not-written-down`, `965-freed-buffer-kept` |
 | who holds a part of a disk has that part, for what it was given it for, and can give out no more | `blkq_test [1]`, `[3]`, `[4]` | `ablations/965-disk-opened-by-anyone`, `965-request-past-the-window`, `965-request-that-wraps`, `965-window-written-for-reading`, `965-window-wider-than-its-own`, `965-window-for-more-than-its-own`, `965-withdrawn-alone` |
 | a buffer that is lent to a disk is reached as it was lent, for as long as it is | `blkq_test [10]` | `ablations/965-lent-to-read-written-into`, `965-withdrawn-buffer-used` |
-| a device is given nothing past its reach, and a lent page that lies there is carried for it, as far as the capability allows and no longer than it stands | `dma_stop_test [14]`, `[15]` | `ablations/417-list-taken-anywhere`, `417-copy-asks-no-direction`, `417-copy-asks-no-capability`; `417-ahci-reach-undeclared`, over `417-widen-ahci-without-s64a`; `417-page-past-reach-not-carried`, `417-carried-read-stays-here`, over `417-widen-lent-past-the-disks-reach` |
+| a device is given nothing past its reach, and a lent page that lies there is carried for it, as far as the capability allows and no longer than it stands | `dma_stop_test [14]`, `[15]` | `ablations/417-list-taken-anywhere`, `417-copy-asks-no-direction`, `417-copy-asks-no-capability`; `417-ahci-reach-undeclared`, over `417-widen-ahci-without-s64a`; `417-page-past-reach-not-carried`, `417-carried-read-stays-here`, `417-carried-write-not-fetched`, over `417-widen-lent-past-the-reach` |
 | a request between devices goes up to the engine | the boot's `pci access control`, `pci_apart_test [2]`, `[3]` | `ablations/1181-nothing-turned-on`, `1181-forwarding-left-off`, `1181-egress-left-on`, `1181-control-where-the-ecn-has-it`, `1181-control-taken-at-its-word` |
 | devices that nothing keeps apart have one holder | `pci_apart_test [2]`, `[3]`, `[7]` | `ablations/1181-beside-another-tasks`, `1181-master-left-on` |
 | nor are the functions of one device of the root complex, where the engine's manual does not say so | the boot's `pci access control`, and its list on a board with AMD's engine | `ablations/1181-root-device-taken-at-its-word` |
@@ -1402,8 +1401,8 @@ this is where to look, and what to break to confirm it still works.
 | every task has an identity of its own, and what it sends carries it | `cap_test [51]` | `ablations/747-identity-inherited`, `747-trailer-says-kernel`, `747-fast-trailer-says-kernel` |
 | a capability is issued to the task that asked for it | `cap_test [52]` | `ablations/747-owner-not-written` |
 | a capability is good for its owner alone, and is derived to a named task | `cap_test [53]` | `ablations/747-owner-unchecked`, `747-owner-unchecked-rpc`, `747-kernel-port-is-a-delegate`, `747-delegate-ignored` |
-| a forked child holding its parent's capability is refused it, and cannot derive from it | `fork_cap_test [4]`, `[5]` | `ablations/747-blk-trusts-the-token`, `747-derive-by-anyone` |
-| a capability is revoked when its deadline comes: a claim made with it gives back its page and the card, and a block handle opened with it ends | `irq_claim_test [21]`, `cap_test [54]` | `ablations/747-deadline-not-swept`, `747-deadline-not-told` |
+| a forked child holding its parent's capability is refused it, and cannot derive from it | `fork_cap_test [4]`, `[5]` | `ablations/968-window-trusts-the-token`, `747-derive-by-anyone` |
+| a capability is revoked when its deadline comes: a claim made with it gives back its page and the card, and a window of a disk opened with it ends | `irq_claim_test [21]`, `blkq_test [16]` | `ablations/747-deadline-not-swept`, `747-deadline-not-told` |
 | a task's death ends what was asked on its port and lent to it, and the kernel is told of the first alone | `cap_test [58]` | `ablations/983-death-not-acted-on`, `983-owner-watch-not-held`, `983-lender-watch-not-held`, `983-dead-tasks-slots-kept`, `983-task-identity-is-the-callers` |
 | a per-task port given up is not a death | `cap_test [59]` | `ablations/983-no-senders-taken-for-a-death`, `983-lender-watch-not-held` |
 | a loan to a task with no slot ends with the port it was named by, and with nothing else | `cap_test [60]` | `ablations/983-port-death-taken-for-the-task`, `983-port-watch-tells-the-kernel-nothing`, `983-owner-watch-not-held` |
@@ -1421,11 +1420,11 @@ waiter's ring again every 100 ms: a ring is lost only to a full queue or to no
 memory, which no arm brings about. And a lifetime refused when the waiter did
 not start: it always starts.
 
-⚠️ `cap_test [54]` alone can pass with the sweep taken out: any other
-revocation moves the epoch, and the block server then asks the handle's token
-again and is told it is past its deadline -- in three ablated boots on 19/11,
-2 092, 2 095 and 2 134 ms after it, where eleven fixed ones said 0 to 37 ms.
-`irq_claim_test [21]` cannot: only the revocation of that token takes the
+⚠️ `blkq_test [16]` alone can pass with the sweep taken out: any other
+revocation moves the epoch, and the disk's driver then asks about the window's token
+again and is told it is past its deadline -- block_device_server's handle in three
+ablated boots on 19/11, 2 092, 2 095 and 2 134 ms after it, where eleven fixed ones
+said 0 to 37 ms. `irq_claim_test [21]` cannot: only the revocation of that token takes the
 claim's page back, and it caught both of the sweep's ablations. [21] waits for
 the HAL's name on its check-in (`netname_wait()`, #696); it waited two hundred
 yields, and in 19 of 60 boots on 19/11 it did not run.
