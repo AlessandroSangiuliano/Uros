@@ -1,0 +1,69 @@
+Kind: widen
+Issue: #1123
+Holds open: what other tasks do to the kernel's table of revocations while cap_test counts it -- 20 with no deadline come to it as [56] waits for its own, and stay, and a task that owned six dies between the first two counts of [63]'s first round; other tests did each of the two in one boot of the merge test of 31/12, at one processor under KVM
+Run: --entry 14 600 -smp 4
+Premise: cap_test: \[widen\] \[56\] 20 revocations with no deadline made meanwhile
+Premise: cap_test: \[widen\] \[63\] a task that owned 6 revocations died between two counts
+Premise: cap_test: \[56\] the kernel held
+Premise: cap_test: \[63\] asked again, the answers right and the counts not
+Premise: cap_test: \[63\] and 4 with a lifetime, refused and then taken again the same way
+
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index ae4a16500..9701ecc7a 100644
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -2154,6 +2154,18 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
+             kr = KERN_SUCCESS;
+         }
+     }
++    /* 1123-widen-others-revoke-meanwhile */
++    {
++        struct uros_cap  other;
++        unsigned int     made = 0;
++
++        for (i = 0; i < 20; i++)
++            made += cap_request(RESOURCE_BLK_DEVICE, CT56_ID, CAP_OP_BLK_READ,
++                                0, &other) == KERN_SUCCESS &&
++                    cap_revoke(other.cap_id) == KERN_SUCCESS;
++        ct_line("cap_test: [widen] [56] %u revocations with no deadline made "
++                "meanwhile\n", made);
++    }
+     k2 = ct_census(&c2);
+     left = CT_GREW(c0.kernel, c2.kernel);
+     left_dated = CT_GREW(c0.dated, c2.dated);
+@@ -3385,6 +3397,12 @@ ct63_round(int last)
+     kern_return_t    gone = KERN_FAILURE;
+     long             grew, fell, after, d_fell;
+     int              answers, counts;
++    /* 1123-widen-others-revoke-meanwhile */
++    static int       died;
++    struct uros_cap  other;
++    mach_port_t      t3 = MACH_PORT_NULL, n3, s3 = MACH_PORT_NULL;
++    uint64_t         id3;
++    unsigned int     owned = 0;
+ 
+     kr = cap_request(RESOURCE_BLK_DEVICE, CT63_ID, CAP_OP_BLK_READ, 0, &mine);
+     if (kr == KERN_SUCCESS)
+@@ -3420,7 +3438,22 @@ ct63_round(int last)
+ 
+     /* The first: revoked while its task lives, then the task dies. */
+     good = ct63_trap(first, CT63_LOANS, id1, KERN_SUCCESS);
++    /* 1123-widen-others-revoke-meanwhile */
++    if (!died && ct983_task(&t3, &id3, NULL) == KERN_SUCCESS &&
++        ct983_port_in(t3, &n3, &s3) == KERN_SUCCESS) {
++        for (i = 0; i < 6; i++)
++            owned += cap_derive_for(&mine, CAP_OP_BLK_READ, 0, s3, &other)
++                         == KERN_SUCCESS &&
++                     cap_revoke(other.cap_id) == KERN_SUCCESS;
++        (void)mach_port_deallocate(mach_task_self(), s3);
++    }
+     k0 = ct_census(&c0);
++    if (!died) {
++        died = 1;
++        ct983_end(&t3);
++        ct_line("cap_test: [widen] [63] a task that owned %u revocations died "
++                "between two counts\n", owned);
++    }
+     for (i = 0; i < CT63_LOANS; i++)
+         if (cap_revoke(first[i].cap_id) == KERN_SUCCESS)
+             revoked++;

@@ -8,7 +8,7 @@ Expect: cap_test: \[56\] WRONG .* past the deadline one more capability asked fo
 diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
 --- a/uros/src/tests/cap_test/cap_test.c
 +++ b/uros/src/tests/cap_test/cap_test.c
-@@ -2125,15 +2125,7 @@
+@@ -2150,15 +2150,7 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
       * task off its processor longer than the lifetime moves the clock past
       * it, and the waiter is right to revoke.  The round asks again.
       */
@@ -24,4 +24,4 @@ diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_te
 +    (void)later.expires;
      k2 = ct_census(&c2);
      left = CT_GREW(c0.kernel, c2.kernel);
- 
+     left_dated = CT_GREW(c0.dated, c2.dated);
