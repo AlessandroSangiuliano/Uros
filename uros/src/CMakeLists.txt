@@ -161,6 +161,10 @@ add_subdirectory(tests/pci_bar_test)
 # function too, compiled into hal_server and judged here.
 add_subdirectory(tests/chora_drives_test)
 
+# A disk's table of partitions, read on the build machine (#967): libdriver's reader, on
+# tables that somebody wrote to be believed.
+add_subdirectory(tests/partitions_test)
+
 # uart.so's interrupt handler against a model of the 16550 (#1034): not a pure
 # function, so uart.c is compiled against stand-ins for the calls it makes.
 add_subdirectory(tests/uart_irq_model)
