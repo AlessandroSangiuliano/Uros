@@ -176,7 +176,8 @@ ab_summary() {
 }
 
 # One downloaded run: its rows checked, every job's artifact kept under
-# ci/<run-id>/job<N>/, the rows appended, the run recorded.  Everything is
+# ci/<run-id>/job<N>/ -- and that of a job that was run again beside it, under
+# job<N>-attempt-2/ (#975) --, the rows appended, the run recorded.  Everything is
 # checked before anything is kept, because a header or a row of another shape
 # would put values under the wrong columns for good.
 import() {	# run-id description artifacts-the-api-listed

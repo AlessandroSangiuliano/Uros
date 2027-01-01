@@ -33,6 +33,9 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 KVM=()
 OUT=$HOME/uros-tests/census-release/$(date +%Y%m%d-%H%M%S)
+# #975: beside the arm's log when it is a Script: of ablate.sh's, as
+# harness-lifecycle-check.sh's are.
+[ -z "${UROS_X86_64_LOG:-}" ] || OUT=${UROS_X86_64_LOG%.log}-census-release
 while [ $# -gt 0 ]; do
 	case $1 in
 	--kvm)	KVM=(--kvm); shift ;;

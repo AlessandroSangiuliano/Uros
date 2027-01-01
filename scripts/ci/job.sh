@@ -70,17 +70,18 @@
 #                      names in D, arch or ubuntu, and do nothing else (#960)
 #
 # The tree is the one this script is in.  GITHUB_RUN_ID and JOB_INDEX name the
-# run and the job in every row, CAMPAIGN_KIND what started the run -- nightly,
+# run and the job in every row, GITHUB_RUN_ATTEMPT which attempt of that run it
+# is, which job.txt says (#975), CAMPAIGN_KIND what started the run -- nightly,
 # push or workflow_dispatch, which campaign.yml passes and job.txt says
-# (#961) -- and UROS_BUILD_DIR is honoured as by the harness.  OUT/boots.csv gets one row per boot, its times in UTC; the logs of
-# every WRONG boot are copied to OUT/failed/rN/, and those of a boot stopped --
-# at the time limit, or by a SIGTERM from outside -- to OUT/stopped/rN/;
-# OUT/job.txt says what the job ran on and with which tools, how many boots it
-# planned, and how it ended.  With
-# --ablate, OUT/ablate.csv gets the rows
-# instead, one per boot of either arm, and every boot's log stays in
-# OUT/ablate/, where ablate.sh works; with --sweep the same, one row per
-# patch's boot, and what ablate.sh said of each patch in OUT/sweep/NAME.out.
+# (#961) -- and UROS_BUILD_DIR is honoured as by the harness.  OUT/boots.csv
+# gets one row per boot, its times in UTC; the logs of every WRONG boot are
+# copied to OUT/failed/rN/, and those of a boot stopped -- at the time limit, or
+# by a SIGTERM from outside -- to OUT/stopped/rN/; OUT/job.txt says what the job
+# ran on and with which tools, how many boots it planned, and how it ended.
+# With --ablate, OUT/ablate.csv gets the rows instead, one per boot of either
+# arm, and every boot's log stays in OUT/ablate/, where ablate.sh works, and a
+# Script:'s files beside it; with --sweep the same, one row per patch's boot,
+# and what ablate.sh said of each patch in OUT/sweep/NAME.out.
 # The first job of a merge test keeps the profile builds' logs in
 # OUT/profile-builds/.
 #
@@ -110,6 +111,7 @@ PRESET=$REPO/uros/cmake/presets/x86_64.cmake
 HEADER=date,time,run_id,job,round,tree,cpu_model,mhz,accel,entry,smp,opt,verdict,log
 AB_HEADER=date,time,run_id,job,tree,cpu_model,mhz,patches,arm,boot,accel,run,harness_status,verdict,log
 RUN_ID=${GITHUB_RUN_ID:-local}
+ATTEMPT=${GITHUB_RUN_ATTEMPT:-}
 JOB=${JOB_INDEX:-0}
 KIND=${CAMPAIGN_KIND:-}
 
@@ -449,6 +451,7 @@ case $HAS_TCG$HAS_KVM in
 11)	MT_ACC=both; ACCS="tcg kvm" ;;
 *)	die 2 "--accel names no accelerator" ;;
 esac
+ACCS_SAID=$ACCS
 [ $HAS_KVM = 0 ] || [ "$KVM" = "can be opened" ] ||
 	die 3 "kvm was asked for and /dev/kvm cannot be opened here"
 # A round at the merge test's own count is its lines times the accelerators:
@@ -615,6 +618,17 @@ if [ -n "$SWEEP" ]; then
 	rm -rf "$scratch"
 	trap - EXIT TERM INT
 	[ $refused = 0 ] || die 2 "ablate.sh refuses $refused of the ${#SWEPT[@]} patches of this sweep"
+	# #975: what its patches boot under, for job.txt, which said "tcg" of a
+	# sweep that made 173 of its boots under KVM.
+	declare -A SW_ACCS=()
+	for p in "${SWEPT[@]}"; do
+		acc=$(sweep_accel "$p")
+		SW_ACCS[$acc]=$((${SW_ACCS[$acc]:-0} + 1))
+	done
+	ACCS_SAID=""
+	for acc in $(printf '%s\n' "${!SW_ACCS[@]}" | sort); do
+		ACCS_SAID="${ACCS_SAID:+$ACCS_SAID; }$acc of ${SW_ACCS[$acc]} patch(es)"
+	done
 fi
 
 echo "job: tree $TREE, run $RUN_ID, job $JOB; here: $CPU, $NPROC processors, /dev/kvm $KVM"
@@ -796,12 +810,12 @@ stoppable() {	# out print|quiet hook|"" command...
 # the campaign is otherwise a change nobody can date.
 {
 	echo "tree:     $TREE"
-	echo "run:      $RUN_ID, job $JOB"
+	echo "run:      $RUN_ID, job $JOB${ATTEMPT:+, attempt $ATTEMPT}"
 	# #961: the nightly is a dispatch as one started by hand is, and only
 	# this line tells pull-results.sh which it was.
 	[ -z "$KIND" ] || echo "kind:     $KIND"
 	echo "cpu:      $CPU, $NPROC processors"
-	echo "kvm:      /dev/kvm $KVM; accelerators: $ACCS"
+	echo "kvm:      /dev/kvm $KVM; accelerators: $ACCS_SAID"
 	echo "gcc:      $(gcc --version 2>&1 | head -n 1)"
 	echo "binutils: $(ld --version 2>&1 | head -n 1)"
 	echo "qemu:     $(qemu-system-x86_64 --version 2>&1 | head -n 1)"
@@ -1030,7 +1044,7 @@ if [ -n "$SWEEP" ]; then
 	done
 	ab_rows
 	echo "sweep:    ${#SWEPT[@]} patches of ${#NAMES[@]} (share $SHARE), $n boots reported, the worst status $worst" >> "$OUT/job.txt"
-	echo "job: the sweep reported $n boots of ${#SWEPT[@]} patches, the worst status $worst -- tree $TREE, $CPU, $ACCS"
+	echo "job: the sweep reported $n boots of ${#SWEPT[@]} patches, the worst status $worst -- tree $TREE, $CPU, $ACCS_SAID"
 	if [ -n "$sw_stop" ]; then
 		echo "stopped:  $sw_stop" >> "$OUT/job.txt"
 		echo "job: stopped $sw_stop"

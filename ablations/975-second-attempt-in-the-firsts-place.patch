@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #975
+Takes out: the attempt's number from the name that a job's files are kept under on GitHub -- those of a job that is run again have its first attempt's name
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: jobattempt
+Expect: lifecycle: jobattempt 2: attempt 2 of job 3-arch keeps its files as campaign-job-3-arch, and not as campaign-job-3-arch-attempt-2 -- WRONG
+Premise: lifecycle: jobattempt 2: attempt 2 of job 3-arch keeps its files as campaign-job-3-arch-attempt-2 -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/.github/workflows/campaign.yml b/.github/workflows/campaign.yml
+index 6aa5204f1..c9abe0aca 100644
+--- a/.github/workflows/campaign.yml
++++ b/.github/workflows/campaign.yml
+@@ -464,7 +464,6 @@ jobs:
+           JOB_INDEX: ${{ matrix.job }}-${{ matrix.mode }}
+         run: |
+           name=campaign-job-$JOB_INDEX
+-          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || name=$name-attempt-$GITHUB_RUN_ATTEMPT
+           echo "artifact=$name" >> "$GITHUB_OUTPUT"
+           if [ -f ci-out/job.txt ]; then
+             { echo '```'; cat ci-out/job.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
