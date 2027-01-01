@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-others-revoke-meanwhile.patch
+Takes out: that [56] counts past its deadline what a deadline takes out -- the whole table is held to the slack, as it was, and what others have revoked with no deadline is taken for its own
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[56\] WRONG
+
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index 9701ecc7a..6c0a20b2c 100644
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -2176,8 +2176,8 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
+       && (URMACH_CAP_CLOCK_NEVER_SET
+           ? (slow || (kept >= r->due - CT56_SLACK &&
+                       dated >= r->due - CT56_SLACK))
+-            && left_dated <= CT56_SLACK
+-            && (left <= CT56_SLACK || left < (long)r->revoked / 2)
++            /* 1123-a56-counts-what-others-revoke */
++            && left <= CT56_SLACK
+           : kept >= (long)r->revoked - CT56_SLACK &&
+             left >= (long)r->revoked - CT56_SLACK);
+     if (ok && slow)

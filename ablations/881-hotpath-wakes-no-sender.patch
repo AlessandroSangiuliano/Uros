@@ -1,20 +1,19 @@
 Kind: ablation
 Issue: #881
-Over: 881-widen-receiver-held.patch
-Takes out: the hot path's wakeup of a sender -- its parked receiver lowers the count as it always did and wakes no one, so a sender with no timeout stays parked on a port with room
+Takes out: the hot path's wakeup of a sender -- its parked receiver lowers the count as it always did and wakes no one, so a sender with no timeout stays parked on a port with room.  act_test [45] keeps the receiver from running until the sender has found the port full, at any number of processors (#1123); it went over a widen that held the receiver for 60 ms
 Run: --entry 14 600 -smp 4
 Expect: act_test: \[45\] after [0-9]+ ms the sender stayed parked on a port with room
 
 diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
-index 47be94b4..b8ae0df6 100644
+index 916be9bdb..1efea96c2 100644
 --- a/uros/src/mach_kernel/ipc/mach_msg.c
 +++ b/uros/src/mach_kernel/ipc/mach_msg.c
-@@ -2561,7 +2561,7 @@ urmach_msg_overwrite_trap_call(
- 		if (dest_port->ip_qlimit == 1)
- 			delay(60000);
+@@ -2354,7 +2354,7 @@ urmach_msg_overwrite_trap_call(
+ 		dest_port = kmsg->ikm_dest;
+ 
  		ip_lock(dest_port);
 -		urmach_port_message_taken(dest_port);
-+		dest_port->ip_msgcount--;
++		dest_port->ip_msgcount--;	/* 881-hotpath-wakes-no-sender */
  		ip_unlock(dest_port);
  
  		hdr = &kmsg->ikm_header;

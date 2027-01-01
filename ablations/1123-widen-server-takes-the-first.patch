@@ -1,0 +1,124 @@
+Kind: widen
+Issue: #1123
+Holds open: the ways that act_test [45]'s server runs where it is not to -- in the first round of each question it takes the first message as it comes, so that the second comes in and the sender waits at a third; in the first round of the second question with a sender parked it takes it before the kernel's replies are asked for, and in the next of them after the last reply; it does not come back to its receive before the round is over
+Run: --entry 14 600 -smp 4
+Premise: act_test: \[widen\] \[45\] the sender was found waiting [1-9][0-9]* time\(s\) at its third send
+Premise: act_test: \[widen\] \[45\] the second send came back before the kernel's replies
+Premise: act_test: \[widen\] \[45\] the second send came back after the kernel's replies
+Premise: act_test: \[45\] a sender parked by a message the hot path held went on when it was taken, in round ([2-9]|10) .* OK
+Premise: act_test: \[45\] a sender stayed parked through 8 kernel replies .* in round ([4-9]|10) .* OK
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 08786cd65..efc002e3e 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -10843,6 +10843,9 @@ static volatile mach_msg_return_t a45_second;
+ static volatile int	a45_second_next, a45_done;
+ static volatile int	a45_held;	/* the processors are not free */
+ static unsigned		a45_holders;	/* the threads of the last round */
++/* 1123-widen-server-takes-the-first */
++static volatile int	a45_stay, a45_third;
++static int		a45_shown;	/* of the second question's two cases */
+ 
+ /* One for each processor. */
+ static void *
+@@ -10900,6 +10903,10 @@ a45_server(void *arg)
+ 			size = sizeof m.h;
+ 			opt = MACH_SEND_MSG | MACH_RCV_MSG;
+ 		} else {
++			/* 1123-widen-server-takes-the-first */
++			while (m.h.msgh_id == A45_ONE && a45_stay)
++				(void) thread_switch(MACH_PORT_NULL,
++						     SWITCH_OPTION_WAIT, 1);
+ 			size = 0;
+ 			opt = MACH_RCV_MSG;
+ 		}
+@@ -10967,6 +10974,13 @@ a45_sender_parked(void)
+ 	struct thread_basic_info	info;
+ 	mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+ 
++	/* 1123-widen-server-takes-the-first */
++	if (a45_second != A45_NOT_BACK &&
++	    thread_info(a45_sender_thread, THREAD_BASIC_INFO,
++			(thread_info_t) &info, &n) == KERN_SUCCESS &&
++	    info.run_state == TH_STATE_WAITING)
++		a45_third++;
++	n = THREAD_BASIC_INFO_COUNT;
+ 	return a45_second_next &&
+ 	       thread_info(a45_sender_thread, THREAD_BASIC_INFO,
+ 			   (thread_info_t) &info, &n) == KERN_SUCCESS &&
+@@ -10974,6 +10988,20 @@ a45_sender_parked(void)
+ 	       a45_second == A45_NOT_BACK;
+ }
+ 
++/* 1123-widen-server-takes-the-first */
++static void
++a45_let_server(const char *when, int base)
++{
++	int	unused;
++
++	a45_held = 0;
++	(void) a45_server_base(base, &unused);
++	while (a45_second == A45_NOT_BACK)
++		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
++	printf("act_test: [widen] [45] the second send came back %s the kernel's "
++	       "replies\n", when);
++}
++
+ /*
+  * Answers 1 for a sender seen parked that went on, 0 for one that did not, and
+  * for a round that has not asked, the `nth' of its question, one of the A45_
+@@ -10991,6 +11019,7 @@ a45_round(int with_rpc, int nth)
+ 	int			parked = 0, gone = 0, ok = 1, base, unused;
+ 	int			id, unasked = 0;
+ 	struct act_window	held_w;
++	int			show = a45_shown;	/* 1123-widen-server-takes-the-first */
+ 
+ 	a45_port = arm_own_port(45);
+ 	reply = arm_own_port(45);
+@@ -11044,6 +11073,13 @@ a45_round(int with_rpc, int nth)
+ 	       pthread_create(&holder[holders], NULL, a45_holder, NULL) == 0)
+ 		holders++;
+ 
++	/* 1123-widen-server-takes-the-first */
++	a45_stay = nth == 1 || (with_rpc && show < 2);
++	a45_third = 0;
++	if (nth == 1) {
++		a45_held = 0;
++		(void) a45_server_base(base, &unused);
++	}
+ 	if (pthread_create(&sender, NULL, a45_sender, NULL) != 0) {
+ 		a45_held = 0;
+ 		printf("act_test: [45] pthread_create failed — WRONG\n");
+@@ -11055,6 +11091,14 @@ a45_round(int with_rpc, int nth)
+ 			(void) thread_switch(MACH_PORT_NULL,
+ 					     SWITCH_OPTION_WAIT, 10);
+ 	}
++	/* 1123-widen-server-takes-the-first */
++	if (nth == 1)
++		printf("act_test: [widen] [45] the sender was found waiting %d "
++		       "time(s) at its third send\n", a45_third);
++	if (with_rpc && parked && show < 2)
++		a45_shown++;
++	if (with_rpc && parked && show == 0)
++		a45_let_server("before", base);
+ 	if (with_rpc && parked) {
+ 		/* Replies to this port, with the sender parked on it. */
+ 		for (i = 0; i < A45_RPCS && ok && !unasked; i++) {
+@@ -11072,6 +11116,8 @@ a45_round(int with_rpc, int nth)
+ 				ok = 0;
+ 			}
+ 		}
++		if (show == 1)	/* 1123-widen-server-takes-the-first */
++			a45_let_server("after", base);
+ 		if (a45_sender_parked()) {
+ 			(void) mach_port_destroy(task, a45_port);
+ 			gone = 1;
+@@ -11079,6 +11125,7 @@ a45_round(int with_rpc, int nth)
+ 			unasked = A45_LET_GO;
+ 	}
+ 	/* The server's turn, with the priority that it had. */
++	a45_stay = 0;			/* 1123-widen-server-takes-the-first */
+ 	a45_held = 0;
+ 	(void) a45_server_base(base, &unused);
+ 

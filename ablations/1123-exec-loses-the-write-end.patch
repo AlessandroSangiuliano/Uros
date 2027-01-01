@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1123
+Takes out: the write ends of pipes from what crosses an exec -- musl_test [40]'s new image has no descriptor to tell its child by, and the child sees the pipe close with no byte on it.  The arm said NOT ASKED of that, as if the child had been early, and passed
+Accel: tcg,kvm
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[40\] WRONG -- a waiting thread gone with an exec, and the new image's wait answered 2: the pipe's write end did not cross the exec
+
+diff --git a/uros/src/lib/libposix-uros/posix_fd.c b/uros/src/lib/libposix-uros/posix_fd.c
+index 110568101..f893545ff 100644
+--- a/uros/src/lib/libposix-uros/posix_fd.c
++++ b/uros/src/lib/libposix-uros/posix_fd.c
+@@ -1424,6 +1424,8 @@ int __uros_pfd_enum_pipes(int *posix_fds, struct uros_pipe **pipes, int *ends,
+         if (o == NULL || !OFD_IS_PIPE(o->kind) || pfds[i].cloexec ||
+             o->pipe->port == 0 || o->pipe->token[OFD_PIPE_END(o->kind)] == 0)
+             continue;
++        if (OFD_PIPE_END(o->kind) == PIPE_END_WRITE)
++            continue;   /* 1123-exec-loses-the-write-end */
+         posix_fds[n] = i;
+         pipes[n]     = o->pipe;
+         ends[n]      = OFD_PIPE_END(o->kind);

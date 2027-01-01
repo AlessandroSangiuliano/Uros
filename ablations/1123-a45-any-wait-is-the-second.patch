@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-server-takes-the-first.patch
+Takes out: that act_test [45] counts a sender as parked where its second send has not come back -- one that is seen to wait is enough, as it was, and the first round of the first question, in which the widen has the second message come in and the sender wait at its third, says OK of a sender that never parked
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[45\] a sender parked by a message the hot path held went on when it was taken, in round 1 .* OK
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index efc002e3e..4f4719c10 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -10984,8 +10984,8 @@ a45_sender_parked(void)
+ 	return a45_second_next &&
+ 	       thread_info(a45_sender_thread, THREAD_BASIC_INFO,
+ 			   (thread_info_t) &info, &n) == KERN_SUCCESS &&
+-	       info.run_state == TH_STATE_WAITING &&
+-	       a45_second == A45_NOT_BACK;
++	       /* 1123-a45-any-wait-is-the-second */
++	       info.run_state == TH_STATE_WAITING;
+ }
+ 
+ /* 1123-widen-server-takes-the-first */

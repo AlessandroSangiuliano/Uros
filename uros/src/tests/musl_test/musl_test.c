@@ -123,6 +123,26 @@ fork_refused(int arm, int err)
 			"process server (#936)", err);
 }
 
+/*
+ * Whether there is a process server, asked of fork() (#1123): for an arm that
+ * does not fork, or that would count its forks.  0 where there is none, said.
+ */
+static int
+forks_are_answered(int arm)
+{
+	pid_t	pid = fork();
+
+	if (pid == 0)
+		_exit(0);
+	if (pid > 0)
+		(void)waitpid(pid, NULL, 0);
+	else if (errno == ENOSYS) {
+		fork_refused(arm, ENOSYS);
+		return 0;
+	}
+	return 1;
+}
+
 /* What a child answers its arm with when its own fork answered -1. */
 static int
 fork_refused_status(void)
@@ -432,11 +452,13 @@ arm_tls(void)
  */
 #define T_THREADS	8
 #define T_ROUNDS	20000
+#define T_MS		(12 * WAIT_MS)		/* the threads' time, 60 s */
 
 static pthread_mutex_t	t_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t	t_cond = PTHREAD_COND_INITIALIZER;
 static int		t_count;
 static int		t_released;
+static int		t_finished;	/* threads that have counted */
 
 static void *
 count_thread(void *arg)
@@ -454,6 +476,7 @@ count_thread(void *arg)
 		t_count++;
 		(void)pthread_mutex_unlock(&t_lock);
 	}
+	__atomic_add_fetch(&t_finished, 1, __ATOMIC_SEQ_CST);
 	return arg;
 }
 
@@ -461,8 +484,9 @@ static void
 arm_threads(void)
 {
 	pthread_t	th[T_THREADS];
+	struct mt_window w;
 	void		*back;
-	int		i, rc, bad = 0;
+	int		i, rc, bad = 0, finished;
 
 	for (i = 0; i < T_THREADS; i++) {
 		rc = pthread_create(&th[i], NULL, count_thread,
@@ -476,6 +500,18 @@ arm_threads(void)
 	t_released = 1;
 	(void)pthread_cond_broadcast(&t_cond);
 	(void)pthread_mutex_unlock(&t_lock);
+
+	/* #1123: one that never ends is said here, and not joined for good. */
+	mt_window_start(&w, 10);
+	while (__atomic_load_n(&t_finished, __ATOMIC_SEQ_CST) < T_THREADS &&
+	       !mt_window_over(&w, T_MS))
+		mt_window_pause(&w);
+	finished = __atomic_load_n(&t_finished, __ATOMIC_SEQ_CST);
+	if (finished < T_THREADS) {
+		verdict(5, 0, "of %d threads, %d had counted to the end after "
+			"%lld ms", T_THREADS, finished, mt_window_ms(&w));
+		return;
+	}
 
 	for (i = 0; i < T_THREADS; i++) {
 		(void)pthread_join(th[i], &back);
@@ -1115,6 +1151,8 @@ arm_proc(void)
 	int	fd, pid = 0;
 	ssize_t	n;
 
+	if (!forks_are_answered(20))
+		return;
 	snprintf(path, sizeof path, "/proc/%d/stat", (int)getpid());
 	fd = open(path, O_RDONLY);
 	if (fd < 0) {
@@ -1212,10 +1250,13 @@ arm_own_id(void)
 	refused = __atomic_load_n(&o_refused, __ATOMIC_SEQ_CST);
 	if (rc != 0)
 		verdict(24, 0, "pthread_create %d said %d", made, rc);
-	else if (answered < made)
+	else if (answered < made) {
 		verdict(24, 0, "of %d threads, %d had answered after %lld ms",
 			made, answered, waited);
-	else
+		/* #1123: not joined: one that has not run may never do so. */
+		__atomic_store_n(&o_go, 1, __ATOMIC_SEQ_CST);
+		return;
+	} else
 		verdict(24, nameless == 0 && refused == 0,
 			"%d threads asked for their id as their first act, %d "
 			"got none, and %d were refused back the error-checking "
@@ -1432,7 +1473,7 @@ arm_null_signal(void)
 	self = kill(getpid(), 0);
 	child = fork();
 	if (child < 0) {
-		verdict(23, 0, "fork failed, errno %d", errno);
+		fork_refused(23, errno);
 		return;
 	}
 	if (child == 0)
@@ -1462,6 +1503,9 @@ static void
 arm_many_forks(void)
 {
 	int	i, wrong = 0, last = 0;
+
+	if (!forks_are_answered(21))
+		return;
 
 	for (i = 0; i < FORKS; i++) {
 		int	status = 0;
@@ -1555,6 +1599,10 @@ arm_page_zero(void)
  * shortest is said by the clock that measured it longer: where the TSCs
  * disagree the monotonic clock pauses rather than go back, and it alone
  * measures short a sleep that began on a processor ahead of the rest.
+ *
+ * It must have gone on, though: one that stands still goes back in no reading,
+ * and is short in every sleep, which is judged by the other clock (#1123).
+ * Over the 50 it must show nine tenths of what the calendar does.
  */
 #define CLK_READERS	4
 #define CLK_READS	25000			/* each, 100000 in all */
@@ -1625,6 +1673,7 @@ arm_clocks(void)
 	long long	waited;
 	int		short_both = 0, short_mono = 0;
 	long long	dm, dc, longer, shortest = -1, took = -1;
+	long long	sum_m = 0, sum_c = 0;	/* ns, the 50 sleeps' */
 
 	rc_mono = clock_gettime(CLOCK_MONOTONIC, &mono);
 	rc_cal = clock_gettime(CLOCK_REALTIME, &cal);
@@ -1660,6 +1709,8 @@ arm_clocks(void)
 		(void)clock_gettime(CLOCK_REALTIME, &cb);
 		dm = ts_ns(&mb) - ts_ns(&ma);
 		dc = ts_ns(&cb) - ts_ns(&ca);
+		sum_m += dm;
+		sum_c += dc;
 		longer = dm > dc ? dm : dc;
 		if (shortest < 0 || longer < shortest)
 			shortest = longer;
@@ -1678,6 +1729,7 @@ arm_clocks(void)
 		int ok = rc_mono == 0 && rc_cal == 0 && rc_tv == 0 &&
 			rc_other == -1 && err_other == EINVAL &&
 			clk_refused == 0 && clk_back == 0 && short_both == 0 &&
+			sum_m >= sum_c / 10 * 9 &&
 			tv.tv_sec - cal.tv_sec >= 0 &&
 			tv.tv_sec - cal.tv_sec <= 1;
 
@@ -1690,8 +1742,10 @@ arm_clocks(void)
 			err_other, clk_back, made, clk_worst, clk_refused,
 			took);
 		verdict_more(25, ok, "and %d of 50 10 ms sleeps short by both "
-			"clocks, %d by the monotonic one, shortest %lld ns",
-			short_both, short_mono, shortest);
+			"clocks, %d by the monotonic one, shortest %lld ns; "
+			"over them it went on by %lld ms, and the calendar by "
+			"%lld", short_both, short_mono, shortest,
+			sum_m / 1000000, sum_c / 1000000);
 	}
 }
 
@@ -2440,8 +2494,17 @@ arm_pipe_epipe(void)
  * pipe left; then a second writer's ten bytes come out, after a reader has
  * drained the ring.  Without the free, the second writer waits for the lock
  * for good, and the reader for its bytes: both are watched.
+ *
+ * Each of the two that are killed says first, on another pipe, that it has come
+ * to its sleep or to its write (#1123): a fixed time was all that said so, and
+ * a child killed before it had the pipe asked nothing.  The time that is left
+ * is for the few instructions from there on.  And that word is waited for as
+ * the children are, for a time and no more: a pipe that fork() copied brings
+ * none, and this program waited for good.
  */
 #define HK_FILL		65536	/* the ring, full */
+#define HK_MS		200	/* from a child's word to its sleep */
+#define HK_COME_MS	30000	/* and for its word */
 
 /* What the draining reader answers: 0, its ten bytes after the fill. */
 static int
@@ -2468,17 +2531,37 @@ hk_drain(int fd)
 	return memcmp(got, "0123456789", sizeof got) == 0 ? 0 : 3;
 }
 
+/* Whether the child has come to where it is to be killed: said[] is made
+ * O_NONBLOCK, and there is no fcntl() here to make it so later. */
+static int
+hk_has_come(int said[2])
+{
+	struct mt_window w;
+	ssize_t	n;
+	char	c;
+
+	(void)close(said[1]);
+	mt_window_start(&w, 10);
+	while ((n = read(said[0], &c, 1)) < 0 && errno == EAGAIN &&
+	       !mt_window_over(&w, HK_COME_MS))
+		mt_window_pause(&w);
+	(void)close(said[0]);
+	if (n == 1)
+		usleep(HK_MS * 1000);
+	return n == 1;
+}
+
 static void
 arm_pipe_holder_killed(void)
 {
 	static char	chunk[4096];
 	char		got[16];
 	pid_t		pid[2], w1, two[2];
-	int		fds[2], status[2], killed, others, i, rstat, ok;
-	int		n, dstat = -1, w2stat = -1;
+	int		fds[2], said[2], status[2], killed, others, i, rstat;
+	int		n, ok, dstat = -1, w2stat = -1, come[2] = { 0, 0 };
 
 	/* A writer that sleeps, killed: the reader's end of file. */
-	if (pipe(fds) != 0) {
+	if (pipe(fds) != 0 || pipe2(said, O_NONBLOCK) != 0) {
 		verdict(44, 0, "pipe failed, errno %d", errno);
 		return;
 	}
@@ -2493,29 +2576,33 @@ arm_pipe_holder_killed(void)
 			}
 			(void)close(fds[0]);
 			(void)close(fds[1]);
+			(void)close(said[0]);
+			(void)close(said[1]);
 			fork_refused(44, e);
 			return;
 		}
 		if (pid[i] == 0) {
 			if (i == 0) {
+				(void)close(said[1]);
 				(void)close(fds[1]);
 				_exit(read(fds[0], got, sizeof got) == 0 ? 0
 				      : 1);
 			}
 			(void)close(fds[0]);
+			(void)write(said[1], "s", 1);
 			sleep(60);
 			_exit(0);
 		}
 	}
 	(void)close(fds[0]);
 	(void)close(fds[1]);
-	usleep(300 * 1000);
+	come[0] = hk_has_come(said);
 	(void)kill(pid[1], SIGKILL);
 	killed = watch_children(pid, 2, 30, status, &others);
 	rstat = WIFEXITED(status[0]) ? WEXITSTATUS(status[0]) : -1;
 
 	/* A writer killed holding the writers' lock. */
-	if (pipe(fds) != 0) {
+	if (pipe(fds) != 0 || pipe2(said, O_NONBLOCK) != 0) {
 		verdict(44, 0, "pipe failed, errno %d", errno);
 		return;
 	}
@@ -2525,12 +2612,13 @@ arm_pipe_holder_killed(void)
 			break;
 	w1 = fork();
 	if (w1 == 0) {
+		(void)write(said[1], "w", 1);
 		(void)write(fds[1], "!", 1);	/* full: sleeps with the lock */
 		_exit(0);
 	}
+	come[1] = hk_has_come(said);
 	two[0] = two[1] = -1;
 	if (w1 > 0) {
-		usleep(500 * 1000);
 		(void)kill(w1, SIGKILL);
 		(void)waitpid(w1, NULL, 0);
 		for (i = 0; i < 2; i++) {
@@ -2560,7 +2648,7 @@ arm_pipe_holder_killed(void)
 			}
 	}
 	ok = killed == 0 && others == 0 && rstat == 0 && w1 > 0 &&
-		w2stat == 0 && dstat == 0;
+		come[0] && come[1] && w2stat == 0 && dstat == 0;
 	verdict(44, ok,
 		"the reader of a pipe whose writer was killed asleep ended %d "
 		"(%s); after a writer was killed holding the writers' lock, a "
@@ -2568,11 +2656,12 @@ arm_pipe_holder_killed(void)
 		rstat, rstat == 0 ? "end of file" : "NO end of file", w2stat);
 	verdict_more(44, ok,
 		"and the reader of the full ring and those 10 ended %d (%s); %d "
-		"still there after their time, %d other children collected",
+		"still there after their time, %d other children collected%s",
 		/* not judged here (#839) */
 		dstat, dstat == 0 ? "the lock was freed"
 		: dstat == 3 ? "WRONG bytes" : "the lock was NOT freed",
-		killed, others);
+		killed, others, come[0] && come[1] ? ""
+		: "; no word came from one of the two that were killed");
 }
 
 /*
@@ -3599,10 +3688,13 @@ arm_waitid(void)
  * written to a pipe it inherited across the exec, and not 3 s after it
  * began.  At one processor under KVM on GitHub's runners an exec took longer
  * than the 3 s, the old image's thread took the child's report before it was
- * gone, and the arm said WRONG of a tree that did nothing wrong.  A child
- * whose pipe closed with no byte on it ends with WGONE_UNTOLD, before the
- * new image ran, and the arm is NOT ASKED: the order it asks about did not
- * happen.  run_bounded()'s 30 s bound the whole.
+ * gone, and the arm said WRONG of a tree that did nothing wrong.
+ * run_bounded()'s 30 s bound the whole.
+ *
+ * #1123: this program has the pipe's one write end, and the exec is to bring it
+ * across.  So a child whose pipe closed with no byte on it, WGONE_UNTOLD, and a
+ * new image whose write is refused, are both a write end that the exec lost,
+ * and WRONG: the arm said NOT ASKED of them, as if the child had been early.
  *
  * #1051: the old image's wait stood after the hand-off, until its task
  * died, and a report sent to it in that time went with the task, the child
@@ -3665,7 +3757,7 @@ wait_gone_run(void)
 }
 
 /* The new image: tells the child to end, then waits for it.  0 found, 1 not
- * found, 2 ended before it was told: NOT ASKED. */
+ * found, 2 the pipe's write end did not come across the exec. */
 static int
 as_waitgone_child(const char *arg, const char *wfd)
 {
@@ -3681,11 +3773,11 @@ as_waitgone_child(const char *arg, const char *wfd)
 	       told ? "told to end"
 	       : "NOT told, the write on its pipe refused",
 	       (int)pid, (int)got, (unsigned)st);
-	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_TOLD)
-		return 0;
-	if (got == pid && WIFEXITED(st) && WEXITSTATUS(st) == WGONE_UNTOLD)
+	if (!told || (got == pid && WIFEXITED(st) &&
+		      WEXITSTATUS(st) == WGONE_UNTOLD))
 		return 2;
-	return 1;
+	return got == pid && WIFEXITED(st) &&
+	       WEXITSTATUS(st) == WGONE_TOLD ? 0 : 1;
 }
 
 static void
@@ -3698,17 +3790,12 @@ arm_wait_gone(void)
 	r = run_bounded(wait_gone_run, 30);
 	if (bounded_fork_refused(40, r))
 		return;
-	if (r == 2) {
-		not_asked(40, "the child's pipe closed with no byte on it, so it "
-			  "ended before the new image was running: the exec came "
-			  "after the child, not before (#1036)");
-		return;
-	}
 	verdict(40, r == 0, "a waiting thread gone with an exec, and the new "
 		"image's wait answered %d: %s", r,
 		/* not judged here (#839) */
 		r == 0 ? "it found the child's exit"
 		: r == 1 ? "it did NOT find the child's exit"
+		: r == 2 ? "the pipe's write end did not cross the exec (#1123)"
 		: r == 65 ? "no thread could be made"
 		: r == 66 ? "the exec failed"
 		: r == 67 ? "no pipe could be made" : "it did not end in 30 s");

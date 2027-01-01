@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-server-takes-the-first.patch
+Takes out: that a round of act_test [45] whose sender has gone on by the end of the calls is made again where none of them was answered with its message -- the arm says OK of the round whose first message the server took after the last call, and would of a kernel whose replies let the sender go
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[45\] a sender parked by a message the hot path held went on when it was taken, in round [0-9]+ around a kernel RPC .* OK
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index efc002e3e..3750e6a89 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -11121,8 +11121,7 @@ a45_round(int with_rpc, int nth)
+ 		if (a45_sender_parked()) {
+ 			(void) mach_port_destroy(task, a45_port);
+ 			gone = 1;
+-		} else if (ok && !unasked)
+-			unasked = A45_LET_GO;
++		}	/* 1123-a45-gone-on-is-asked */
+ 	}
+ 	/* The server's turn, with the priority that it had. */
+ 	a45_stay = 0;			/* 1123-widen-server-takes-the-first */

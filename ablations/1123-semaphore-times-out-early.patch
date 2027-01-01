@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1123
+Takes out: half of the time a timed wait on a semaphore is to wait -- cap_test [32]'s second wait, on a semaphore that nobody signals, ends after 150 ms of its 300 with KERN_OPERATION_TIMED_OUT.  The arm said WRONG (#707) of it, which is a stale wakeup's defect and answers KERN_ABORTED
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[32\] round [0-9]+: the next wait, 300 ms on a semaphore nobody signals, timed out after [0-9]+ us -- WRONG, a timeout that came early \(#1123\)
+
+diff --git a/uros/src/mach_kernel/kern/sync_sema.c b/uros/src/mach_kernel/kern/sync_sema.c
+index 33ccdafba..0e840db36 100644
+--- a/uros/src/mach_kernel/kern/sync_sema.c
++++ b/uros/src/mach_kernel/kern/sync_sema.c
+@@ -488,7 +488,7 @@ semaphore_wait_common (semaphore_t semaphore, tvalspec_t *wait_time)
+ 
+ 		ETAP_SET_REASON(thread, BLOCKED_ON_SEMAPHORE);
+ 		if (wait_time != 0)
+-			thread_set_timeout_ns(ns_to_wait);
++			thread_set_timeout_ns(ns_to_wait / 2);	/* 1123-semaphore-times-out-early */
+ 		thread_block_at(SAFE_MISCELLANEOUS);
+ 
+ 		/*

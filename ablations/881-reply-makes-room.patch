@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #881
+Takes out: that a kernel reply which the hot path hands to its receiver makes no room on its port -- where a sender is parked there the port takes one message more, and the sender goes on.  act_test [45] makes a round again whose sender went on as the replies came, and has to say WRONG of a kernel that has it so in every round with a sender parked (#1123)
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[45\] in 5 rounds a sender parked on a full port went on as the kernel.s replies came to it, and in none did one stay
+
+diff --git a/uros/src/mach_kernel/ipc/mach_msg.c b/uros/src/mach_kernel/ipc/mach_msg.c
+index 916be9bdb..74e09e6a1 100644
+--- a/uros/src/mach_kernel/ipc/mach_msg.c
++++ b/uros/src/mach_kernel/ipc/mach_msg.c
+@@ -2910,6 +2910,18 @@ urmach_msg_overwrite_trap_call(
+ 		dest_port = reply_port;
+ 		local_seqno = dest_port->ip_seqno++;
+ 		imq_unlock(rcv_mqueue);
++		{	/* 881-reply-makes-room */
++			ipc_thread_t	sender;
++
++			sender = ipc_thread_queue_first(&dest_port->ip_blocked);
++			if (sender != ITH_NULL) {
++				dest_port->ip_qlimit++;
++				ipc_thread_rmqueue(&dest_port->ip_blocked,
++						   sender);
++				sender->ith_state = MACH_MSG_SUCCESS;
++				thread_go(sender);
++			}
++		}
+ 
+ 		/*
+ 		 * inline ipc_object_release.

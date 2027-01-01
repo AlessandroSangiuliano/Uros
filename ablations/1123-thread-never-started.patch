@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1123
+Takes out: the start of a program's twelfth thread -- clone() says that it was made, and it never runs.  In musl_test it is the third of [5]'s eight, which the arm joined with no bound: the program stopped there, and said nothing of it
+Run: --entry 14 600 -smp 4
+Expect: musl_test: \[5\] WRONG -- of 8 threads, 7 had counted to the end after [0-9]+ ms
+
+diff --git a/uros/src/lib/libposix-uros/posix_clone.c b/uros/src/lib/libposix-uros/posix_clone.c
+index af324a773..967ed36a9 100644
+--- a/uros/src/lib/libposix-uros/posix_clone.c
++++ b/uros/src/lib/libposix-uros/posix_clone.c
+@@ -303,8 +303,10 @@ __uros_clone(int (*fn)(void *),
+     if ((flags & UROS_CLONE_PARENT_SETTID) && ptid)
+         *ptid = tid;
+ 
+-    /* 5. Start it. */
+-    kr = thread_resume(new_thread);
++    /* 5. Start it.  1123-thread-never-started: but the twelfth. */
++    static int made;
++    kr = __atomic_add_fetch(&made, 1, __ATOMIC_SEQ_CST) == 12 ? KERN_SUCCESS
++        : thread_resume(new_thread);
+     if (kr != KERN_SUCCESS) {
+         TRACE("thread_resume failed");
+         (void)thread_terminate(new_thread);
