@@ -64,9 +64,19 @@
  *
  * As in bound_ipi_test, a host that runs P late can make X meet a tick
  * though the wake came: with HLT, P's count of ASTs taken says whether the IPI
- * arrived, and a round where X met the tick with it is the host's.  A round
- * where X met the tick with no AST taken (HLT), or ran late at all (MWAIT), is
- * a lost wake; half the rounds or more lost is WRONG.
+ * arrived, and a round where X met the tick with it is the host's.  Whether one
+ * was sent is asked of the processor that sends it (ipi_asts_sent(),
+ * ipi_calls_sent()): of P's count alone, an AST that some other thread's wakeup
+ * brought in the two seconds after was taken for the one that had been left out
+ * (#1122).  A wake that sent none is lost, and so is one whose IPI has not come
+ * in IW_WAIT ticks more: one is WRONG, as is a call to P halted or running.
+ *
+ * With MWAIT, and for a poll, there is no interrupt to look for, and a round in
+ * which X ran late is lost by the test's count and may be the host's all the
+ * same: half of them or more is WRONG, and fewer are said (#1122).  Little is
+ * let through by that.  A wake whose store is not made is lost in every round
+ * of [wait], and one that comes between P's read and its MWAIT, which would be
+ * lost now and then, is what [window] makes in every round.
  */
 
 #include <kern/lock.h>			/* mutex_pause */
@@ -77,6 +87,7 @@
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 
+#include <cpu/bound_thread.h>
 #include <cpu/idle_wake_test.h>
 #include <cpu/ipi.h>			/* ipi_ast_counts */
 #include <cpu/regs.h>			/* cpu_pause */
@@ -246,6 +257,26 @@ iw_wait_flag(volatile int *v)
 	return TRUE;
 }
 
+/* A round in which P met its tick first: did its interrupt come at all? */
+static boolean_t
+iw_irq_came(boolean_t call, uint64_t before)
+{
+	natural_t	t0 = timeout_ticks;
+	uint64_t	n, replays;
+
+	for (;;) {
+		if (call)
+			n = ipi_call_interrupts(iw_cpu);
+		else
+			ipi_ast_counts(iw_cpu, &n, &replays);
+		if (n != before)
+			return TRUE;
+		if (timeout_ticks - t0 >= IW_WAIT)
+			return FALSE;
+		mutex_pause();
+	}
+}
+
 /*
  * P held in the window, watched in a spin: P waits there with interrupts off,
  * and a look once a tick left its tick pending through every hold, taken before
@@ -319,8 +350,8 @@ struct iw_tally {
 	unsigned	mwait_fast;	/* MWAIT, X in time */
 	unsigned	mwait_lost;	/* MWAIT, X late or after P's tick */
 	unsigned	hlt_fast;	/* HLT, X before P's tick */
-	unsigned	hlt_late;	/* HLT, after the tick, the AST taken */
-	unsigned	hlt_lost;	/* HLT, after the tick, no AST taken */
+	unsigned	hlt_late;	/* HLT, after the tick, the AST late */
+	unsigned	hlt_lost;	/* HLT, the AST unsent or never come */
 	unsigned	unwaiting;	/* P was not waiting, or not held */
 	unsigned	unheld;		/* [window]: the probe never fired */
 	uint64_t	mwait_max;	/* the longest wake in MWAIT, TSC */
@@ -346,8 +377,8 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 {
 	struct machine_idle_counts	b, a;
 	unsigned long			c0;
-	uint64_t			a0, replays, t0, lat;
-	int				held = 1, met, late;
+	uint64_t			a0, s0, replays, t0, lat;
+	int				held = 1, met, late, sent;
 
 	if (!iw_x_blocked()) {
 		*stopped = "X did not block";
@@ -371,8 +402,10 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 	ipi_ast_counts(iw_cpu, &a0, &replays);
 	machine_idle_wake_counts_cpu(master_cpu, &b);
 	c0 = clock_event_ticks(iw_cpu);
+	s0 = ipi_asts_sent(master_cpu);
 	t0 = rdtsc();
 	thread_wakeup((event_t) &iw_event);
+	sent = ipi_asts_sent(master_cpu) != s0;
 	if (window) {
 		held = iw_in_window;	/* still held, so the wake went inside */
 		iw_release = 1;
@@ -404,9 +437,11 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
 	if (a.knocks - b.knocks == 1 && a.mwait == b.mwait) {
 		if (lat > t->hlt_max)
 			t->hlt_max = lat;
-		if (!met)
+		if (!sent)
+			t->hlt_lost++;
+		else if (!met)
 			t->hlt_fast++;
-		else if (iw_x_asts != a0)
+		else if (iw_x_asts != a0 || iw_irq_came(FALSE, a0))
 			t->hlt_late++;
 		else
 			t->hlt_lost++;
@@ -438,10 +473,11 @@ iw_say(const char *half, const struct iw_tally *t, const char *stopped,
 		printf("idle_wake_test: [%s] NOT ASKED — processor %d was not "
 		       "waiting when the wake came in any of %u tries (#738)\n",
 		       half, iw_cpu, tries);
-	else if (lost * 2 >= asked)
+	else if (t->hlt_lost != 0 || lost * 2 >= asked)
 		printf("idle_wake_test: [%s] WRONG — processor %d slept on a wake "
 		       "in %u of %u rounds: %u of %u in MWAIT, late past %lu us, "
-		       "%u of %u in HLT until its tick with no IPI taken (#738)\n",
+		       "%u of %u in HLT, the IPI not sent or never come "
+		       "(#738)\n",
 		       half, iw_cpu, lost, asked, t->mwait_lost, mw,
 		       iw_us(iw_tick_tsc / IW_LATE), t->hlt_lost, hl);
 	else if ((lost + t->hlt_late) * 2 >= asked)
@@ -497,6 +533,8 @@ iw_half(int window)
 		counted += (unsigned) r;
 		if (window && t.unheld != 0 && counted == 0)
 			break;		/* no probe: one try says it */
+		if (t.hlt_lost != 0)
+			break;		/* never sent: one says it */
 		mutex_pause();		/* a different phase of P's tick */
 	}
 	iw_say(window ? "window" : "wait", &t, stopped, tries);
@@ -533,10 +571,11 @@ struct iw_ctally {
 	unsigned	mwait_fast;	/* [call] MWAIT, in time */
 	unsigned	mwait_lost;	/* [call] MWAIT, late or after P's tick */
 	unsigned	hlt_fast;	/* [call] HLT, before P's tick */
-	unsigned	hlt_late;	/* [call] HLT, after it, the interrupt taken */
-	unsigned	hlt_lost;	/* [call] HLT, after it, no interrupt */
+	unsigned	hlt_late;	/* [call] HLT, after it, its IPI late */
+	unsigned	hlt_lost;	/* [call] HLT, its IPI unsent, lost */
 	unsigned	fast;		/* [call poll], [call busy]: in time */
 	unsigned	lost;		/* [call poll], [call busy]: late */
+	unsigned	unsent;		/* [call busy]: the same of its IPI */
 	unsigned	twice;		/* rounds whose call ran more than once */
 	unsigned	uncounted;	/* P not as the half asks when called */
 	uint64_t	mwait_max;	/* the longest calls, TSC */
@@ -562,8 +601,8 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 {
 	struct machine_idle_counts	b, a;
 	unsigned long			c0;
-	uint64_t			e0, t0, lat;
-	int				met, late, irq;
+	uint64_t			e0, s0, t0, lat;
+	int				met, late, irq, sent;
 
 	if (!iw_x_blocked()) {
 		*stopped = "X did not block";
@@ -599,9 +638,11 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 	machine_idle_wake_counts_cpu(master_cpu, &b);
 	e0 = ipi_call_interrupts(iw_cpu);
 	c0 = clock_event_ticks(iw_cpu);
+	s0 = ipi_calls_sent(master_cpu);
 	t0 = rdtsc();
 	ipi_call_mask(1ULL << iw_cpu, iw_call_fn, &iw_rec);
 	lat = rdtsc() - t0;
+	sent = ipi_calls_sent(master_cpu) != s0;
 	machine_idle_wake_counts_cpu(master_cpu, &a);
 	iw_retire_armed = 0;
 	irq = ipi_call_interrupts(iw_cpu) != e0;
@@ -629,9 +670,11 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 		return 1;
 	}
 	if (kind == IW_CALL_WAIT && a.call_halted - b.call_halted == 1) {
-		if (!met)
+		if (!sent)
+			t->hlt_lost++;
+		else if (!met)
 			t->hlt_fast++;
-		else if (irq)
+		else if (irq || iw_irq_came(TRUE, e0))
 			t->hlt_late++;
 		else
 			t->hlt_lost++;
@@ -641,6 +684,9 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
 	}
 	if ((kind == IW_CALL_POLL && a.call_polling - b.call_polling == 1) ||
 	    (kind == IW_CALL_BUSY && a.call_running - b.call_running == 1)) {
+		if (kind == IW_CALL_BUSY &&
+		    (!sent || (late && !irq && !iw_irq_came(TRUE, e0))))
+			t->unsent++;
 		if (late)
 			t->lost++;
 		else
@@ -679,18 +725,22 @@ iw_call_say(int kind, const struct iw_ctally *t, const char *stopped,
 		       "%s when the call came in any of %u tries (#738)\n",
 		       half[kind], iw_cpu, kind == IW_CALL_WAIT ? "waiting" :
 		       kind == IW_CALL_POLL ? "polling" : "running X", tries);
-	else if (lost * 2 >= asked && kind == IW_CALL_WAIT)
+	else if (kind == IW_CALL_WAIT &&
+		 (t->hlt_lost != 0 || lost * 2 >= asked))
 		printf("idle_wake_test: [call] WRONG — processor %d slept on a "
 		       "call in %u of %u rounds: %u of %u in MWAIT, late past %lu "
-		       "us, %u of %u in HLT until its tick with no interrupt taken "
-		       "(#738)\n", iw_cpu, lost, asked, t->mwait_lost, mw,
+		       "us, %u of %u in HLT, the interrupt not sent or never "
+		       "come (#738)\n", iw_cpu, lost, asked, t->mwait_lost, mw,
 		       iw_us(iw_tick_tsc / IW_LATE), t->hlt_lost, hl);
-	else if (lost * 2 >= asked)
+	else if (t->unsent != 0 || lost * 2 >= asked)
 		printf("idle_wake_test: [%s] WRONG — processor %d, %s, answered "
-		       "later than %lu us in %u of %u rounds, the longest %lu us "
-		       "(#738)\n", half[kind], iw_cpu, kind == IW_CALL_POLL ?
-		       "polling" : "running X", iw_us(iw_tick_tsc / iw_call_late(kind)),
-		       lost, asked, iw_us(t->max));
+		       "later than %lu us in %u of %u rounds, the longest %lu "
+		       "us, and in %u its interrupt was not sent, or never "
+		       "came (#738)\n",
+		       half[kind], iw_cpu,
+		       kind == IW_CALL_POLL ? "polling" : "running X",
+		       iw_us(iw_tick_tsc / iw_call_late(kind)), lost, asked,
+		       iw_us(t->max), t->unsent);
 	else if (kind == IW_CALL_WAIT && (lost + t->hlt_late) * 2 >= asked)
 		printf("idle_wake_test: [call] NOT ASKED — processor %d met its "
 		       "tick in %u of %u rounds, %u of them with the interrupt "
@@ -727,6 +777,8 @@ iw_call_half(int kind)
 		if (r < 0)
 			break;
 		counted += (unsigned) r;
+		if (t.hlt_lost != 0 || t.unsent != 0)
+			break;		/* never sent: one says it */
 		mutex_pause();		/* a different phase of P's tick */
 	}
 	iw_call_say(kind, &t, stopped, tries);
@@ -762,20 +814,19 @@ idle_wake_test(void)
 	iw_ready = 0;
 	iw_gone = 0;
 	iw_x = THREAD_NULL;
-	if (kernel_thread(kernel_task, iw_x_main, (char *) 0) == THREAD_NULL ||
-	    !iw_wait_flag(&iw_ready)) {
-		thread_bind(self, PROCESSOR_NULL);
-		printf("idle_wake_test: NOT ASKED — X did not reach processor "
-		       "%d in %u ticks (#738)\n", iw_cpu, IW_WAIT);
-		return;
-	}
-
 	iw_tick_tsc = iw_measure_tick();
 	printf("idle_wake_test: starting: X, bound to processor %d, woken from "
 	       "processor %d, and calls to it; %u rounds of [wait], [window], "
 	       "[call], [call poll] and [call busy]; a tick is %llu TSC here "
 	       "(#738)\n", iw_cpu, master_cpu, IW_ROUNDS,
 	       (unsigned long long) iw_tick_tsc);
+	if (kernel_thread(kernel_task, iw_x_main, (char *) 0) == THREAD_NULL ||
+	    !bound_thread_ran("idle_wake_test", "X", iw_cpu, &iw_ready)) {
+		iw_stop = 1;
+		thread_wakeup((event_t) &iw_event);
+		thread_bind(self, PROCESSOR_NULL);
+		return;
+	}
 
 	iw_half(0);
 	iw_half(1);

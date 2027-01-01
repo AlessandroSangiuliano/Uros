@@ -79,6 +79,9 @@ int fpu_uses_xsaves(void);
 /* Whether the extended form is in use, or the fixed 512-byte legacy one. */
 int fpu_uses_xsave(void);
 
+/* Whether AVX's state is one of the components the switch carries (#1122). */
+int fpu_uses_avx(void);
+
 /*
  * Which instruction actually moves the state, by name.
  *

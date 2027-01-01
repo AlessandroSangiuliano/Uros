@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1122
+Takes out: the other processors' half of a kernel mapping's flush -- the one that changed the mapping forgets its old translation, and no other is told.  The boot's shootdown test must see them read the old page; where none was seen to keep it before the flush, it had nothing to tell them and says NOT ASKED, as it did in a third of the boots under KVM while saying that every one had let go.
+Run: --entry 14 900 -smp 4
+Expect: UrMach x86-64: after the shootdown, [0-9]+ of [0-9]+ see the new page — WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/pmap/tlb.c b/uros/src/mach_kernel/x86_64/pmap/tlb.c
+index ac497e582..1e3a60dc6 100644
+--- a/uros/src/mach_kernel/x86_64/pmap/tlb.c
++++ b/uros/src/mach_kernel/x86_64/pmap/tlb.c
+@@ -275,7 +275,7 @@ static void tlb_flush_here_and_there(struct tlb_request *r, int broadcast,
+ 	tlb_flush_request_here(r);
+ 
+ 	if (broadcast)
+-		ipi_call_others(tlb_flush_handler, r);
++		;				/* 1122-shootdown-not-sent */
+ 	else
+ 		ipi_call_mask(using, tlb_flush_handler, r);
+ 

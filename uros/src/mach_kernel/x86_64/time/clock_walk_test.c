@@ -76,6 +76,7 @@
 #include <kern/thread.h>
 #include <mach/mach_host_server.h>	/* host_adjust_time */
 #include <mach/machine.h>		/* machine_slot[] */
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/tsc.h>
 #include <time/timebase.h>
@@ -124,6 +125,8 @@ static uint64_t		cw_rate;
 static volatile int	cw_go, cw_stop;
 static volatile uint32_t cw_started, cw_ended;
 static volatile int	cw_cpu_next;
+static volatile int	cw_taken;		/* the new reader has read it */
+static volatile int	cw_there[NCPUS];	/* and runs on that one */
 
 static uint64_t
 cw_read(int clock)
@@ -221,9 +224,10 @@ cw_reader(void)
 {
 	int	cpu = cw_cpu_next;
 
-	cw_cpu_next = -1;
+	cw_taken = 1;
 	thread_bind(current_thread(), cpu_to_processor(cpu));
 	thread_block();	/* runs next where it is bound */
+	cw_there[cpu] = 1;
 	cw_loop(cpu);
 	thread_bind(current_thread(), PROCESSOR_NULL);
 	thread_terminate_self();
@@ -306,6 +310,7 @@ clock_walk_test(void)
 	struct cw_slew	slew = { 0 };
 	int		cpu, c, wrap;
 	uint32_t	readers = 0;
+	boolean_t	all = TRUE;
 
 	if (rate == 0) {
 		printf("clock_walk: NOT ASKED -- the TSC has no rate to time "
@@ -356,26 +361,27 @@ clock_walk_test(void)
 	 */
 	thread_bind(current_thread(), master_processor);
 	thread_block();
-	for (cpu = 0; cpu < NCPUS; cpu++) {
+	printf("clock_walk: starting: a reader on each processor, one reading "
+	       "at a time, for %u ms (#318)\n", CW_MS);
+	for (cpu = 0; cpu < NCPUS && all; cpu++) {
 		if (!machine_slot[cpu].is_cpu || !machine_slot[cpu].running ||
 		    cpu == master_cpu)
 			continue;
 		cw_cpu_next = cpu;
+		cw_taken = cw_there[cpu] = 0;
 		if (kernel_thread(kernel_task, cw_reader, (char *) 0)
-		    == THREAD_NULL) {
-			cw_cpu_next = -1;
+		    == THREAD_NULL)
 			continue;
-		}
-		while (cw_cpu_next != -1)
-			cpu_pause();
+		all = bound_thread_ran("clock_walk", "a reader", cpu,
+				       &cw_taken) &&
+		      bound_thread_ran("clock_walk", "a reader", cpu,
+				       &cw_there[cpu]);
 		readers++;
 	}
-	if (!cw_wait(&cw_started, readers)) {
+	if (!all) {
 		cw_stop = 1;
 		cw_go = 1;
 		thread_bind(current_thread(), PROCESSOR_NULL);
-		printf("clock_walk: NOT ASKED -- %u of %u readers reached their "
-		       "processors (#318)\n", cw_started, readers);
 		return;
 	}
 

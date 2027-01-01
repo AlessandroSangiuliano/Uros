@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1122
+Takes out: the harness's question of the board's processors -- what qemu's monitor said of them stands in the run's conditions, and no verdict holds the kernel's count to it.  A processor that the kernel never numbered is then nobody's to say.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: boardcpus
+Expect: lifecycle: boardcpus (lost|conjured|unasked): .* -- WRONG
+Note: the logs are the check's own, judged by --judge, so nothing is built and nothing boots, and either accelerator reads the same.  The run of the fixed arm says "lifecycle: 8 PASS, 0 WRONG, 0 NOT ASKED".
+
+diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
+index e52638b10..4142fa2a4 100755
+--- a/scripts/run-x86_64.sh
++++ b/scripts/run-x86_64.sh
+@@ -867,7 +867,7 @@ esac
+ # line that comes after, and at two processors each test that needs a second
+ # one said that it had none to ask with, and the boot passed.
+ CPUS_RC=0
+-CPUS=$("$REPO/scripts/cpus-online.sh" "$LOG" 2>&1) || CPUS_RC=$?
++CPUS=""	# 1122-board-processors-unasked
+ case $CPUS_RC in
+ 0)	[ -z "$CPUS" ] || printf '%s\n' "$CPUS" ;;
+ 1)	printf '%s\n' "$CPUS"

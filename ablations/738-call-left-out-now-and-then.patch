@@ -1,0 +1,52 @@
+Kind: ablation
+Issue: #738, #1122
+Takes out: the interrupt of a cross-call to a processor that runs a thread, for one in eight of the calls that idle_wake_test [call busy] makes -- the call is answered late, once that thread stops spinning for it.  One round late in eight passed: half of them had to be.
+Run: --entry 72 600 -smp 2
+Expect: idle_wake_test: \[call busy\] WRONG — processor [0-9]+, running X, answered later than [0-9]+ us in 1 of [0-9]+ rounds, .* in 1 its interrupt was not sent
+Note: for that test's own calls and no other's, as 738-halted-not-knocked
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
+index 70ff3115c..9c7901d48 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
+@@ -122,6 +122,8 @@
+ static processor_t		iw_p;
+ static int			iw_cpu = -1;
+ static int			iw_event;
++int				iw_own_call;	/* 738-call-left-out-now-and-then */
++static unsigned			iw_own_calls;
+ static thread_t			iw_x;
+ static volatile int		iw_ready;
+ static volatile int		iw_ran;
+@@ -640,7 +642,9 @@ iw_call_round(int kind, struct iw_ctally *t, const char **stopped)
+ 	c0 = clock_event_ticks(iw_cpu);
+ 	s0 = ipi_calls_sent(master_cpu);
+ 	t0 = rdtsc();
++	iw_own_call = kind == IW_CALL_BUSY && ++iw_own_calls % 8 == 0;
+ 	ipi_call_mask(1ULL << iw_cpu, iw_call_fn, &iw_rec);
++	iw_own_call = 0;
+ 	lat = rdtsc() - t0;
+ 	sent = ipi_calls_sent(master_cpu) != s0;
+ 	machine_idle_wake_counts_cpu(master_cpu, &a);
+diff --git a/uros/src/mach_kernel/x86_64/cpu/ipi.c b/uros/src/mach_kernel/x86_64/cpu/ipi.c
+index 1d15c0390..f8fa6d46f 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/ipi.c
++++ b/uros/src/mach_kernel/x86_64/cpu/ipi.c
+@@ -82,6 +82,8 @@ _Static_assert(sizeof(struct call_taken) == 64,
+ 
+ static struct call_taken taken[SMP_MAX_CPUS];
+ 
++extern int	iw_own_call;		/* 738-call-left-out-now-and-then */
++
+ /*
+  * Take the call if it names this processor and this processor has not taken
+  * it: run it, count the answer, and say 1; otherwise 0.  Interrupts off.
+@@ -452,6 +454,8 @@ static void ipi_call_targets(uint64_t mask, void (*fn)(void *), void *arg)
+ 			 */
+ 			if (machine_idle_call_wake((int) id))
+ 				continue;
++			if (iw_own_call)	/* 738-call-left-out-now-and-then */
++				continue;
+ 			/* The mask is by number, the hardware by id (#663). */
+ 			lapic_send_ipi(cpu_to_apic(id), IPI_VECTOR_CALL);
+ 			ipi_sends[cpu_number()].calls++;	/* #1122 */

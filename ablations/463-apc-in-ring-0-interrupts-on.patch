@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #463, #1122
+Takes out: the mask on what a return to ring 0 takes, as 463-apc-in-ring-0, with interrupts on while they are taken, as on the way back to ring 3: the kernel's check that no thread asks for a mutex with them off (#1212) has nothing to say.  An APC is taken in the middle of kernel code, and only ast_test asks about that: at preemption level zero, since a thread that has asserted a wait is above it (#490).
+Run: --entry 8 300 -smp 4
+Expect: ast_test: WRONG — a return to ring 0 took AST_APC, which is work for the way back to ring 3
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index 935ddd43d..fd04a373b 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -1330,7 +1330,7 @@ trap_take_ast(struct trap_frame *frame)
+ 			return;
+ 		if (splget() != SPL0)
+ 			return;
+-		take = AST_KERNEL_SAFE;
++		take = AST_ALL;		/* 463-apc-in-ring-0-interrupts-on */
+ 	}
+ 
+ 	/*
+@@ -1346,7 +1346,9 @@ trap_take_ast(struct trap_frame *frame)
+ 	if ((need_ast[cpu] & take) == 0)
+ 		return;
+ 
++	interrupts_enable();		/* 463-apc-in-ring-0-interrupts-on */
+ 	ast_taken(FALSE, take, splsched());
++	interrupts_disable();
+ }
+ 
+ /*

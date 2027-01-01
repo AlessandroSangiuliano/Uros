@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1122
+Takes out: processor 1's tick, once it has had two seconds of them: its timer is armed for the callouts and for the end of a slice, and not for the tick, whose deadline goes by.  The ticks that it sleeps through are counted as skipped, as they always are, and those that it should have had while it ran are nobody's: a window in which it idles for more than half holds more than half of its ticks, and passed.
+Run: --entry 14 300 -smp 2
+Expect: ticks that never came since boot: [1-9][0-9]* at the most, cpu 1's \(#1122\) -- WRONG: with its tick on, its clock stopped
+Expect: clock_event: cpu 1 took .* -- WRONG: [0-9]+ since boot never came with its tick on, the clock stopped \(#1122\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
+index c751cf246..704652fab 100644
+--- a/uros/src/mach_kernel/x86_64/time/clock_event.c
++++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
+@@ -2209,6 +2209,8 @@ timer_tick_is_due(unsigned cpu, uint64_t *by)
+ 
+ 	if (!timer_by_deadline())
+ 		return 1;
++	if (cpu == 1 && tick_count[cpu] > 2 * event_hz)
++		return 0;		/* 1122-clock-stops-for-good */
+ 	now = rdtsc();
+ 	if (armed > now && armed - now < tick_counts() / 16)
+ 		now = armed;
+@@ -2235,6 +2237,8 @@ timer_settle(unsigned cpu)
+ 		timer_for_queue(cpu);
+ 		return;
+ 	}
++	if (cpu == 1 && tick_count[cpu] > 2 * event_hz)
++		first = rdtsc() + tsc_hz();	/* 1122-clock-stops-for-good */
+ 	if (c != 0 && c < first) {
+ 		first = c;
+ 		what = TIMER_FOR_CALLOUT;

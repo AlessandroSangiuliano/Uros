@@ -70,6 +70,8 @@
 #include <thread/context.h>
 #include <thread/fpu.h>
 #include <thread/state.h>
+#include <thread/state_test.h>
+#include <thread/vector_image.h>
 #include <sync/atomic.h>
 #include <sync/barrier.h>
 #include <sync/lock.h>
@@ -1627,12 +1629,17 @@ static void user_pmap_selftest(void)
 	 * So: each length written through copyout() and read back through
 	 * copyin(), with a pattern that makes a short copy visible (the byte
 	 * after the range must stay what it was) and a marker that makes a copy
-	 * of the wrong bytes visible.
+	 * of the wrong bytes visible.  And what copyout() left is read off the
+	 * page here, the bytes on both sides of the range too: copyin() is
+	 * asked for no byte past it, and would say nothing of one there
+	 * (#1122).
 	 */
 	{
 		static const unsigned sizes[] = { 1, 2, 3, 4, 5, 8, 16, 64, 129 };
 		unsigned char	 want[132];
 		unsigned char	 back[132];
+		volatile unsigned char *page =	/* from the byte before it */
+		    (volatile unsigned char *)(uintptr_t)(USER_TEST_VA + 63);
 		unsigned	 si, i;
 		int		 bad = 0;
 
@@ -1644,9 +1651,19 @@ static void user_pmap_selftest(void)
 				want[i] = (unsigned char) (0x40 + si * 16 + i);
 			for (i = 0; i < n + 2; i++)
 				back[i] = 0xa5;
+			pmap_user_access_begin();
+			for (i = 0; i < n + 2; i++)
+				page[i] = 0x5a;
+			pmap_user_access_end();
 
 			wr = copyout((const char *) want,
 				     (char *)(uintptr_t)(USER_TEST_VA + 64), n);
+			pmap_user_access_begin();
+			for (i = 0; i < n + 2; i++)
+				if (page[i] != (i == 0 || i == n + 1 ?
+						0x5a : want[i - 1]))
+					bad = 1;
+			pmap_user_access_end();
 			rd = copyin((const char *)(uintptr_t)(USER_TEST_VA + 64),
 				    (char *) back, n);
 
@@ -3987,8 +4004,9 @@ static void user_reachable_selftest(void)
 extern uint64_t context_probe(struct context *self, struct context *other,
 			      uint64_t pattern, unsigned rounds);
 extern uint64_t fpu_probe(struct context *self, struct context *other,
-			  uint64_t pattern, unsigned rounds);
+			  const uint64_t *image, unsigned rounds, int avx);
 
+static uint64_t thread_image[2][VECTOR_IMAGE_WORDS];
 static volatile uint64_t thread_xmm[2];
 
 static struct context ctx_main, ctx_a, ctx_b;
@@ -4018,7 +4036,8 @@ static void thread_a(void *arg)
 	(void)arg;
 	thread_ran[0] = 1;
 	thread_kept[0] = context_probe(&ctx_a, &ctx_b, PATTERN_A, THREAD_ROUNDS);
-	thread_xmm[0] = fpu_probe(&ctx_a, &ctx_b, PATTERN_A, THREAD_ROUNDS);
+	thread_xmm[0] = fpu_probe(&ctx_a, &ctx_b, thread_image[0],
+				  THREAD_ROUNDS, fpu_uses_avx());
 
 	context_switch(&ctx_a, &ctx_b);		/* let the other one finish */
 	panic("thread: resumed a thread that had finished");
@@ -4029,7 +4048,8 @@ static void thread_b(void *arg)
 	(void)arg;
 	thread_ran[1] = 1;
 	thread_kept[1] = context_probe(&ctx_b, &ctx_a, PATTERN_B, THREAD_ROUNDS);
-	thread_xmm[1] = fpu_probe(&ctx_b, &ctx_a, PATTERN_B, THREAD_ROUNDS);
+	thread_xmm[1] = fpu_probe(&ctx_b, &ctx_a, thread_image[1],
+				  THREAD_ROUNDS, fpu_uses_avx());
 
 	context_switch(&ctx_b, &ctx_main);	/* and hand the boot back */
 	panic("thread: resumed a thread that had finished");
@@ -4080,6 +4100,8 @@ static void context_selftest(void)
 	context_init(&ctx_a, stack_a, thread_a, 0, fpu_a, 0);
 	context_init(&ctx_b, stack_b, thread_b, 0, fpu_b, 0);
 	fpu_area_init(fpu_main);
+	vector_image_fill(thread_image[0], PATTERN_A);
+	vector_image_fill(thread_image[1], PATTERN_B);
 
 	/*
 	 * The boot path becomes a thread by being switched away from: its
@@ -4107,8 +4129,10 @@ static void context_selftest(void)
 	kputhex64(thread_xmm[1]);
 	kputs(", saved by ");
 	kputs(fpu_save_instruction());
-	kputs(thread_xmm[0] == 0 && thread_xmm[1] == 0
-	      ? " — sixteen registers each\r\n" : " — WRONG\r\n");
+	kputs(thread_xmm[0] != 0 || thread_xmm[1] != 0 ? " — WRONG\r\n" :
+	      fpu_uses_avx() ?
+	      " — sixteen registers each, 256 bits of them\r\n" :
+	      " — sixteen registers each, 128 bits of them\r\n");
 
 	kputs("UrMach x86-64: the entry stack followed the thread, and is ");
 	kputs(percpu()->kernel_rsp == saved_kernel_rsp
@@ -4151,6 +4175,7 @@ static void thread_state_selftest(void)
 	uint8_t *area, *copy;
 	uint64_t frames;
 	int regs_ok, refused, base_refused, applied, float_ok = 1;
+	int own_out, own_in;
 
 	/* Distinct values, so a field copied from its neighbour shows up. */
 	for (unsigned i = 0; i < sizeof(frame) / 8; i++)
@@ -4162,6 +4187,7 @@ static void thread_state_selftest(void)
 
 	thread_state_from_frame(&frame, USER_BASE_PROBE,
 				USER_BASE_PROBE + PAGE_SIZE_4K, &out);
+	own_out = thread_state_is_frame(&out, &frame);
 
 	/*
 	 * The bases have to be ones a thread could have before the reverse
@@ -4174,7 +4200,16 @@ static void thread_state_selftest(void)
 	out.fs_base = USER_BASE_PROBE;
 	out.gs_base = USER_BASE_PROBE + PAGE_SIZE_4K;
 
+	/*
+	 * Into a frame with other numbers in it.  And each register is looked
+	 * for by its name in the frame, both ways: two that change places on
+	 * the way out and again on the way in come back where they were, and a
+	 * round trip has nothing to say of them (#1122).
+	 */
+	for (unsigned i = 0; i < sizeof(frame) / 8; i++)
+		((uint64_t *)&frame)[i] = 0x6000000000000000ULL + i;
 	applied = thread_state_to_frame(&out, &frame);
+	own_in = thread_state_is_frame(&out, &frame);
 	thread_state_from_frame(&frame, USER_BASE_PROBE,
 				USER_BASE_PROBE + PAGE_SIZE_4K, &back);
 
@@ -4193,7 +4228,10 @@ static void thread_state_selftest(void)
 	kputs(" words, float ");
 	kputdec(x86_64_FLOAT_STATE_COUNT);
 	kputs(", and seventeen registers ");
-	kputs(regs_ok ? "round-trip unchanged\r\n" : "DO NOT round-trip — WRONG\r\n");
+	kputs(!regs_ok ? "DO NOT round-trip — WRONG\r\n" :
+	      !own_out || !own_in ? "round-trip, and not each to its own place"
+				    " in the frame — WRONG (#1122)\r\n" :
+	      "round-trip unchanged\r\n");
 
 	/* Now the state a caller would send to gain something. */
 	out.cs = KERNEL_CS_SELECTOR;
@@ -10589,7 +10627,7 @@ static void spl_selftest(void)
 {
 	uint64_t handled_before, handled_while, handled_after;
 	uint64_t deferred_before, deferred_after, replayed_before, ran_at_spl0;
-	unsigned int owed_ticks;
+	unsigned int owed_ticks, owed_before, due;
 	uint32_t me = (uint32_t) cpu_number();
 	spl_t old;
 
@@ -10616,8 +10654,11 @@ static void spl_selftest(void)
 	 */
 	old = splx(SPL_ABOVE_TIMER);
 
+	interrupts_disable();	/* the two of one moment */
 	handled_before = ticks[me];
 	deferred_before = spl_deferred_count();
+	owed_before = spl_pending_ticks();
+	interrupts_enable();
 	replayed_before = spl_replayed_count();
 
 	pit_delay_us(20000);
@@ -10655,8 +10696,17 @@ static void spl_selftest(void)
 	 * in the second and not in the first.  Comparing them read "replayed 11
 	 * of the 10 held" in three boots out of twenty -- a level measured
 	 * against a rate.
+	 *
+	 * And what the backlog has to be: what was owed as the readings began,
+	 * and one for each tick that was held since, up to the cap.  The replay
+	 * and the handler were compared with the backlog alone, which is what a
+	 * hold that keeps one tick of ten gets wrong, and all three said one
+	 * (#1122).
 	 */
 	owed_ticks = spl_pending_ticks();
+	due = owed_before + (unsigned int)(deferred_after - deferred_before);
+	if (due > SPL_MAX_PENDING_TICKS)
+		due = SPL_MAX_PENDING_TICKS;
 
 	splx(old);
 	handled_after = ticks[me] - handled_before - handled_while;
@@ -10708,10 +10758,16 @@ static void spl_selftest(void)
 		kputs(" owed, handler ran ");
 		kputdec((unsigned)handled_after);
 		kputs(" more times");
-		kputs(given == owed_ticks && handled_after == owed_ticks
-		      ? " — one per tick owed, because a tick is a time base\r\n"
-		      : " — WRONG, the ticks owed and the ticks given back do "
-			"not match\r\n");
+		if (owed_ticks != due) {
+			kputs(" — WRONG, of ");
+			kputdec(due);
+			kputs(" ticks held, the rest are lost (#1122)\r\n");
+		} else
+			kputs(given == owed_ticks && handled_after == owed_ticks
+			      ? " — one per tick owed, because a tick is a time"
+				" base\r\n"
+			      : " — WRONG, the ticks owed and the ticks given "
+				"back do not match\r\n");
 	}
 }
 
@@ -11863,9 +11919,15 @@ static void ap_to_bsp_selftest(void)
  * did.  What step 2 needs is a change that genuinely tells nobody.
  *
  * If step 2 comes back clean, this machine did not keep the stale entry —
- * which is a fact about the machine and not a pass.  Emulators differ here.
- * It is reported as what it is, rather than counted as a success.
+ * which is a fact about the machine and not a pass.  Emulators differ here, and
+ * under KVM a processor that halted between two messages may wake up on another
+ * core, its entries gone (#437).  So they are held awake, and the first two
+ * steps are taken again, up to SHOOTDOWN_TRIES times, until one of them has
+ * kept the old page.  Where none ever does, the third asks nothing, and says so
+ * (#1122): it said that every processor had let go of an entry that none was
+ * seen to have, in five boots of sixteen.
  */
+#define SHOOTDOWN_TRIES	16
 #define STALE_WITNESS	0xA1A1A1A1A1A1A1A1ULL
 #define FRESH_WITNESS	0xB2B2B2B2B2B2B2B2ULL
 
@@ -11904,7 +11966,7 @@ static void tlb_shootdown_selftest(void)
 	uint64_t old_frame, new_frame;
 	uint64_t root = read_cr3() & INTEL_PTE_PFN;
 	pt_entry_t *entry;
-	unsigned stale, fresh;
+	unsigned stale, fresh, tries;
 
 	if (others == 0) {
 		kputs("UrMach x86-64: alone — a shootdown cannot be tested\r\n");
@@ -11930,9 +11992,31 @@ static void tlb_shootdown_selftest(void)
 		return;
 	}
 
-	/* 1 — everyone walks it, everyone caches it. */
-	ipi_call_others(tlb_probe_read, &probe);
-	fresh = tlb_probe_count(&probe, STALE_WITNESS, self);
+	entry = pmap_walk(root, probe.va, 0);
+	if (entry == PT_ENTRY_NULL) {
+		kputs("UrMach x86-64: the probe lost its entry\r\n");
+		return;
+	}
+
+	smp_hold_awake(1);
+	for (tries = 1;; tries++) {
+		/* 1 — everyone walks it, everyone caches it. */
+		ipi_call_others(tlb_probe_read, &probe);
+		fresh = tlb_probe_count(&probe, STALE_WITNESS, self);
+
+		/* 2 — the control: repoint the entry and tell nobody. */
+		*entry = pa_to_pte(new_frame) | (*entry & ~INTEL_PTE_PFN);
+
+		ipi_call_others(tlb_probe_read, &probe);
+		stale = tlb_probe_count(&probe, STALE_WITNESS, self);
+		if (fresh != others || stale > 0 || tries == SHOOTDOWN_TRIES)
+			break;
+		*entry = pa_to_pte(old_frame) | (*entry & ~INTEL_PTE_PFN);
+		tlb_flush_range(PMAP_NULL, probe.va, PAGE_SIZE_4K);
+	}
+
+	/* 3 — now say so. */
+	tlb_flush_range(PMAP_NULL, probe.va, PAGE_SIZE_4K);
 
 	kputs("UrMach x86-64: shootdown probe mapped, ");
 	kputdec(fresh);
@@ -11940,40 +12024,31 @@ static void tlb_shootdown_selftest(void)
 	kputdec(others);
 	kputs(fresh == others ? " processors read it\r\n"
 			      : " processors read it — WRONG\r\n");
-
-	/* 2 — the control: repoint the entry and tell nobody. */
-	entry = pmap_walk(root, probe.va, 0);
-	if (entry == PT_ENTRY_NULL) {
-		kputs("UrMach x86-64: the probe lost its entry\r\n");
-		return;
-	}
-	*entry = pa_to_pte(new_frame) | (*entry & ~INTEL_PTE_PFN);
-
-	ipi_call_others(tlb_probe_read, &probe);
-	stale = tlb_probe_count(&probe, STALE_WITNESS, self);
-
 	kputs("UrMach x86-64: entry repointed silently, ");
 	kputdec(stale);
 	kputs(" of ");
 	kputdec(others);
+	kputs(" still saw the old page, at try ");
+	kputdec(tries);
 	kputs(stale > 0
-	      ? " still saw the old page — that is the bug, reproduced\r\n"
-	      : " still saw the old page — this machine did not keep it, so"
-		" the control is inconclusive here\r\n");
-
-	/* 3 — now say so. */
-	tlb_flush_range(PMAP_NULL, probe.va, PAGE_SIZE_4K);
+	      ? " — that is the bug, reproduced\r\n"
+	      : " — this machine did not keep it in any, so the control is"
+		" inconclusive here\r\n");
 
 	ipi_call_others(tlb_probe_read, &probe);
 	fresh = tlb_probe_count(&probe, FRESH_WITNESS, self);
+	smp_hold_awake(0);
 
 	kputs("UrMach x86-64: after the shootdown, ");
 	kputdec(fresh);
 	kputs(" of ");
 	kputdec(others);
-	kputs(fresh == others
+	kputs(fresh != others
+	      ? " see the new page — WRONG\r\n"
+	      : stale > 0
 	      ? " see the new page — every processor let go of it\r\n"
-	      : " see the new page — WRONG\r\n");
+	      : " see the new page, and none was seen to keep the old one —"
+		" NOT ASKED (#1122)\r\n");
 
 	/*
 	 * 🔴 Taken down, both frames back (#612).  This was
@@ -12745,6 +12820,16 @@ void x86_64_boot(uint32_t magic, uint32_t info)
 			kputdec(left);
 			kputs(" more left out past the table of 64 (#663)");
 		}
+		/*
+		 * #1122: and one that was sent for and never came is no smaller
+		 * machine.  Every count from here on is of the ones that came,
+		 * the scheduler's own among them, and every test that needs a
+		 * second processor says that it has none to ask with: at two,
+		 * with one silent, the boot passed.
+		 */
+		if (up < smp_woken_count())
+			kputs(" -- WRONG: a processor was woken and never "
+			      "reported in (#1122)");
 		kputs("\r\n");
 
 		/*

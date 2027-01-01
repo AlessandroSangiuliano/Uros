@@ -264,6 +264,13 @@
 #              a processor added, and where the harness did not pass the boot,
 #              each note saying which; and a socket1 row whose added processor
 #              never came online FAILS, judged "harness" and "reach"
+#   boardcpus  the verdict holds the kernel's processors to the board's
+#              (#1122): by --judge, over logs of a few lines, a board of four
+#              whose kernel has four passes and one whose kernel has three
+#              FAILED, saying both; the ones that the kernel says it does not
+#              wake, and the ones past its table, are counted; and a board that
+#              qemu was not asked of FAILED, where one that an older log does
+#              not record passes
 #   flagtook   an entry that exists for a flag asks that the flag took effect
 #              (#1118): by -J "harness", entry 46 with its -2 line, 7 with
 #              state_test's second half, 1 with -r's line and 45 with each of
@@ -379,7 +386,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,boardcpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,fixedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -3205,11 +3212,11 @@ if wanted endwrong; then
 		ew_make pass "$EW_PRE_START" \
 			'preempt_test: PASS — processor 0 was taken from a running thread and given to another 201 times in 200 ticks, where a slice of 10000 us promises about 200 (#723)' \
 			"$EW_FPU_START" \
-			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each holding a different pattern in all sixteen vector registers, and every one of them read its own back (XSAVEOPT/XRSTOR)' \
+			'fpu_stress: PASS — 3 threads shared processor 1 for a second, each with a pattern of its own in the 256 bits of all sixteen vector registers, and each read its own back (XSAVEOPT/XRSTOR)' \
 			"$EW_STATE_START" \
 			'state_test: PASS — 11 checks through thread_get_state and thread_set_state on a stopped thread: the caller refused, the target held, and the registers out and back (#408)' \
 			"$EW_AST_START" \
-			'ast_test: PASS — 20 rounds with AST_APC pending across an outstanding assert_wait, on processor 0: a kernel-mode trap return deferred it instead of running the handler (#463)' \
+			"ast_test: PASS — AST_APC was still pending after an interrupt's return to ring 0 on processor 0 in 20 of 20 windows with a wait outstanding, and in 20 at preemption level zero (#463)" \
 			"$EW_SIG_START" '=== sig_test: 15 PASS, 0 FAIL ==='
 		ew_make sig "$EW_SIG_START" '  FAIL: SIGXCPU did not end a task with no signal port (line 446)' \
 			'=== sig_test: 14 PASS, 1 FAIL ==='
@@ -3885,6 +3892,72 @@ if wanted alonecpus; then
 			say "alonecpus $n" "$said" PASS
 		else
 			say "alonecpus $n" "exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($AC/$n.judge)" WRONG
+		fi
+	done
+fi
+
+# ── boardcpus ─────────────────────────────────────────────────────────
+# #1122: a processor that the kernel never counted fails nothing by itself.  The
+# kernel says WRONG of one that it woke and that never reported in; one that it
+# numbered wrong, or left out of the firmware's list, makes a smaller machine,
+# and every test goes by that.  So run-x86_64.sh asks qemu's monitor for the
+# board's processors and its verdict holds the kernel's line to them
+# (cpus-online.sh).  By --judge, over a log of a few lines that passes without
+# that line:
+#   four       a board of four, 3 woken and 4 online: passed, saying so;
+#   lost       the same board, 2 woken and 3 online: FAILED, naming 3 of 4;
+#   conjured   a board of two, 2 woken and 3 online: FAILED;
+#   apart      a board of three, one not woken for its APIC id: passed;
+#   left       a board of seventy, six past the table: passed;
+#   older      a log that records no board: passed, saying so;
+#   unasked    a board that the monitor was not asked of: FAILED, the harness's;
+#   early      a boot that had not come to its processors: nothing said here.
+if wanted boardcpus; then
+	BC=$OUT/boardcpus
+	mkdir -p "$BC"
+	bc_log() {	# NAME BOARD KERNEL'S, each empty for no line
+		{
+			echo 'UrMach x86-64: reached 32-bit multiboot entry'
+			[ -z "$3" ] || echo "UrMach x86-64: woke $3"
+			echo 'UrMach x86-64: entering setup_main'
+			echo 'startup: first thread'
+			echo 'state_test: NOT ASKED — no calibrated TSC on this machine, so the waits below cannot be bounded (#408, #318)'
+			echo 'cow_test: started'
+			echo 'cow_test: 3 of 3 arms passed'
+			echo '=== run conditions (#516) ==='
+			[ -z "$2" ] || echo "  processors:   $2"
+			echo '  entry:        14'
+			echo '  run end:      its end line'
+			echo '=== end run conditions ==='
+		} > "$BC/$1.log"
+	}
+	bc_log four "4, from qemu's monitor (#1122)" '3 processors, 3 reported in — 4 online'
+	bc_log lost "4, from qemu's monitor (#1122)" '2 processors, 2 reported in — 3 online'
+	bc_log conjured "2, from qemu's monitor (#1122)" '2 processors, 2 reported in — 3 online'
+	bc_log apart "3, from qemu's monitor (#1122)" '1 processors, 1 reported in — 2 online, 1 not woken, their ids above what xAPIC mode names (#659)'
+	bc_log left "70, from qemu's monitor (#1122)" '63 processors, 63 reported in — 64 online, 6 more left out past the table of 64 (#663)'
+	bc_log older '' '3 processors, 3 reported in — 4 online'
+	bc_log unasked "not asked: qemu's monitor socket was not there 10 s after qemu started" '3 processors, 3 reported in — 4 online'
+	bc_log early "4, from qemu's monitor (#1122)" ''
+	for c in "four:0:processors: the board's 4 are accounted for, 4 of them online (#1122)" \
+		 "lost:1:FAILED: the kernel has 3 of the 4 processors qemu put on the board (#1122)." \
+		 "conjured:1:FAILED: the kernel has 3 of the 2 processors qemu put on the board (#1122)." \
+		 "apart:0:processors: the board's 3 are accounted for, 2 of them online (#1122)" \
+		 "left:0:processors: the board's 70 are accounted for, 64 of them online (#1122)" \
+		 "older:0:processors: the board's not recorded -- this log predates #1122, so none was required" \
+		 "unasked:1:FAILED: the kernel's processors could not be held to the board (cpus-online.sh, exit 2):" \
+		 "early:0:"; do
+		n=${c%%:*}
+		rest=${c#*:}
+		want_rc=${rest%%:*}
+		want=${rest#*:}
+		"$REPO/scripts/run-x86_64.sh" --judge "$BC/$n.log" > "$BC/$n.judge" 2>&1
+		rc=$?
+		said=$(grep -m1 -E '^  (processors: |FAILED: the kernel)' "$BC/$n.judge")
+		if [ $rc = "$want_rc" ] && [ "${said#  }" = "$want" ]; then
+			say "boardcpus $n" "exit $rc, ${want:-nothing said of the processors}" PASS
+		else
+			say "boardcpus $n" "exit $rc, \"$said\", where exit $want_rc and \"$want\" are asked ($BC/$n.judge)" WRONG
 		fi
 	done
 fi

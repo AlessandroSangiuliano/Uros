@@ -26,6 +26,7 @@
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/passover_test.h>
 
@@ -89,21 +90,15 @@ passover_test(void)
 		thread_bind(self, PROCESSOR_NULL);
 		return;
 	}
-	t0 = timeout_ticks;
-	while (!passover_l_ready && timeout_ticks - t0 < PASSOVER_WAIT)
-		mutex_pause();
-	if (!passover_l_ready) {
-		passover_stop = 1;
-		printf("passover_test: NOT ASKED — L did not start on processor "
-		       "%d in %u ticks (#787)\n", me, PASSOVER_WAIT);
-		thread_bind(self, PROCESSOR_NULL);
-		return;
-	}
-
 	printf("passover_test: starting: %u rounds on processor %d, this "
 	       "thread at %d woken before it blocks, L at %d spinning beside "
 	       "it (#787)\n", PASSOVER_ROUNDS, me, self->priority,
 	       passover_l_pri);
+	if (!bound_thread_ran("passover_test", "L", me, &passover_l_ready)) {
+		passover_stop = 1;
+		thread_bind(self, PROCESSOR_NULL);
+		return;
+	}
 
 	for (round = 0; round < PASSOVER_ROUNDS; round++) {
 		c0 = passover_l_count;

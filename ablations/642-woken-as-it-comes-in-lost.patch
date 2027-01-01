@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #642, #1122
+Takes out: the run queue of a thread that was woken while its stack was out, where thread_swap_disable() had asked for it: it comes back in, unswappable, runnable and on no queue, and never runs.  No widen holds the window open for it: swap_disable's second thread has to wake it before it is in, by itself.
+Run: --entry 25 600 -smp 4
+Expect: swap_disable: \[3\] WRONG — .*, and the woken waiter never ran
+
+diff --git a/uros/src/mach_kernel/kern/thread_swap.c b/uros/src/mach_kernel/kern/thread_swap.c
+index 640a91dad..dd982fcd6 100644
+--- a/uros/src/mach_kernel/kern/thread_swap.c
++++ b/uros/src/mach_kernel/kern/thread_swap.c
+@@ -402,7 +402,8 @@ void thread_doswapin(
+ 	thread_swapins++;
+ 
+ 	thread->state &= ~TH_SWAPPED_OUT;
+-	if (thread->state & TH_RUN)
++	if ((thread->state & TH_RUN) &&		/* 642-woken-as-it-comes-in-lost */
++	    thread->swap_state != TH_SW_UNSWAPPABLE)
+ 		thread_setrun(thread, TRUE, TAIL_Q); /* XXX or HEAD_Q */
+ 	thread_unlock(thread);
+ 	(void) splx(s);

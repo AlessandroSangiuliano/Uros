@@ -54,6 +54,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/wakee_test.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <cpu/smp.h>			/* real_ncpus */
@@ -213,6 +214,8 @@ wakee_test(void)
 
 	me = thread_bind_here();
 	wakee_test_cpu = me;
+	printf("wakee_test: starting: a thread named the wakee, another, and "
+	       "one of a higher priority bound to processor %d (#777)\n", me);
 	wakee = kernel_thread(kernel_task, wakee_test_wakee, (char *) 0);
 	other = kernel_thread(kernel_task, wakee_test_other, (char *) 0);
 	high = kernel_thread(kernel_task, wakee_test_high, (char *) 0);
@@ -220,8 +223,8 @@ wakee_test(void)
 	    !wakee_test_parked(wakee, hz) ||
 	    !wakee_test_parked(other, hz) ||
 	    !wakee_test_parked(high, hz)) {
-		printf("wakee_test: NOT ASKED — its threads did not all come "
-		       "to wait in %u s (#777)\n", WAKEE_TEST_WAIT_S);
+		bound_thread_never_ran("wakee_test", "one of its three threads",
+				       -1);
 		thread_bind(self, PROCESSOR_NULL);
 		return;
 	}
@@ -232,7 +235,7 @@ wakee_test(void)
 	was_pri = self->priority;
 	thread_set_own_priority(WAKEE_TEST_WAKER);
 
-	printf("wakee_test: starting: processor %d names a wakee, wakes another "
+	printf("wakee_test: processor %d names the wakee, wakes another "
 	       "thread, wakes the wakee, and leaves for a thread of higher "
 	       "priority bound there; its priority %d, raised from %d, the "
 	       "wakee's %d, the other's %d, the high one's %d to come (#777, "

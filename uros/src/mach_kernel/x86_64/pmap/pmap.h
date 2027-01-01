@@ -178,6 +178,7 @@ void pmap_destroy(pmap_t pmap);
  * zone element and prove nothing.
  */
 void pmap_boundary_probe_arm(void);
+void pmap_boundary_probe_report(void);
 
 /* #455: interior page-table frames alive right now.  See pmap.c. */
 extern unsigned pmap_table_frames_live;

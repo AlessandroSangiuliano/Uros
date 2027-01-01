@@ -303,6 +303,11 @@ static unsigned char	timer_owed[NCPUS];
  * `off' and what is counted with it are the processor's own, written with
  * interrupts off.  `seq' is odd while they change, due_tsc[] with them, for
  * whoever reads them from another processor (clock_event_ticks_skipped()).
+ *
+ * #1122: and how long it has gone without one while it was on.  `seen' is the
+ * TSC at its last tick, or as it came back, or as this processor's clock was
+ * set up; `missing' the points of the schedule that had gone by since then
+ * each time that it was stopped (clock_event_ticks_missing()).
  */
 struct tick_idle {
 	volatile uint32_t	seq;
@@ -310,6 +315,8 @@ struct tick_idle {
 	uint32_t		longer;	/* the last time, a tick or more */
 	volatile uint64_t	skipped; /* ticks, up to the last return */
 	uint64_t		stops;
+	volatile uint64_t	seen;
+	volatile uint64_t	missing;
 } __attribute__((aligned(64)));
 
 static struct tick_idle	tick_idle[NCPUS];
@@ -761,8 +768,12 @@ clock_event_init(uint8_t vector)
 void
 clock_event_setup_cpu(void)
 {
+	unsigned	cpu = cpu_number();
+
 	if (ops)
 		ops->setup(event_vector);
+	if (cpu < NCPUS)
+		tick_idle[cpu].seen = rdtsc();		/* #1122 */
 }
 
 int
@@ -1083,11 +1094,24 @@ burnin_handler(struct trap_frame *frame)
 	 */
 }
 
+/*
+ * #1122: and the rate is judged, half a second at a time.  It was printed and
+ * no more: a tick a fifth slow, 833 per mille, passed.  Not the whole of it
+ * against the TSC, as a host that does not run its guest for a while takes
+ * ticks from any clock -- the ones that go by while an interrupt waits are
+ * lost, on hardware too.  But a rate that is off is off in every half second,
+ * and what the host does is not: so one of them within a tenth is enough.
+ */
+#define BURNIN_HALF(ticks)	((ticks) / 2)
+#define BURNIN_OFF(half)	((half) / 10)
+
 void
 clock_event_burnin(unsigned seconds)
 {
-	uint64_t	t0, t1, expect, got;
+	uint64_t	t0, t1, expect, got, half, next;
 	unsigned long	want = (unsigned long) event_hz * seconds;
+	unsigned long	owed = BURNIN_HALF(event_hz), counted = 0;
+	unsigned long	n, off, nearest = 0, least = ~0UL;
 	int		was_on = interrupts_enabled();
 
 	if (tsc_hz() == 0) {
@@ -1118,9 +1142,20 @@ clock_event_burnin(unsigned seconds)
 	 */
 	__asm__ __volatile__("sti");
 	expect = tsc_hz() * (uint64_t) seconds;
+	half = next = tsc_hz() / 2;
 	do {
 		cpu_pause();
 		t1 = rdtsc();
+		if (t1 - t0 >= next) {
+			n = burnin_ticks - counted;
+			counted += n;
+			next += half;
+			off = n > owed ? n - owed : owed - n;
+			if (off < least) {
+				least = off;
+				nearest = n;
+			}
+		}
 	} while (t1 - t0 < expect);
 	__asm__ __volatile__("cli");
 
@@ -1129,9 +1164,13 @@ clock_event_burnin(unsigned seconds)
 	got = burnin_ticks;
 
 	printf("clock_event: burn-in %s — %llu ticks in %u s, expected %lu "
-	       "(%llu per mille)\n",
+	       "(%llu per mille), and %lu of %lu in the half second nearest to "
+	       "its rate%s (#1122)\n",
 	       clock_event_name(), (unsigned long long) got, seconds, want,
-	       (unsigned long long) (want ? (got * 1000ULL) / want : 0));
+	       (unsigned long long) (want ? (got * 1000ULL) / want : 0),
+	       nearest, owed, least <= BURNIN_OFF(owed) ? "" :
+	       " -- WRONG: the tick does not keep the rate that it is asked "
+	       "for, by the TSC");
 
 	/*
 	 * #598: and under remapping a timer that never fired is first a
@@ -1323,7 +1362,28 @@ clock_selftest(unsigned cpu)
  * count whose base nobody took again does, for half of the time, and so does
  * everybody who would say so.  Not judged on the tick, which is what the
  * window counts.
+ *
+ * 🔴 AND A CLOCK THAT STOPPED IS SAID BEFORE A WINDOW CLOSES (#1122).  They
+ * close a second, eleven and seventy-one after the first tick, and the first
+ * is not judged by its count: a boot that ends sooner than eleven seconds, or
+ * between two closes, was judged by nobody, and one in five of a sweep's was
+ * such a boot.  And since a processor with nothing to run skips its ticks, one
+ * that idles for most of a window holds more than half of them with a clock
+ * that is dead.  So the points of its schedule that went by while its tick was
+ * on, with no tick at them and none since that came late for them, are counted
+ * for each processor (clock_event_ticks_missing()), and judged since boot: as a
+ * window closes, in each report of the quiet census, which says what the window
+ * now open has held, and as a machine that is asked to halt does.
+ *
+ * Judged from TICKS_GONE on.  A tick that comes late accounts for the ones it
+ * stood for, but one that has not come yet does not: a host that has other work
+ * holds a processor for a second and more -- 1.9 s at the most in nine thousand
+ * boots of ours, on a machine that ran eight at a time.  And that is why the
+ * first window's count is not judged: in one boot of a hundred there half of a
+ * processor's first second went by so.
  */
+#define TICKS_GONE	(3 * event_hz)
+
 static struct {
 	int		open;
 	unsigned	index;
@@ -1344,6 +1404,23 @@ static struct {
 static volatile int	tw_pending;
 static unsigned		tw_dropped;
 static unsigned		tw_next;	/* 0 its own line, c + 1 cpu c's */
+
+/*
+ * #1122: clock_event_ticks_missing(), and where it is a clock that stopped,
+ * again until two ticks later: a machine that has just gone on after it was
+ * held whole, by its host or in the debugger, has its ticks still to take.
+ */
+static uint64_t
+ticks_gone(unsigned cpu)
+{
+	uint64_t	n = clock_event_ticks_missing(cpu), t0 = rdtsc();
+
+	while (n >= TICKS_GONE && rdtsc() - t0 < 2 * tick_counts()) {
+		cpu_pause();
+		n = clock_event_ticks_missing(cpu);
+	}
+	return n;
+}
 
 static void
 tick_window_open(uint64_t now)
@@ -1471,6 +1548,7 @@ tick_window_say_cpu(unsigned c)
 	uint64_t	rate = tsc_hz();
 	uint64_t	t = tw_report.ticks[c];
 	uint64_t	skipped = tw_report.skipped[c];
+	uint64_t	gone = ticks_gone(c);
 	int		judged = 0;
 	int		wrong = 1;
 	uint64_t	permille = 0;
@@ -1518,8 +1596,10 @@ tick_window_say_cpu(unsigned c)
 	 * than half the ticks a window holds is not a rate that is off, it is a
 	 * clock that did not run -- ablations/593-unchecked.patch took every
 	 * processor to 6 per mille for 43 s at a time, and the run was reported
-	 * as passed, because nothing here said so.  Window 0 is not judged: it
-	 * opens before every processor has started to tick.
+	 * as passed, because nothing here said so.  Window 0 is not judged so:
+	 * it opens before every processor has started to tick, and is short
+	 * enough for a host to take half of it (#1122).  What is missing since
+	 * boot is judged as any window closes.
 	 */
 	if (judged && tw_report.index > 0 && tick_count[c] == 0)
 		put_s(&l, " -- WRONG: this processor is up and has never "
@@ -1527,7 +1607,12 @@ tick_window_say_cpu(unsigned c)
 	else if (judged && tw_report.index > 0 && permille < 500)
 		put_s(&l, " -- WRONG: fewer than half the ticks the window "
 			  "holds, the clock stopped (#593)");
-	else
+	else if (gone >= TICKS_GONE) {
+		put_s(&l, " -- WRONG: ");
+		put_u(&l, gone);
+		put_s(&l, " since boot never came with its tick on, the clock "
+			  "stopped (#1122)");
+	} else
 		wrong = 0;
 	/* #920: a verdict is drawn, a count is for the log */
 	printf_log_only_if(!wrong, "%s\n", l.b);
@@ -1570,6 +1655,78 @@ tick_window_piece(void)
 		handoff_publish(&tw_pending);
 	}
 	return 1;
+}
+
+/*
+ * #1122: what the window now open has held so far, on the processor that closes
+ * them, and the ticks that never came since boot, the most on any processor.  A
+ * second and more of those are in every boot of a development kernel:
+ * callout_test [7] has processor 1 lose its timer's interrupt, and found
+ * (#1061).
+ */
+void
+clock_event_missing_so_far(const char *who, int periodic)
+{
+	uint64_t	rate = tsc_hz(), most = 0, fewest = ~0ULL, open = 0, n;
+	unsigned	c, most_cpu = 0, few_cpu = 0, index = 0;
+	int		wrong;
+	struct line	l;
+
+	percpu_intr_disable();
+	if (cpu_number() == (unsigned) master_cpu && tw.open && rate != 0) {
+		index = tw.index;
+		open = rdtsc() - tw.tsc0;
+		for (c = 0; c < NCPUS; c++) {
+			if (!machine_slot[c].is_cpu || !machine_slot[c].running)
+				continue;
+			n = tick_count[c] - tw.ticks0[c] +
+			    clock_event_ticks_skipped(c) - tw.skipped0[c];
+			if (n < fewest) {
+				fewest = n;
+				few_cpu = c;
+			}
+		}
+	}
+	percpu_intr_enable();
+	for (c = 0; c < NCPUS; c++) {
+		if (!machine_slot[c].is_cpu || !machine_slot[c].running)
+			continue;
+		n = ticks_gone(c);
+		if (n > most) {
+			most = n;
+			most_cpu = c;
+		}
+	}
+	wrong = most >= TICKS_GONE;
+
+	line_start(&l);
+	put_s(&l, who);
+	if (open != 0 && fewest != ~0ULL) {
+		put_s(&l, "the tick's window ");
+		put_u(&l, index);
+		put_s(&l, ", ");
+		put_u(&l, open * 1000 / rate);
+		put_s(&l, " ms so far: ");
+		put_u(&l, fewest);
+		put_s(&l, " ticks taken or skipped at the fewest, cpu ");
+		put_u(&l, few_cpu);
+		put_s(&l, "'s; ");
+	}
+	put_s(&l, "ticks that never came since boot: ");
+	if (rate == 0) {
+		put_s(&l, "not counted, the TSC has no rate");
+	} else if (most == 0) {
+		put_s(&l, "none");
+	} else {
+		put_u(&l, most);
+		put_s(&l, " at the most, cpu ");
+		put_u(&l, most_cpu);
+		put_s(&l, "'s");
+	}
+	put_s(&l, " (#1122)");
+	if (wrong)
+		put_s(&l, " -- WRONG: with its tick on, its clock stopped");
+	printf_log_only_if(periodic && !wrong, "%s\n", l.b);
 }
 
 int
@@ -1875,8 +2032,10 @@ clock_event_tick(struct trap_frame *frame)
 	 * goes with the next writer or an idle processor's drain.
 	 */
 
-	if (cpu < NCPUS)
+	if (cpu < NCPUS) {
 		tick_count[cpu]++;
+		tick_idle[cpu].seen = rdtsc();		/* #1122 */
+	}
 	clock_selftest(cpu);
 	if (cpu == (unsigned) master_cpu)
 		tick_window_account();
@@ -2174,16 +2333,30 @@ tick_counts(void)
 	     + ((tick_ns % NS_PER_SEC) * rate) / NS_PER_SEC;
 }
 
+/* #1122: how many whole ticks lie between the two. */
+static uint64_t
+ticks_between(uint64_t from, uint64_t to)
+{
+	uint64_t	p = tick_counts();
+
+	return p != 0 && from != 0 && to > from ? (to - from) / p : 0;
+}
+
 /* tick_idle[] and the schedule it is counted from, for a reader elsewhere. */
 static void
 tick_idle_set(unsigned cpu, uint32_t off, uint64_t due, uint64_t skipped)
 {
 	struct tick_idle	*t = &tick_idle[cpu];
+	uint64_t		now = rdtsc();
 
 	t->seq++;
 	smp_wmb();
 	due_tsc[cpu] = due;
 	t->skipped += skipped;
+	if (off)
+		t->missing += ticks_between(t->seen, now);	/* #1122 */
+	else
+		t->seen = now;
 	t->off = off;
 	smp_wmb();
 	t->seq++;
@@ -2368,6 +2541,33 @@ clock_event_ticks_skipped(unsigned cpu)
 			n += (now - due) / p + 1;
 	}
 	return n;
+}
+
+/*
+ * #1122: and the ones that it was owed with its tick on and that never came: up
+ * to the last stop, and since its last tick.  One that comes late takes back
+ * the second part: it stands for those that went by as it waited.
+ */
+uint64_t
+clock_event_ticks_missing(unsigned cpu)
+{
+	uint64_t		n, seen;
+	uint32_t		seq, off;
+	struct tick_idle	*t;
+
+	if (cpu >= NCPUS)
+		return 0;
+	t = &tick_idle[cpu];
+	do {
+		while ((seq = t->seq) & 1)
+			cpu_pause();
+		smp_rmb();
+		n = t->missing;
+		off = t->off;
+		seen = t->seen;
+		smp_rmb();
+	} while (t->seq != seq);
+	return off ? n : n + ticks_between(seen, rdtsc());
 }
 
 /*

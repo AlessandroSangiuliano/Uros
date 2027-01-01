@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #463, #1122
+Takes out: the mask on what a return to ring 0 takes -- every AST that is pending, AST_APC among them, whose work is for the way back to ring 3.  Interrupts are off there and what an APC runs may sleep, so the kernel stops at the first one (#1212), long before ast_test has begun; until #490 it was a wait already asserted that it stopped at.
+Run: --entry 8 300 -smp 4
+Expect: panic\(cpu [0-9]+\): mutex_lock_assert_safe: thread 0x[0-9a-f]+ asks for a mutex, which it may sleep on, at preemption level 0 with interrupts off
+
+diff --git a/uros/src/mach_kernel/x86_64/trap/trap.c b/uros/src/mach_kernel/x86_64/trap/trap.c
+index 935ddd43d..6a509ec4d 100644
+--- a/uros/src/mach_kernel/x86_64/trap/trap.c
++++ b/uros/src/mach_kernel/x86_64/trap/trap.c
+@@ -1330,7 +1330,7 @@ trap_take_ast(struct trap_frame *frame)
+ 			return;
+ 		if (splget() != SPL0)
+ 			return;
+-		take = AST_KERNEL_SAFE;
++		take = AST_ALL;		/* 463-apc-in-ring-0 */
+ 	}
+ 
+ 	/*

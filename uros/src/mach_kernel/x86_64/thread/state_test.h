@@ -17,7 +17,14 @@
 #ifndef _X86_64_THREAD_STATE_TEST_H_
 #define _X86_64_THREAD_STATE_TEST_H_
 
+struct x86_64_thread_state;
+struct trap_frame;
+
 void	thread_state_dispatch_test(void);
+
+/* Each of the seventeen registers in its own place of the frame (#1122). */
+int	thread_state_is_frame(const struct x86_64_thread_state *s,
+			      const struct trap_frame *f);
 
 /*
  * The machine-independent entry points on top of it: thread_get_state() and

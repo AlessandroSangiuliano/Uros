@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1122
+Over: 1122-widen-a-thread-in-the-idle-window.patch
+Takes out: the ticks that found the processor running something from what an idle one's are judged by -- all that came are its own again, and a processor that had a thread for 400 ms of the window is said to tick with nothing to run
+Run: --entry 0 40 -smp 1
+Expect: time: cpu 0, .* -- WRONG, it ticks with nothing to run \(#1026\)
+
+diff --git a/uros/src/mach_kernel/x86_64/time/time_baseline.c b/uros/src/mach_kernel/x86_64/time/time_baseline.c
+index 405517cd1..43b633c00 100644
+--- a/uros/src/mach_kernel/x86_64/time/time_baseline.c
++++ b/uros/src/mach_kernel/x86_64/time/time_baseline.c
+@@ -336,7 +336,8 @@ tb_idle_window(uint64_t rate)
+ 		}
+ 		if (kept && ticks == 0)
+ 			put_s(&l, " -- WRONG, its own tick never came");
+-		else if (!kept && ticks > tb_busy(cpu) + TB_TICKS +
++		/* 1122-busy-ticks-taken-for-idle */
++		else if (!kept && ticks > TB_TICKS +
+ 			 2 * (total > ticks ? total - ticks : 0))
+ 			put_s(&l, " -- WRONG, it ticks with nothing to run "
+ 				  "(#1026)");

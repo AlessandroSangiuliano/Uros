@@ -56,6 +56,7 @@
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <slice.h>			/* machine_slice_counts */
 #include <time/tsc.h>
@@ -214,31 +215,52 @@ turn_wait(volatile int *v, natural_t ticks)
 	return TRUE;
 }
 
-static boolean_t
-turn_make(int me, void (*fn)(void))
-{
-	turn_parked[me] = turn_gone[me] = 0;
-	return kernel_thread(kernel_task, fn, (char *) 0) != THREAD_NULL &&
-	       turn_wait(&turn_parked[me], TURN_WAIT);
-}
-
 static void
 turn_go(int me)
 {
 	thread_wakeup((event_t) &turn_event[me]);
 }
 
-/* An arm that cannot be asked: said, and whoever parked for it sent home. */
+/* An arm that is over early: whoever parked for it is sent home. */
 static void
-turn_not_asked(int arm, const char *why)
+turn_send_home(void)
 {
 	int	i;
 
-	turn_unasked++;
-	printf("turn_test: [%d] NOT ASKED — %s (#1189)\n", arm, why);
 	turn_stop = turn_k_release = 1;
 	for (i = 0; i < TURN_N; i++)
 		turn_go(i);
+}
+
+/* One that cannot be asked, which is said. */
+static void
+turn_not_asked(int arm, const char *why)
+{
+	turn_unasked++;
+	printf("turn_test: [%d] NOT ASKED — %s (#1189)\n", arm, why);
+	turn_send_home();
+}
+
+/*
+ * A thread of an arm's, parked on this test's processor.  One that never ran
+ * there is WRONG (#1122), and the arm is over.
+ */
+static boolean_t
+turn_make(int me, void (*fn)(void))
+{
+	static const char *const names[TURN_N] = {
+		"H", "V", "W", "K", "B", "G", "P", "Q"
+	};
+
+	turn_parked[me] = turn_gone[me] = 0;
+	if (kernel_thread(kernel_task, fn, (char *) 0) != THREAD_NULL &&
+	    bound_thread_ran("turn_test", names[me],
+			     me == TURN_K || me == TURN_B ? -1 :
+			     turn_on->slot_num, &turn_parked[me]))
+		return TRUE;
+	turn_wrong++;
+	turn_send_home();
+	return FALSE;
 }
 
 /* [1] */
@@ -252,10 +274,8 @@ turn_equals(void)
 	int		woke = 0;
 
 	turn_stop = turn_h_runs = turn_w_woke = 0;
-	if (!turn_make(TURN_H, turn_h) || !turn_make(TURN_W, turn_w)) {
-		turn_not_asked(1, "H and W did not both park");
+	if (!turn_make(TURN_H, turn_h) || !turn_make(TURN_W, turn_w))
 		return;
-	}
 	turn_go(TURN_H);
 	turn_go(TURN_W);
 	if (!turn_wait(&turn_h_runs, TURN_WAIT)) {
@@ -267,10 +287,8 @@ turn_equals(void)
 		mutex_pause();
 	for (try = 0; try < TURN_TRIES && woke < 2; try++) {
 		turn_v_ran = 0;
-		if (!turn_make(TURN_V, turn_v)) {
-			turn_not_asked(1, "V did not park");
+		if (!turn_make(TURN_V, turn_v))
 			return;
-		}
 		woke = turn_w_woke;
 		ran = turn_h_ran;
 		t0 = rdtsc();
@@ -323,10 +341,8 @@ turn_beat(int set)
 
 	turn_k_set = set;
 	turn_k_holds = turn_k_release = turn_b_begun = turn_b_done = 0;
-	if (!turn_make(TURN_K, turn_k) || !turn_make(TURN_B, turn_b)) {
-		turn_not_asked(2, "K and B did not both park");
+	if (!turn_make(TURN_K, turn_k) || !turn_make(TURN_B, turn_b))
 		return;
-	}
 	turn_go(TURN_K);
 	if (!turn_wait(&turn_k_holds, TURN_WAIT)) {
 		turn_not_asked(2, "K did not have the mutex in ten seconds");
@@ -370,10 +386,8 @@ turn_scan_once(void)
 
 	turn_stop = turn_h_runs = 0;
 	turn_v_ran = 0;
-	if (!turn_make(TURN_H, turn_h) || !turn_make(TURN_V, turn_v)) {
-		turn_not_asked(3, "H and V did not both park");
+	if (!turn_make(TURN_H, turn_h) || !turn_make(TURN_V, turn_v))
 		return 1;
-	}
 	v = turn_v_thread;
 	turn_go(TURN_H);
 	(void) turn_wait(&turn_h_runs, TURN_WAIT);
@@ -474,10 +488,8 @@ turn_usage(void)
 	turn_g_done = 0;
 	turn_g_best = LPRI;
 	turn_g_most = 0;
-	if (!turn_make(TURN_G, turn_g)) {
-		turn_not_asked(4, "G did not park");
+	if (!turn_make(TURN_G, turn_g))
 		return;
-	}
 	pset_lock(&default_pset);
 	load = default_pset.sched_load;
 	default_pset.sched_load = TURN_LOAD * SCHED_SCALE;
@@ -583,14 +595,13 @@ turn_level(void)
 	for (round = 0; round < TURN_ROUNDS && !in_time; round++) {
 		turn_stop = 0;
 		turn_v_ran = turn_used[0] = turn_used[1] = 0;
-		if (hz == 0 || !turn_make(TURN_P, turn_p) ||
-		    !turn_make(TURN_Q, turn_q) ||
-		    !turn_make(TURN_V, turn_worse)) {
-			turn_not_asked(5, hz == 0 ?
-				       "no TSC rate to time a turn by" :
-				       "P, Q and V did not all park");
+		if (hz == 0) {
+			turn_not_asked(5, "no TSC rate to time a turn by");
 			return;
 		}
+		if (!turn_make(TURN_P, turn_p) || !turn_make(TURN_Q, turn_q) ||
+		    !turn_make(TURN_V, turn_worse))
+			return;
 		pset_lock(&default_pset);
 		load = default_pset.sched_load;
 		default_pset.sched_load = TURN_P_LOAD * SCHED_SCALE;

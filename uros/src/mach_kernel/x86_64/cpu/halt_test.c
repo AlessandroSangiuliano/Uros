@@ -33,6 +33,7 @@
 #include <kern/thread_swap.h>
 #include <mach/machine.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/halt_test.h>
 #include <cpu/regs.h>
 #include <cpu/spl.h>
@@ -139,9 +140,9 @@ double_panic_test_body(int me)
 		cpu_pause();
 	if (atomic_cmpxchg32(&dp_state, DP_WAITING, DP_GIVEN_UP) ==
 	    DP_WAITING) {
-		printf("double_panic: WRONG — the second panicker never ran on "
-		       "processor %d; if it runs now it parks (#599)\n",
-		       target->slot_num);
+		/* If it runs now it parks. */
+		bound_thread_never_ran("double_panic", "the second panicker",
+				       target->slot_num);
 		return;
 	}
 	if (!dp_probe_if) {

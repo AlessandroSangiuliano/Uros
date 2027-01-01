@@ -38,6 +38,7 @@
 #include <mach/policy.h>
 #include <mach/mach_host_server.h>	/* thread_set_policy */
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/rr_resume_test.h>
 
@@ -174,21 +175,21 @@ rr_resume_test(void)
 		return;
 	}
 
+	printf("rr_resume_test: starting: A then B, RR at %d with a %u ms "
+	       "quantum, and H at %d on a %u ms timer, on one processor "
+	       "(#787)\n", rr_pri, RR_RESUME_QUANTUM_MS,
+	       BASEPRI_SYSTEM, RR_RESUME_H_MS);
 	a = kernel_thread(kernel_task, rr_resume_a, (char *) 0);
 	b = kernel_thread(kernel_task, rr_resume_b, (char *) 0);
 	if (a == THREAD_NULL || b == THREAD_NULL) {
 		printf("rr_resume_test: NOT ASKED — no RR thread (#787)\n");
 		return;
 	}
-	t0 = timeout_ticks;
-	while (!(rr_parked[RR_A] && rr_parked[RR_B]) &&
-	       timeout_ticks - t0 < RR_RESUME_WAIT)
-		mutex_pause();
-	if (!(rr_parked[RR_A] && rr_parked[RR_B])) {
-		printf("rr_resume_test: WRONG — A and B did not park in %u "
-		       "ticks (#787)\n", RR_RESUME_WAIT);
+	if (!bound_thread_ran("rr_resume_test", "A", master_cpu,
+			      &rr_parked[RR_A]) ||
+	    !bound_thread_ran("rr_resume_test", "B", master_cpu,
+			      &rr_parked[RR_B]))
 		return;
-	}
 	kra = rr_resume_make_rr(a);
 	krb = rr_resume_make_rr(b);
 	if (kra != KERN_SUCCESS || krb != KERN_SUCCESS) {
@@ -199,11 +200,6 @@ rr_resume_test(void)
 		thread_wakeup((event_t) &rr_go_event[RR_B]);
 		return;
 	}
-
-	printf("rr_resume_test: starting: A then B, RR at %d with a %u ms "
-	       "quantum, and H at %d on a %u ms timer, on one processor "
-	       "(#787)\n", rr_pri, RR_RESUME_QUANTUM_MS,
-	       BASEPRI_SYSTEM, RR_RESUME_H_MS);
 
 	/* A first, then B: A runs and B waits behind it at one priority. */
 	thread_wakeup((event_t) &rr_go_event[RR_A]);

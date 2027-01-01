@@ -960,16 +960,17 @@ static void bench_remove_race(void)
  *
  * Three processors.  C holds the space and stores to the page, so its TLB has
  * the entry.  A removes the mapping with pmap_remove().  B waits until the
- * entry is gone from the tables, counts the round as raced if it is, and calls
- * pmap_page_protect(VM_PROT_NONE); the moment that returns, C stores again,
- * under an expected fault.  A store that goes through is a translation that
- * outlived the call that said there was none.
+ * entry is gone from the tables and calls pmap_page_protect(VM_PROT_NONE); the
+ * moment that returns, C stores again, under an expected fault.  A store that
+ * goes through is a translation that outlived the call that said there was
+ * none.
  *
- * The window is a few instructions wide.  ablations/811-widen-flush.patch
- * holds the winner between its exchange and its flush for long enough that B
- * lands in it every round; without it a raced round may still find the winner
- * flushed, so this arm can only fail, never pass, on its own -- the line says
- * which.
+ * The window ends with A's flush, before pmap_remove() returns: a round has met
+ * it if B's call began with A's not back yet (#1122).  Every round used to be
+ * counted, as the entry is gone from the tables in each of them by the time
+ * that B calls, whether A had flushed it by then or not.  ablations/
+ * 811-widen-flush.patch holds the winner between its exchange and its flush for
+ * long enough that B lands in it every round.
  *
  * C takes the space once a round and checks after each store that it still
  * holds it.  A thread switched out comes back on its task's space, and its
@@ -987,6 +988,7 @@ static pmap_t		lost_pmap;
 static uint64_t		lost_pa;
 static volatile int	lost_round;	/* the round A has mapped */
 static volatile int	lost_loaded;	/* the round C holds the entry for */
+static volatile int	lost_removed;	/* the round A's removal is over */
 static volatile int	lost_returned;	/* the round B's call has returned */
 static volatile int	lost_probed;	/* the round C stored again */
 static volatile int	lost_done;
@@ -1070,7 +1072,7 @@ static void lost_protector(void)	/* B */
 		for (k = 0; k < LOST_SPIN && pmap_extract(lost_pmap, LOST_VA) != 0;
 		     k++)
 			cpu_pause();
-		if (pmap_extract(lost_pmap, LOST_VA) == 0)
+		if (pmap_extract(lost_pmap, LOST_VA) == 0 && lost_removed != r)
 			lost_raced++;
 		pmap_page_protect(lost_pa, LOST_PROT(r));
 		lost_returned = r;
@@ -1090,6 +1092,7 @@ static void lost_remover(void)		/* A */
 		while (lost_loaded != r)
 			cpu_pause();
 		pmap_remove(lost_pmap, LOST_VA, LOST_VA + PAGE_SIZE_4K);
+		lost_removed = r;
 		while (lost_probed != r)
 			cpu_pause();
 		lost_rounds++;
@@ -1123,7 +1126,8 @@ static void bench_lost_race_flushes(void)
 		       "no frame -- WRONG\n");
 		return;
 	}
-	lost_round = lost_loaded = lost_returned = lost_probed = lost_done = 0;
+	lost_round = lost_loaded = lost_removed = lost_returned = 0;
+	lost_probed = lost_done = 0;
 	lost_rounds = lost_raced = lost_unloaded = lost_void = 0;
 	lost_stale_none = lost_stale_read = 0;
 
@@ -1148,7 +1152,8 @@ static void bench_lost_race_flushes(void)
 	}
 
 	printf("pmap_bench: a remover that lost the race, %u rounds on three "
-	       "processors: raced %u, void %u, a store after "
+	       "processors: %u met the winner before its flush, void %u, a "
+	       "store after "
 	       "pmap_page_protect() returned went through %u times after "
 	       "VM_PROT_NONE and %u after VM_PROT_READ, the entry not loaded "
 	       "%u -- %s\n",
@@ -1162,8 +1167,8 @@ static void bench_lost_race_flushes(void)
 	       ? "the holder was switched out of every round: no answer, "
 		 "this tests nothing -- WRONG"
 	       : lost_raced == 0
-	       ? "it never raced: without the widen the window is a few "
-		 "instructions, and this tests nothing"
+	       ? "it never raced: the window is a few instructions, and this "
+		 "tests nothing -- NOT ASKED"
 	       : "no translation outlived the call");
 
 	pmap_destroy(lost_pmap);

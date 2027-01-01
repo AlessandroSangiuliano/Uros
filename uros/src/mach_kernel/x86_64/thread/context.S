@@ -8,6 +8,8 @@
  * <thread/context.h>; this is the shape it takes.
  */
 
+#include <x86_64/thread/vector_image.h>
+
 	.section .text
 	.code64
 
@@ -209,14 +211,14 @@ context_probe:
 	ret
 
 /*
- * fpu_probe(self, other, pattern, rounds) — the same experiment for the
+ * fpu_probe(self, other, image, rounds, avx) — the same experiment for the
  * register file the switch does *not* save by ordinary means.
  *
- * Sixteen vector registers, each given this thread's pattern, checked after
- * every switch by what differs.  The same criterion as the general-purpose
- * probe above, and for the same reason: a register restored as zero has to
- * be as visible as one restored wrong, and folding the values together
- * cannot see that.
+ * Sixteen vector registers, whole, each given its part of this thread's image
+ * (vector_image.h), checked after the last switch by what differs.  The same
+ * criterion as the general-purpose probe above, and for the same reason: a
+ * register restored as zero has to be as visible as one restored wrong, and
+ * folding the values together cannot see that.
  *
  * Necessarily assembly.  The kernel is compiled without SSE — deliberately,
  * so that it never dirties state it is holding for someone else — so this
@@ -233,28 +235,14 @@ fpu_probe:
 	pushq	%r14
 	pushq	%r15
 
-	subq	$40, %rsp
+	subq	$72, %rsp		/* the last 40: one read back, and 8 */
 	movq	%rdi, 0(%rsp)		/* self    */
 	movq	%rsi, 8(%rsp)		/* other   */
 	movl	%ecx, 16(%rsp)		/* rounds  */
-	movq	%rdx, 24(%rsp)		/* pattern */
+	movl	%r8d, 20(%rsp)		/* avx     */
+	movq	%rdx, 24(%rsp)		/* image   */
 
-	movq	%rdx, %xmm0
-	movq	%rdx, %xmm1
-	movq	%rdx, %xmm2
-	movq	%rdx, %xmm3
-	movq	%rdx, %xmm4
-	movq	%rdx, %xmm5
-	movq	%rdx, %xmm6
-	movq	%rdx, %xmm7
-	movq	%rdx, %xmm8
-	movq	%rdx, %xmm9
-	movq	%rdx, %xmm10
-	movq	%rdx, %xmm11
-	movq	%rdx, %xmm12
-	movq	%rdx, %xmm13
-	movq	%rdx, %xmm14
-	movq	%rdx, %xmm15
+	VECTOR_IMAGE_LOAD %rdx, %r8d
 
 1:
 	movq	0(%rsp), %rdi
@@ -268,32 +256,11 @@ fpu_probe:
 
 	/* What differs, folded: zero means all sixteen came back. */
 	movq	24(%rsp), %rcx
+	movl	20(%rsp), %edx
 	xorq	%rax, %rax
+	VECTOR_IMAGE_DIFF %rcx, %edx, 32, %rax, %r8
 
-	.macro XMMCHK reg
-	movq	\reg, %rdx
-	xorq	%rcx, %rdx
-	orq	%rdx, %rax
-	.endm
-
-	XMMCHK %xmm0
-	XMMCHK %xmm1
-	XMMCHK %xmm2
-	XMMCHK %xmm3
-	XMMCHK %xmm4
-	XMMCHK %xmm5
-	XMMCHK %xmm6
-	XMMCHK %xmm7
-	XMMCHK %xmm8
-	XMMCHK %xmm9
-	XMMCHK %xmm10
-	XMMCHK %xmm11
-	XMMCHK %xmm12
-	XMMCHK %xmm13
-	XMMCHK %xmm14
-	XMMCHK %xmm15
-
-	addq	$40, %rsp
+	addq	$72, %rsp
 	popq	%r15
 	popq	%r14
 	popq	%r13

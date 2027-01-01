@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #408, #1122
+Takes out: two registers' own places in a thread's state -- R12 is read from R13's in the trap frame and R13 from R12's, and both are written back so.  What is read and written again comes back where it was, and a round trip says that nothing changed: whoever reads one of the two is told the other.
+Run: --entry 14 900 -smp 4
+Expect: and not each to its own place in the frame — WRONG \(#1122\)
+Expect: state_test: WRONG
+
+diff --git a/uros/src/mach_kernel/x86_64/thread/state.c b/uros/src/mach_kernel/x86_64/thread/state.c
+index 23fd6e49c..1a80e9060 100644
+--- a/uros/src/mach_kernel/x86_64/thread/state.c
++++ b/uros/src/mach_kernel/x86_64/thread/state.c
+@@ -33,8 +33,8 @@ void thread_state_from_frame(const struct trap_frame *frame,
+ 	state->r9  = frame->r9;
+ 	state->r10 = frame->r10;
+ 	state->r11 = frame->r11;
+-	state->r12 = frame->r12;
+-	state->r13 = frame->r13;
++	state->r12 = frame->r13;	/* 408-registers-change-places */
++	state->r13 = frame->r12;
+ 	state->r14 = frame->r14;
+ 	state->r15 = frame->r15;
+ 
+@@ -169,8 +169,8 @@ int thread_state_to_frame(const struct x86_64_thread_state *state,
+ 	frame->r9  = state->r9;
+ 	frame->r10 = state->r10;
+ 	frame->r11 = state->r11;
+-	frame->r12 = state->r12;
+-	frame->r13 = state->r13;
++	frame->r12 = state->r13;	/* 408-registers-change-places */
++	frame->r13 = state->r12;
+ 	frame->r14 = state->r14;
+ 	frame->r15 = state->r15;
+ 

@@ -101,6 +101,7 @@ static unsigned		pmap_pool_high_water;
  */
 static pmap_t		pmap_boundary_probe = PMAP_NULL;
 static unsigned		pmap_pool_frees;
+static pmap_t	pmap_boundary_slot = PMAP_NULL;	/* #1122: once destroyed */
 
 static boolean_t	pmap_from_pool(pmap_t pmap);
 
@@ -221,34 +222,20 @@ pmap_init(void)
 	 */
 	if (pmap_boundary_probe != PMAP_NULL) {
 		pmap_t	 probe = pmap_boundary_probe;
-		unsigned frees  = pmap_pool_frees;
-		boolean_t pooled = pmap_from_pool(probe);
-
-		pmap_boundary_probe = PMAP_NULL;
-		pmap_destroy(probe);
 
 		/*
-		 * ⚠️ THE FREE IS NO LONGER SYNCHRONOUS (#566), so this can no
-		 * longer count it here.  pmap_destroy() queues the struct and
-		 * returns; pmap_pool_frees is incremented when the callback
-		 * runs, which is after a grace period and after there is an
-		 * idle loop to run it in -- neither of which exists yet at
-		 * pmap_init() time.
-		 *
-		 * What is still checkable here, and is the half this probe was
-		 * about, is which ALLOCATOR the space belongs to: the question
-		 * was whether a pmap made before the zone opened goes back to
-		 * the pool rather than to the zone, and pmap_from_pool()
-		 * answers it from the address.  The count that used to stand in
-		 * for it is reported by quiet_census once the queue drains.
+		 * ⚠️ THE FREE IS NO LONGER SYNCHRONOUS (#566): pmap_destroy()
+		 * queues the struct and returns, and pmap_free() runs from the
+		 * callback, after a grace period and once there is an idle loop
+		 * or a tick to run it in, neither of which exists yet.  So
+		 * which allocator the space goes back to is asked later, once
+		 * it has gone (pmap_boundary_probe_report()).  It was answered
+		 * here from the probe's address, before the destroy: "pool",
+		 * whatever pmap_free() did with it (#1122).
 		 */
-		printf("pmap: a space made before the zone went back to the "
-		       "%s after it -- %s\n",
-		       pooled ? "pool" : "zone",
-		       pooled
-		       ? "the allocators are told apart across the boundary"
-		       : "WRONG");
-		(void) frees;
+		pmap_boundary_slot = probe;
+		pmap_boundary_probe = PMAP_NULL;
+		pmap_destroy(probe);
 	}
 
 	pmap_initialized = 1;
@@ -264,6 +251,29 @@ pmap_boundary_probe_arm(void)
 {
 	if (pmap_boundary_probe == PMAP_NULL)
 		pmap_boundary_probe = pmap_create(0);
+}
+
+/*
+ * #1122: where it went.  pmap_destroy() leaves a slot's count at -1 and
+ * pmap_free() writes 0 in it, in the pool's branch alone, and nobody is given a
+ * slot once the zone is open.  Thread context, with the processors up: its
+ * grace period ends then, in far less than the two seconds given to it.
+ */
+void
+pmap_boundary_probe_report(void)
+{
+	volatile int	*count;
+	int		waits;
+
+	if (pmap_boundary_slot == PMAP_NULL)
+		return;			/* none was made */
+	count = (volatile int *) &pmap_boundary_slot->ref_count;
+	for (waits = 0; waits < 200 && *count != 0; waits++)
+		tick_pause();
+	printf("pmap: a space made before the zone and freed once it was open "
+	       "%s, %u of the pool's freed so far (#456)\n", *count == 0 ?
+	       "went back to the pool" : "never went back to the pool that it "
+	       "came from -- WRONG", pmap_pool_frees);
 }
 
 /*
@@ -435,10 +445,9 @@ static void pmap_free(pmap_t pmap)
 {
 	/*
 	 * A pool slot is freed by having no references -- there is nowhere to
-	 * return it to.  ref_count is already zero on the path from
-	 * pmap_destroy(); it is set here as well because pmap_create()'s error
-	 * path frees a pmap it never finished, and that one still holds
-	 * whatever the slot had.
+	 * return it to.  pmap_destroy() leaves the count at -1, for the grace
+	 * period that comes before this (#566), and pmap_create()'s error path
+	 * frees a pmap it never finished, with whatever the slot had.
 	 */
 	if (pmap_from_pool(pmap)) {
 		pmap->ref_count = 0;

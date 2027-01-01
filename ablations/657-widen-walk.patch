@@ -5,7 +5,7 @@ Run: --entry 35 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/census_test.c b/uros/src/mach_kernel/x86_64/cpu/census_test.c
-index b8ebcb66c..c606e9e69 100644
+index 80accb8db..80e6f3f7d 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/census_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/census_test.c
 @@ -80,6 +80,8 @@
@@ -17,7 +17,7 @@ index b8ebcb66c..c606e9e69 100644
  static int		census_test_event;	/* the victims sleep on it */
  static volatile uint32_t census_test_waiting;	/* victims asleep, or about to be */
  static volatile uint32_t census_test_ending;	/* victims woken and ending */
-@@ -198,6 +200,13 @@ census_test(void)
+@@ -208,9 +210,17 @@ census_test(void)
  		return;
  	}
  
@@ -29,10 +29,6 @@ index b8ebcb66c..c606e9e69 100644
 +	zfree_clear = TRUE;
 +
  	if (ending)
- 		printf("census_test: starting: %u threads asleep, woken now while "
- 		       "processor %d walks the census, and %u asleep on a mutex "
-@@ -210,6 +219,7 @@ census_test(void)
- 	if (ending)
  		thread_wakeup((event_t) &census_test_event);
  	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);
 +	zfree_clear = FALSE;	/* ablations/657-widen-walk.patch: the walk only */
@@ -40,7 +36,7 @@ index b8ebcb66c..c606e9e69 100644
  	census_test_release();
  
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
-index c97020b62..d7a819ea9 100644
+index 5234b1c97..6362acd9e 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 @@ -425,6 +425,8 @@ census_state(int state)
@@ -52,7 +48,7 @@ index c97020b62..d7a819ea9 100644
  static boolean_t
  census_readable(const void *p, size_t len)
  {
-@@ -584,6 +586,13 @@ census_threads(int next)
+@@ -585,6 +587,13 @@ census_threads(int next)
  
  		if (next && th->census_listed)
  			continue;

@@ -675,31 +675,42 @@ ast_vector_check(void)
  *
  * #1027: a tick, and not the first thing to come: another processor's message
  * can come before it, and a tick that acknowledged again was not asked about.
+ * Nor the first interrupt of the timer's (#1122): it comes for a callout too,
+ * and for the end of a slice, whose handler answers for itself, and under TCG
+ * it was one of those in every boot.  Which of them it is the handler sees as
+ * it runs, by the clock: so the level is held for a tick's length and more, and
+ * the tick is due as it drops.
  * Where no tick comes to be held, whatever has been is looked at.
  */
 static void
 replay_ack_check(void)
 {
-	uint64_t	hz = tsc_hz(), t0, held0, acks, replays, spins;
-	int		had = interrupts_enabled(), held;
+	uint64_t	hz = tsc_hz(), t0, held0, acks, replays, spins, gone;
+	unsigned long	ticks;
+	int		had = interrupts_enabled(), held, me;
 	spl_t		old;
 
 	old = splhigh();
+	me = cpu_number();
 	held0 = spl_deferred_count();
 	t0 = rdtsc_ordered();
-	for (spins = 0; spl_pending_ticks() == 0; spins++) {
-		if (hz != 0 ? rdtsc_ordered() - t0 > hz / 10
-			    : spins > 400000000ULL)
+	for (spins = 0;; spins++) {
+		gone = rdtsc_ordered() - t0;
+		if (hz != 0 ? gone > hz / 10 : spins > 400000000ULL)
+			break;
+		if (spl_pending_ticks() != 0 && gone > hz / 1000 * 11)
 			break;
 		cpu_pause();
 	}
 	interrupts_disable();
+	ticks = clock_event_ticks(me);
 	held = spl_deferred_count() != held0;
 	acks = lapic_ack_count();
 	replays = spl_replayed_count();
 	splx(old);
 	acks = lapic_ack_count() - acks;
 	replays = spl_replayed_count() - replays;
+	ticks = clock_event_ticks(me) - ticks;
 	if (had)
 		interrupts_enable();
 
@@ -709,12 +720,14 @@ replay_ack_check(void)
 		       "(#748)\n");
 		return;
 	}
-	printf("startup: %u replayed after a hold at SPLHI, with %u "
-	       "acknowledgements added%s (#748)\n",
-	       (unsigned) replays, (unsigned) acks,
-	       acks == 0 && replays > 0
-	       ? " -- each was acknowledged once, when it was held"
-	       : " -- WRONG, a replayed handler acknowledged again");
+	printf("startup: %u replayed after a hold at SPLHI, %u of them the "
+	       "tick, with %u acknowledgements added%s (#748)\n",
+	       (unsigned) replays, (unsigned) ticks, (unsigned) acks,
+	       acks != 0 || replays == 0
+	       ? " -- WRONG, a replayed handler acknowledged again"
+	       : ticks == 0
+	       ? " -- NOT ASKED of a tick: none was due as the level dropped"
+	       : " -- each was acknowledged once, when it was held");
 }
 
 void
@@ -880,6 +893,13 @@ machine_processors_ready(void)
 		 * Here for the same two reasons, no driver having claimed one.
 		 */
 		reserved_region_check();
+
+		/*
+		 * #456, #1122: and the space that was made before there was a
+		 * zone and destroyed after it is back in the boot pool, now
+		 * that a grace period can end.
+		 */
+		pmap_boundary_probe_report();
 #endif	/* UROS_DEVELOPMENT */
 
 		/*
@@ -1364,6 +1384,9 @@ machine_processors_ready(void)
 	 * failure is otherwise invisible: a processor stuck before cpu_up() is a
 	 * processor nothing ever dispatches to, which on the console looks
 	 * exactly like a machine that has fewer processors.
+	 *
+	 * Of those that reported in: `want' is their count.  One that was woken
+	 * and never did is said where they are woken (boot_c.c, #1122).
 	 */
 	printf("startup: WRONG — %u of %u processors reached the scheduler; "
 	       "the rest were woken and never arrived (#461)\n", got, want);

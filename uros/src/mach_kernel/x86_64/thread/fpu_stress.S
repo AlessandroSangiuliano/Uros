@@ -20,12 +20,14 @@
  * never dirties state it is holding for somebody else, so these registers are
  * named nowhere else in the tree.
  *
- *	uint64_t fpu_stress(uint64_t pattern, volatile int *stop);
+ *	uint64_t fpu_stress(const uint64_t *image, volatile int *stop,
+ *			    int avx);
  *
- * Fills all sixteen vector registers with `pattern', then re-reads them until
- * `*stop' is set, and answers with the OR of everything that ever differed.
- * Zero means the state came back intact from every switch that happened in
- * between; any other value names, bit by bit, what came back wrong.
+ * Fills all sixteen vector registers from `image', whole (vector_image.h), then
+ * re-reads them until `*stop' is set, and answers with the OR of everything
+ * that ever differed.  Zero means the state came back intact from every switch
+ * that happened in between; any other value names, bit by bit, what came back
+ * wrong.
  *
  * ⚠️ It never reloads.  The registers are written ONCE, before the loop, so
  * every later read is asking the scheduler what it kept -- a reload inside the
@@ -36,31 +38,19 @@
  * "although" is the word that makes a test prove something else.
  */
 
+#include <x86_64/thread/vector_image.h>
+
 	.section .text
 	.globl	fpu_stress
 	.align	16
 fpu_stress:
-	movq	%rdi, %xmm0
-	movq	%rdi, %xmm1
-	movq	%rdi, %xmm2
-	movq	%rdi, %xmm3
-	movq	%rdi, %xmm4
-	movq	%rdi, %xmm5
-	movq	%rdi, %xmm6
-	movq	%rdi, %xmm7
-	movq	%rdi, %xmm8
-	movq	%rdi, %xmm9
-	movq	%rdi, %xmm10
-	movq	%rdi, %xmm11
-	movq	%rdi, %xmm12
-	movq	%rdi, %xmm13
-	movq	%rdi, %xmm14
-	movq	%rdi, %xmm15
+	subq	$32, %rsp		/* where a register is read back */
+	VECTOR_IMAGE_LOAD %rdi, %edx
 
 	xorq	%rax, %rax		/* everything that ever differed */
 
 	/*
-	 * Sixteen registers compared every turn, and each one OR'ed in
+	 * Sixteen registers compared every turn, and each word OR'ed in
 	 * separately.  Folding them together first -- summing, or XOR'ing the
 	 * lot into one word -- would let two wrong registers cancel, and would
 	 * make a register restored as zero look exactly like one restored
@@ -68,56 +58,10 @@ fpu_stress:
 	 * and for the same reason.
 	 */
 1:
-	movq	%xmm0, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm1, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm2, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm3, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm4, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm5, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm6, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm7, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm8, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm9, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm10, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm11, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm12, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm13, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm14, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
-	movq	%xmm15, %rdx
-	xorq	%rdi, %rdx
-	orq	%rdx, %rax
+	VECTOR_IMAGE_DIFF %rdi, %edx, 0, %rax, %r8
 
 	cmpl	$0, (%rsi)
 	je	1b
 
+	addq	$32, %rsp
 	ret

@@ -5,7 +5,7 @@ Run: --entry 0 600 -smp 4
 Premise: 748-widen: [1-9][0-9]* processors knocked between cpu_up\(\) and their first thread
 
 diff --git a/uros/src/mach_kernel/kern/startup.c b/uros/src/mach_kernel/kern/startup.c
-index edd7400b2..591c86f8c 100644
+index 9b388f594..4c4c52421 100644
 --- a/uros/src/mach_kernel/kern/startup.c
 +++ b/uros/src/mach_kernel/kern/startup.c
 @@ -189,6 +189,7 @@
@@ -16,7 +16,7 @@ index edd7400b2..591c86f8c 100644
  #include <cpus.h>
  #include <mach_host.h>
  #include <kernel_test.h>
-@@ -649,6 +650,29 @@ cpu_launch_first_thread(
+@@ -655,6 +656,29 @@ cpu_launch_first_thread(
  
  	cpu_up(mycpu);
  
@@ -47,11 +47,11 @@ index edd7400b2..591c86f8c 100644
  	 * Block all interrupts for choose_thread.
  	 */
 diff --git a/uros/src/mach_kernel/x86_64/cpu/startup.c b/uros/src/mach_kernel/x86_64/cpu/startup.c
-index 0e3fe998c..94ee5608b 100644
+index 1431916c4..aa336cb27 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/startup.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/startup.c
-@@ -676,6 +676,8 @@ ast_vector_check(void)
-  * can come before it, and a tick that acknowledged again was not asked about.
+@@ -682,6 +682,8 @@ ast_vector_check(void)
+  * the tick is due as it drops.
   * Where no tick comes to be held, whatever has been is looked at.
   */
 +volatile unsigned widen_748_knocked;	/* 748-widen */
@@ -59,7 +59,7 @@ index 0e3fe998c..94ee5608b 100644
  static void
  replay_ack_check(void)
  {
-@@ -812,6 +814,14 @@ machine_processors_ready(void)
+@@ -826,6 +828,14 @@ machine_processors_ready(void)
  			}
  		}
  
