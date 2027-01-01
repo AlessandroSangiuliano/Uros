@@ -228,6 +228,8 @@
 #include <kern/cpu_time.h>
 #include <kern/xpr.h>
 #include <kern/zalloc.h>
+#include <uros_development.h>
+#include <vm/cpm.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_init.h>
 #include <vm/vm_map.h>
@@ -590,6 +592,10 @@ start_kernel_threads(void)
 	/*
 	 *	Start the user bootstrap.
 	 */
+#if	UROS_DEVELOPMENT
+	cpm_test();		/* #821: pages side by side, and their map */
+#endif	/* UROS_DEVELOPMENT */
+
 	bootstrap_create();
 
 #if	XPR_DEBUG

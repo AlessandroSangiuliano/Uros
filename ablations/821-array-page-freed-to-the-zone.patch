@@ -1,0 +1,38 @@
+Kind: ablation
+Issue: #821
+Takes out: that a page's structure stands for the same page for good, as 821-structures-change-places does, with the zone of the fictitious pages as it is: it holds its own memory alone, and must refuse one of the array's.
+Run: --entry 14 900 -smp 4
+Expect: zfree: non-allocated memory in collectable zone
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..5c9d7201e 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -1463,10 +1463,23 @@ vm_page_make_real(
+ 	if (real_m == VM_PAGE_NULL)
+ 		return VM_PAGE_NULL;
+ 
+-	VM_PAGE_FREE(m);
+-	assert(real_m->busy);
+-	vm_page_insert(real_m, object, offset);
+-	return real_m;
++	(void) object;
++	(void) offset;
++	m->phys_addr = real_m->phys_addr;
++	m->fictitious = FALSE;
++
++	vm_page_lock_queues();
++	if (m->active)
++		vm_page_active_count++;
++	else if (m->inactive)
++		vm_page_inactive_count++;
++	vm_page_unlock_queues();
++
++	real_m->phys_addr = vm_page_fictitious_addr;
++	real_m->fictitious = TRUE;
++
++	vm_page_release_fictitious(real_m);
++	return m;
+ }
+ 
+ /*

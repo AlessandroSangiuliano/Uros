@@ -17,7 +17,7 @@
 #include <pmap/pte.h>
 
 /*
- * Usable regions, in the order they will be spent.  Sixteen is well past
+ * Usable regions, the lowest first: so they will be spent.  Sixteen is past
  * what any machine reports: the memory map is a handful of entries, not a
  * catalogue of pages.
  */
@@ -150,12 +150,20 @@ static uint64_t compute_low_water(uint32_t info_pa)
 
 static void add_region(uint64_t start, uint64_t stop)
 {
+	unsigned i;
+
 	if (start >= stop || nregions == BOOT_MAX_REGIONS)
 		return;
 
-	regions[nregions].next = start;
-	regions[nregions].end = stop;
-	nregions++;
+	/*
+	 * In the order of their addresses, whatever the loader's map is in:
+	 * the VM keeps its pages in that order (#821), and has few to move
+	 * where they come in it.
+	 */
+	for (i = nregions++; i > 0 && regions[i - 1].next > start; i--)
+		regions[i] = regions[i - 1];
+	regions[i].next = start;
+	regions[i].end = stop;
 	frames_total += (stop - start) / PAGE_SIZE_4K;
 }
 

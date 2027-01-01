@@ -1049,10 +1049,17 @@ vm_fault_page(
 				 *	pager.
 				 */
 
-				if (m->fictitious && !vm_page_convert(m)) {
-					VM_PAGE_FREE(m);
-					vm_fault_cleanup(object, first_m);
-					return(VM_FAULT_MEMORY_SHORTAGE);
+				if (m->fictitious) {
+					vm_page_t	real_m;
+
+					real_m = vm_page_make_real(m);
+					if (real_m == VM_PAGE_NULL) {
+						VM_PAGE_FREE(m);
+						vm_fault_cleanup(object,
+								 first_m);
+						return VM_FAULT_MEMORY_SHORTAGE;
+					}
+					m = real_m;
 				}
 			} else if (object->absent_count >
 						vm_object_absent_max) {
@@ -1431,10 +1438,15 @@ no_clustering:
 			assert(m->object == object);
 			first_m = VM_PAGE_NULL;
 
-			if (m->fictitious && !vm_page_convert(m)) {
-				VM_PAGE_FREE(m);
-				vm_fault_cleanup(object, VM_PAGE_NULL);
-				return(VM_FAULT_MEMORY_SHORTAGE);
+			if (m->fictitious) {
+				vm_page_t	real_m = vm_page_make_real(m);
+
+				if (real_m == VM_PAGE_NULL) {
+					VM_PAGE_FREE(m);
+					vm_fault_cleanup(object, VM_PAGE_NULL);
+					return(VM_FAULT_MEMORY_SHORTAGE);
+				}
+				m = real_m;
 			}
 
 			if (!no_zero_fill) {

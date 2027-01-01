@@ -1,0 +1,47 @@
+Kind: ablation
+Issue: #821
+Takes out: that a page's structure stands for the same page for good: a fictitious page that needs memory takes a real one's address, and the array's own structure goes to the zone of the fictitious ones, which takes what is not of its memory, as vm_page_convert() and the zone had it.  The first such page that is freed is not of the array, and has no bit: it is cpm_test's own, in every boot.  Of those that the faults make real only the first few are by a structure that is not of the array, since the zone hands out again what it has just been given, and in two boots of four none of those was freed (#975).
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[real\] a fictitious page gave its place in an object to page 0x[0-9a-f]+, which is there by a structure that is not its own -- WRONG \(#821\)
+Expect: vm_page_release: page 0x[0-9a-f]+ is freed by a structure that is not its own, 0x[0-9a-f]+ \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..f7f0f9cf3 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -882,6 +882,7 @@ vm_page_module_init(void)
+ 	 */
+ 	zone_change(vm_page_zone, Z_EXPAND, FALSE);
+ 	zone_change(vm_page_zone, Z_EXHAUST, TRUE);
++	zone_change(vm_page_zone, Z_FOREIGN, TRUE);
+ 
+ 	mutex_init(&vm_page_alloc_lock, ETAP_VM_PAGE_ALLOC);
+ }
+@@ -1463,10 +1464,23 @@ vm_page_make_real(
+ 	if (real_m == VM_PAGE_NULL)
+ 		return VM_PAGE_NULL;
+ 
+-	VM_PAGE_FREE(m);
+-	assert(real_m->busy);
+-	vm_page_insert(real_m, object, offset);
+-	return real_m;
++	(void) object;
++	(void) offset;
++	m->phys_addr = real_m->phys_addr;
++	m->fictitious = FALSE;
++
++	vm_page_lock_queues();
++	if (m->active)
++		vm_page_active_count++;
++	else if (m->inactive)
++		vm_page_inactive_count++;
++	vm_page_unlock_queues();
++
++	real_m->phys_addr = vm_page_fictitious_addr;
++	real_m->fictitious = TRUE;
++
++	vm_page_release_fictitious(real_m);
++	return m;
+ }
+ 
+ /*

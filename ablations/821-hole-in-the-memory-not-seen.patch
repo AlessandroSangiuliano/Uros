@@ -1,0 +1,28 @@
+Kind: ablation
+Issue: #821
+Takes out: the look at the addresses of a run's first and last page: two structures that follow each other in the array are taken for two pages side by side, and where the memory has a hole they are not.  A machine with less than some 3 GB has none, so it is asked of made-up memories.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[run\] [0-9]+ of [0-9]+ searches in [0-9]+ made-up memories say what trying every place says, [0-9]+ of them that there is one -- WRONG \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..a1b2f785b 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -2458,14 +2458,9 @@ vm_page_free_run(
+ 		if (first == below)
+ 			return count;		/* none is left */
+ 		last = first + npages - 1;
+-		if (pages[last].phys_addr - pages[first].phys_addr == span)
+-			return first;
+-
+-		/* A hole in the memory: on from the page after the last one. */
+-		for (first = last; pages[first].phys_addr ==
+-				   pages[first - 1].phys_addr + PAGE_SIZE;
+-		     first--)
+-			continue;
++		(void) last;
++		(void) span;
++		return first;
+ 	}
+ }
+ 
