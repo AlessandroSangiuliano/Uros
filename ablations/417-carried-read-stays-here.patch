@@ -3,7 +3,7 @@ Issue: #417
 Over: 417-widen-lent-past-the-reach.patch
 Takes out: the copy of what the disk read into the client's pages: the read is answered with success, and the pages hold what they held
 Run: --queue-root ahci --entry 88 300 -smp 4
-Expect: ext2: [^ ]+ holds no ext2 root this server can read \(rc=
+Expect: ext2: serial:UROS-ROOT holds no ext2 root this server can read \(rc=
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
 index 5e38a8b27..dcd182dbc 100644

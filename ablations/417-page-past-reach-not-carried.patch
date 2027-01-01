@@ -3,7 +3,7 @@ Issue: #417
 Over: 417-widen-lent-past-the-reach.patch
 Takes out: the way round for a page that a disk's controller does not reach: the client is refused, as it was, and nothing on such a disk is read
 Run: --queue-root ahci --entry 88 300 -smp 4
-Expect: ext2: [^ ]+ holds no ext2 root this server can read \(rc=
+Expect: ext2: serial:UROS-ROOT holds no ext2 root this server can read \(rc=
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
 index 5e38a8b27..410a49475 100644
