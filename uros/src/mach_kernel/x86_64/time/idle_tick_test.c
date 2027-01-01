@@ -15,7 +15,9 @@
  *     processor not the master's, which wakes every second for itself, lets
  *     every tick stop, queues a callback and sleeps until it has run,
  *     IT_GRACE_MS at most.  NOT ASKED with one processor, where a callback
- *     waits for nobody and is run at once.
+ *     waits for nobody and is run at once.  One that has not run by then may
+ *     still, or never: the head is this test's own, queued once a boot, and
+ *     the boot goes on without waiting for it (#975).
  *
  * [back] A thread that runs where the tick was stopped is found by ticks
  *     again, without which its turn has no end.  This thread sleeps IT_NAP_MS
@@ -223,8 +225,6 @@ it_grace(int cpu, uint64_t rate, int *ok)
 	       "stopped: %s %llu us on%s (#1026)\n", cpu, stopped, others,
 	       ran ? "it ran" : "it had not run", (unsigned long long) us,
 	       ran ? "" : " -- WRONG, its grace period does not end");
-	while (!it_ran)			/* the head is this test's own */
-		it_nap();
 	return 1;
 }
 

@@ -135,8 +135,13 @@ int cons_idle(int mycpu);
 int cons_idle_leave(int mycpu);
 
 #if	UROS_DEVELOPMENT
-/* The idle processor that is at it, or -1 (#849): idle_print_test's. */
+/*
+ * #849: the idle processor that is at it, or -1; and how many times processor
+ * `cpu' has gone to run a thread and left something that nobody was at.
+ * idle_print_test's.
+ */
 int cons_idle_who(void);
+uint32_t cons_idle_left_alone(int cpu);
 
 /*
  * #849: text put in the ring by a thread that does not hand it over, for the

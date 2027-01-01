@@ -21,18 +21,24 @@
  * [byte]  IP_LINES lines in the console's ring, that nobody has handed over.
  *
  * [left]  What [byte] left there is noted for the others as this processor goes
- *     to run the thread, or another is at it already, and it is handed over
- *     while the thread, which prints nothing, keeps its own: within IP_LEFT_MS.
- *     With no note they go on with it when one happens to wake up, within a
- *     second or so.  NOT ASKED with one processor.
+ *     to run the thread, and is handed over while that, which prints nothing,
+ *     keeps its processor: within IP_LEFT_MS.  With no note they go on with it
+ *     when one happens to wake up, within a second or so, and one that is awake
+ *     at once: so the note itself is asked for, counted where it is made.
+ *     None is due where another is at it as this one lets go, an idle processor
+ *     that is awake or a thread that prints, and the console counts the times
+ *     that nobody was: where it has not counted this one both are asked again,
+ *     a tick later, for that processor to be asleep by then.  NOT ASKED with
+ *     one processor, or where another was at it every time.
  *
  * [glyph] Rows of the screen marked as nobody knows them, to be painted whole,
  *     as many as take IP_PAINT_US at what a glyph has cost so far.  NOT ASKED
  *     with no framebuffer.
  *
- * An arm is asked again, IP_TRIES times, where another idle processor took it
- * up, or where all was gone when the callout came: with a clock that runs its
- * callouts at the tick alone, ten milliseconds may be more than it takes.
+ * An arm is asked again, IP_TRIES times at the most, where another idle
+ * processor took it up, or where all was gone when the callout came: with a
+ * clock that runs its callouts at the tick alone, ten milliseconds may be more
+ * than it takes.
  */
 #include <stdint.h>
 
@@ -42,6 +48,7 @@
 
 #include <kern/callout.h>
 #include <kern/cpu_number.h>
+#include <kern/lock.h>			/* tick_pause */
 #include <kern/misc_protos.h>		/* printf */
 #include <kern/processor.h>
 #include <kern/sched_prim.h>
@@ -58,7 +65,6 @@
 #define	IP_LOOK_US	100
 #define	IP_LOOKS	20000		/* two seconds of them */
 #define	IP_TRIES	5
-#define	IP_NOTED_US	2000
 #define	IP_LEFT_MS	2000
 #define	IP_PAINT_US	4000
 
@@ -70,6 +76,8 @@ static unsigned			ip_enough;	/* wake it at this much left */
 static unsigned			ip_looks;
 static volatile unsigned	ip_at_wake;
 static volatile uint32_t	ip_done;	/* by this processor's loop */
+static volatile uint32_t	ip_notes;	/* left on this processor */
+static volatile uint32_t	ip_alone;	/* left by it, nobody at it */
 static volatile int		ip_ours;	/* and it was at it */
 
 static uint64_t			ip_glyphs0;
@@ -100,6 +108,8 @@ ip_look(void *arg)
 	}
 	ip_at_wake = ip_left();
 	ip_done = machine_idle_pieces(ip_cpu);
+	ip_notes = machine_idle_notes(ip_cpu);
+	ip_alone = cons_idle_left_alone(ip_cpu);
 	ip_ours = cons_idle_who() == ip_cpu;
 	thread_wakeup((event_t) &ip_event);
 }
@@ -138,57 +148,61 @@ ip_queue_lines(void)
 	}
 }
 
-/* Whether the others know: a note for them, or one at it, or nothing left. */
-static int
-ip_noted(uint64_t rate)
+/* The microseconds that the ring takes to be empty, IP_LEFT_MS at the most. */
+static uint64_t
+ip_until_gone(uint64_t rate)
 {
 	uint64_t	t0 = rdtsc();
 
-	do {
-		if (machine_idle_noted() || cons_idle_who() >= 0 ||
-		    cons_queued() == 0)
-			return 1;
-	} while (rdtsc() - t0 < IP_NOTED_US * (rate / 1000000));
-	return 0;
+	while (cons_queued() != 0 && rdtsc() - t0 < IP_LEFT_MS * (rate / 1000))
+		cpu_pause();
+	return (rdtsc() - t0) / (rate / 1000000);
 }
 
 static int
 ip_byte(uint64_t rate, int others, int *asked)
 {
-	unsigned	try, whole = 0, more = 0;
-	uint64_t	t0, us;
-	int		noted, gone, passed;
+	unsigned	try, queued, did, whole = 0, left = 0, more = 0;
+	uint64_t	us = 0;
+	int		alone = 0, noted = 0, gone = 1, passed;
 
 	for (try = 0; try < IP_TRIES; try++) {
+		if (try != 0)
+			tick_pause();
 		ip_queue_lines();
-		whole = cons_queued();
-		if (ip_sleep_through(ip_bytes_left, whole, &more))
+		queued = cons_queued();
+		if (!ip_sleep_through(ip_bytes_left, queued, &did))
+			continue;
+		whole = queued;
+		left = ip_at_wake;
+		more = did;
+		if (!others || more > 1)
+			break;
+		alone = cons_idle_left_alone(ip_cpu) != ip_alone;
+		noted = machine_idle_notes(ip_cpu) != ip_notes;
+		us = ip_until_gone(rate);
+		gone = cons_queued() == 0;
+		if (alone || !gone)
 			break;
 	}
-	if (try == IP_TRIES) {
+	if (left == 0) {
 		printf("idle_print_test: [byte] NOT ASKED — in %u tries cpu "
 		       "%d was not handing over the lines when a callout "
 		       "looked, or had none left (#849)\n", IP_TRIES, ip_cpu);
 		return 0;
 	}
-	t0 = rdtsc();
-	noted = others && ip_noted(rate);
-	while (others && cons_queued() != 0 &&
-	       rdtsc() - t0 < IP_LEFT_MS * (rate / 1000))
-		cpu_pause();
-	us = (rdtsc() - t0) / (rate / 1000000);
-	gone = cons_queued() == 0;
-
 	passed = more <= 1;
 	(*asked)++;
 	printf("idle_print_test: [byte] cpu %d's idle loop was handing over %u "
 	       "bytes, %u of them left when a thread was handed to it, and did "
-	       "%u more before that ran%s (#849)\n", ip_cpu, whole, ip_at_wake,
-	       more, passed ? "" : " -- WRONG, it waited for them");
-	if (!others || !passed) {
+	       "%u more before that ran%s (#849)\n", ip_cpu, whole, left, more,
+	       passed ? "" : " -- WRONG, it waited for them");
+	if (!others || !passed || (!alone && gone)) {
 		printf("idle_print_test: [left] NOT ASKED — %s (#849)\n",
-		       others ? "[byte] left them to nobody" :
-		       "one processor: nobody else to hand them over");
+		       !others ? "one processor: nobody else to hand them "
+				 "over" :
+		       !passed ? "[byte] left them to nobody" :
+		       "another was at it each time that this one let go");
 		return passed;
 	}
 	(*asked)++;

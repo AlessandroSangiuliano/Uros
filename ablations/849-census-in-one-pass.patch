@@ -3,6 +3,8 @@ Issue: #849
 Takes out: the census's pieces, one a pass of the idle loop -- all of it is said in one, which is more than the console's ring holds, and the loop waits for the port to make room
 Run: --entry 43 300 -smp 4
 Expect: quiet_census: a thread handed to an idle processor waited .* -- WRONG, a thread waits for its printing
+Expect: reset: -b: 300 seconds since the scheduler started and the boot has not ended; restarting the machine
+Note: the second is the same defect at its worst.  A thread is handed to processor 0 while its loop looks for the deepest stack, which gives way to one and is asked again: the loop asks at once, the thread never runs, and the census never ends.  Two of four boots on OMEGA
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
 index ecf08980b..2def8b342 100644

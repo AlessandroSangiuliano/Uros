@@ -227,7 +227,8 @@ static struct idle_wakes idle_wakes[NCPUS];
  * #849: how a processor's idle loop looks for a thread to run while it does
  * something else: when it last looked, what it has done since, and the most and
  * the longest that it ever went without a look.  Written by that processor, but
- * for `given', which is whoever hands it a thread.
+ * for `given', which is whoever hands it a thread, and `notes', which threads
+ * and handlers leave there too (machine_idle_note()).
  */
 struct idle_look {
 	uint64_t		at;		/* 0: it runs a thread */
@@ -237,7 +238,8 @@ struct idle_look {
 	volatile uint64_t	given;		/* the thread it was handed */
 	uint64_t		waited;		/* the longest that it did */
 	uint32_t		done;		/* pieces, since boot */
-	uint8_t			pad[64 - 52];
+	volatile uint32_t	notes;		/* left there, since boot */
+	uint8_t			pad[64 - 56];
 } __attribute__((aligned(64)));
 
 _Static_assert(sizeof(struct idle_look) == 64,
@@ -459,6 +461,12 @@ uint32_t
 machine_idle_pieces(int cpu)
 {
 	return *(volatile uint32_t *) &idle_look[cpu].done;
+}
+
+uint32_t
+machine_idle_notes(int cpu)
+{
+	return idle_look[cpu].notes;
 }
 
 void
@@ -1047,6 +1055,10 @@ void
 machine_idle_note(void)
 {
 	idle_noted = 1;
+#if	UROS_DEVELOPMENT
+	/* A count: a thread moved meanwhile counts on the one it left. */
+	(void) atomic_add32(&idle_look[cpu_number_hint()].notes, 1);
+#endif
 }
 
 int
