@@ -196,8 +196,9 @@ target_link_libraries(bootstrap_server PRIVATE
   -Wl,--start-group
   libsa_fs
   # What the bundle has not (boot_files.c): i386's is on a disk, whose blocks
-  # libsa_fs reads through libblk, and x86-64's is a file under "/" (#968).
-  $<IF:$<STREQUAL:${UROS_TARGET_ARCH},i386>,libblk,libvfs$<SEMICOLON>libflipc2>
+  # libsa_fs reads through libblk, and x86-64's is a file under "/" (#968), by
+  # messages: with a channel it would keep one of the mount's few for good.
+  $<IF:$<STREQUAL:${UROS_TARGET_ARCH},i386>,libblk,libvfs-mach>
   libcap
   libgpu_console
   libnetname

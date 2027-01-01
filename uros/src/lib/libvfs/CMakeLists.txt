@@ -70,6 +70,26 @@ set_target_properties(libvfs PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
+# The same library for a server that reads a file now and then (#968).
+#
+# A channel is kept for as long as its client lives, and a mount's endpoint has
+# places for few: bootstrap, which reads a program or two from "/" as the boot
+# goes, had one of ext_server's four from then on.  This one has no channel, and
+# goes to the mount by messages.
+# ---------------------------------------------------------------------------
+add_library(libvfs-mach STATIC
+  libvfs.c
+  vfs_flipc_stub.c
+  ${VFS_USER_C}
+)
+add_dependencies(libvfs-mach mig_mach_public_headers)
+target_compile_options(libvfs-mach PRIVATE
+  $<TARGET_PROPERTY:libvfs,COMPILE_OPTIONS>)
+target_include_directories(libvfs-mach PUBLIC
+  $<TARGET_PROPERTY:libvfs,INTERFACE_INCLUDE_DIRECTORIES>)
+set_target_properties(libvfs-mach PROPERTIES OUTPUT_NAME "vfs-mach")
+
+# ---------------------------------------------------------------------------
 # PIC variant for the umbrella libc.so (#234 incr 2b).
 #
 # Two deliberate differences from the static libvfs:
@@ -165,6 +185,7 @@ endif()
 # from an empty directory could compile first and fail.
 if(TARGET libvfs)
   add_dependencies(libvfs pthread_impl_published)
+  add_dependencies(libvfs-mach pthread_impl_published)
 endif()
 if(TARGET libvfs-pic)
   add_dependencies(libvfs-pic pthread_impl_published)
