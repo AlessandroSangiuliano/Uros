@@ -241,6 +241,7 @@ enum {
 unsigned cons_drains(unsigned site);
 unsigned cons_backpressure(void);	/* writers that had to pay for room */
 unsigned cons_queued(void);		/* bytes in the ring right now */
+unsigned cons_ahead(void);		/* #849: written over some queued */
 uint64_t cons_wire_cycles(void);	/* cycles spent handing bytes over */
 unsigned cons_drains_in_interrupt(void);	/* #1147: deferred, in a handler */
 

@@ -13,7 +13,7 @@ Expect: final-copy-check: WRONG
 Note: how many processors find the word not set is chance: under TCG on OMEGA 10 boots of 16 were caught, and under KVM none of 16, where they come to it further apart.  The widen has two find it so in each.
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons_cost.c b/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
-index aa1a20ef3..92136770d 100644
+index 921d446ba..776e4b47a 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
 @@ -188,11 +188,7 @@ cons_cost_report(void)
@@ -44,10 +44,10 @@ index aa1a20ef3..92136770d 100644
  	report_printf("UrMach x86-64: console: [widen] %u processors found the "
  		      "word not set\n", cons_ring_past);
  
-@@ -356,7 +344,6 @@ cons_ring_report(void)
- 		      cons_drains(CONS_DRAIN_DEFERRED),
- 		      cons_drains(CONS_DRAIN_DOWN), cons_backpressure(),
- 		      cons_queued());
+@@ -360,7 +348,6 @@ cons_ring_report(void)
+ 		report_printf("UrMach x86-64: console: %u bytes went to the "
+ 			      "wire ahead of some that were queued -- WRONG, "
+ 			      "two lines are mixed (#849)\n", cons_ahead());
 -	cons_report_end();
  }
  
