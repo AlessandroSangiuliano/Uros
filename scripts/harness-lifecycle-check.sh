@@ -18,10 +18,16 @@
 #              while it ran leaves that lock where it is, and so does a tool,
 #              which leaves nothing of its own in /tmp all the same (#1016)
 #   refuse     with the lock held, run-x86_64.sh and every tool that shares the
-#              lock refuse, and none of them has made a disk first
+#              lock refuse, and none of them has made a disk first; and so do
+#              the shell ones, the debugger's seven and boot-log-disk-x86_64.sh,
+#              which took no lock (#1120): 2, saying it, and no image and no
+#              file made
 #   tools      each tool that shares the lock, sent TERM once its qemu is up,
 #              leaves neither its qemu, nor the lock, nor its files in /tmp,
 #              and one on run_lock.py says once that it was stopped (#1016)
+#   noqemu     the shell ones over a qemu that does not start exit 2, saying it
+#              with qemu's words, and not that the machine answered wrongly
+#              (#1120)
 #   endstop    a tool on run_lock.py that ended by itself, sent TERM while it
 #              gives its lock back, gives it back all the same and takes no
 #              signal: give_back()'s ignoring, the only guard there (#801,
@@ -120,9 +126,10 @@
 #              -J over a log with the lines it asks for, as it should be
 #              beside a harness that passed the boot and WRONG beside one that
 #              FAILED it.  Nothing is booted
-#   toolsdisk  the six tools that make a disk of their own exit 2, saying it,
-#              when make-disk-x86_64.sh cannot (#1120): each run with
-#              UROS_GRUB_I386_PC naming no GRUB, and nothing booted
+#   toolsdisk  the six tools that make a disk of their own, and
+#              run-x86_64.sh, exit 2, saying it, when make-disk-x86_64.sh
+#              cannot (#1120): each run with UROS_GRUB_I386_PC naming no
+#              GRUB, and nothing booted
 #   refstale   ablate.sh refuses a reference build whose cache disagrees with
 #              the preset (#1116): two references configured from this tree's
 #              preset, one with gpu_server off, nothing built; entry 74's
@@ -313,9 +320,15 @@
 #              a fixed tree that failed told apart, and a tree that did not
 #              build from a boot that could not be made (#975); nothing is
 #              booted
+#   screensays what fbcons-readback.py says of a screen (#1120), over a stand-in
+#              of a machine, scripts/standin-screen.py: a text that goes on to
+#              the next row is on it, for --expect, --once and --absent; what
+#              was asked, and held, is a pass where no row is long enough for
+#              the log; an answer is looked for after the typing; and an option
+#              that the run would not look at is refused; nothing is booted
 #
 # Each line ends PASS or WRONG; a check that could not be posed says NOT
-# ASKED.  The boots are entry 6's, which ends as soon as ring 3 has answered --
+# ASKED.  The boots are entry 6's, which halts once its own test has ended --
 # under KVM before a signal could come, so a run to be signalled or killed
 # boots with its guest paused (#801).  mtstop's boot is the merge test's own,
 # entry 1's, which it gives no -S.  jobfail boots nothing: its configure fails
@@ -350,7 +363,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -582,7 +595,30 @@ qemu_gone_before() {	# QEMU-PID CHECK: true, after saying so, if it has gone
 }
 images() {
 	stat -c '%i:%Y' "$BUILD/disk-x86_64.img" "$BUILD/disk-x86_64-ahci.img" \
-		"$BUILD/disk-x86_64-ahci2.img" 2>/dev/null | tr '\n' ' '
+		"$BUILD/disk-x86_64-ahci2.img" "$BUILD/uros-x86_64.iso" 2>/dev/null | tr '\n' ' '
+}
+# #1120: the shell tools that drive a qemu of their own, and the command of
+# each, its log -- boot-log-disk-x86_64.sh's directory -- at LEFT.
+SHTOOLS=(ddb-break.sh ddb-breakpoint.sh ddb-drive.sh ddb-objects.sh ddb-sleeper.sh
+	ddb-user-address.sh ddb-watchpoint.sh boot-log-disk-x86_64.sh)
+sh_tool() {	# NAME LEFT: into CMD
+	CMD=(env UROS_X86_64_LOG="$2" "$REPO/scripts/$1")
+	case $1 in
+	ddb-user-address.sh)		CMD+=("${KVM[@]}") ;;
+	boot-log-disk-x86_64.sh)	CMD+=(-o "$2" "${KVM[@]}") ;;
+	*)				CMD+=("$2") ;;
+	esac
+}
+# What it left there of any size: boot-log-disk-x86_64.sh's image and disks,
+# two hundred megabytes.  Its words stay.
+drop_images() {	# LEFT
+	[ ! -d "$1" ] || rm -f "$1"/*.img "$1"/*.iso "$1"/log-after-*
+}
+# A qemu that does not start, in front of the real one on PATH.
+no_qemu() {	# DIR
+	mkdir -p "$1"
+	printf '%s\n' '#!/bin/sh' 'echo "qemu-system-x86_64: a stand-in that starts no machine" >&2' 'exit 1' > "$1/qemu-system-x86_64"
+	chmod +x "$1/qemu-system-x86_64"
 }
 
 # ── bystander ─────────────────────────────────────────────────────────
@@ -729,30 +765,48 @@ if wanted refuse; then
 			say "refuse $name" "with the lock held it refused, the disk images untouched" PASS
 		fi
 	done
+	# Over a qemu that does not start, so that one which does not refuse
+	# ends at once.
+	no_qemu "$OUT/refuse-bin"
+	for name in "${SHTOOLS[@]}"; do
+		sh_tool "$name" "$OUT/refuse-$name.left"
+		before=$(images)
+		PATH="$OUT/refuse-bin:$PATH" timeout 120 "${CMD[@]}" > "$OUT/refuse-$name.out" 2>&1
+		rc=$?
+		after=$(images)
+		if [ "$rc" != 2 ] || ! grep -q 'refusing to interleave' "$OUT/refuse-$name.out"; then
+			say "refuse $name" "with the lock held it went on, and exited $rc: $(tail -n 1 "$OUT/refuse-$name.out" | cut -c1-150) ($OUT/refuse-$name.out)" WRONG
+		elif [ "$before" != "$after" ] || [ -e "$OUT/refuse-$name.left" ]; then
+			say "refuse $name" "with the lock held it refused, and had made its image or its files by then ($OUT/refuse-$name.left, inode:mtime $before -> $after)" WRONG
+		else
+			say "refuse $name" "with the lock held it refused, no image and no file made" PASS
+		fi
+		drop_images "$OUT/refuse-$name.left"
+	done
 	rmdir "$LOCK" && HOLDING=""
 fi
 
 # ── tools ─────────────────────────────────────────────────────────────
 if wanted tools; then
-	for t in "${TOOLS[@]:1}"; do
-		name=$(basename "${t%% *}")
+	stop_tool() {	# NAME COMMAND...
+		local name=$1
+		shift
 		tmp_mark
-		# shellcheck disable=SC2086
-		python3 "$REPO"/$t "${KVM[@]}" > "$OUT/tool-$name.out" 2>&1 &
+		"$@" > "$OUT/tool-$name.out" 2>&1 &
 		P=$!
 		STARTED+=("$P")
 		if ! q=$(first_qemu_of "$P"); then
 			wait "$P"
 			say "tool $name" "it never started its qemu (exit $?, $OUT/tool-$name.out)" "NOT ASKED"
 			tmp_left > /dev/null
-			continue
+			return
 		fi
 		sleep 2
 		if qemu_gone_before "$q" "tool $name"; then
 			ended_within "$P" 30 || kill -KILL "$P" 2>/dev/null
 			wait "$P" 2>/dev/null
 			tmp_left > /dev/null
-			continue
+			return
 		fi
 		kill -s TERM "$P"
 		went_on=""
@@ -766,6 +820,40 @@ if wanted tools; then
 		else
 			say "tool $name" "sent SIGTERM with its qemu (pid $q) up, it exited $rc, its qemu gone, the lock given back and nothing left in /tmp" PASS
 		fi
+	}
+	for t in "${TOOLS[@]:1}"; do
+		# shellcheck disable=SC2086
+		stop_tool "$(basename "${t%% *}")" python3 "$REPO"/$t "${KVM[@]}"
+	done
+	for t in "${SHTOOLS[@]}"; do
+		sh_tool "$t" "$OUT/tool-$t.left"
+		stop_tool "$t" "${CMD[@]}"
+		drop_images "$OUT/tool-$t.left"
+	done
+fi
+
+# ── noqemu ────────────────────────────────────────────────────────────
+# #1120: boot-log-disk-x86_64.sh read a qemu that did not start as a boot whose
+# lines were not there, WRONG three times over, and the debugger's scripts as a
+# kernel that had not stayed up, or a prompt that had not opened.  Each is given
+# one that says a line and exits 1.
+if wanted noqemu; then
+	no_qemu "$OUT/noqemu-bin"
+	for name in "${SHTOOLS[@]}"; do
+		sh_tool "$name" "$OUT/noqemu-$name.left"
+		tmp_mark
+		PATH="$OUT/noqemu-bin:$PATH" timeout 300 "${CMD[@]}" > "$OUT/noqemu-$name.out" 2>&1
+		rc=$?
+		left=$(tmp_left)
+		if [ "$rc" = 2 ] && [ -z "$left" ] &&
+		   grep -q 'qemu ended by itself, exit 1, and nothing was asked: qemu-system-x86_64: a stand-in' "$OUT/noqemu-$name.out"; then
+			say "noqemu $name" "over a qemu that does not start: exit 2, saying so" PASS
+		elif [ "$rc" = 2 ] && [ -z "$left" ]; then
+			say "noqemu $name" "it never came to its qemu: $(tail -n 1 "$OUT/noqemu-$name.out" | cut -c1-150) ($OUT/noqemu-$name.out)" "NOT ASKED"
+		else
+			say "noqemu $name" "over a qemu that does not start: exit $rc, $(tail -n 1 "$OUT/noqemu-$name.out" | cut -c1-150)$left ($OUT/noqemu-$name.out)" WRONG
+		fi
+		drop_images "$OUT/noqemu-$name.left"
 	done
 fi
 
@@ -2109,6 +2197,15 @@ if wanted toolsdisk; then
 			say "toolsdisk $t" "a disk make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|Error|Traceback' "$TD/$t.out" || echo 'nothing said') ($TD/$t.out)" WRONG
 		fi
 	done
+	# And the harness itself, whose status a sweep reads boot by boot: a full
+	# file system on omen had it say 1, "the kernel failed", of every boot.
+	UROS_GRUB_I386_PC="$TD/no-grub" "$REPO/scripts/run-x86_64.sh" --kvm --entry 14 5 > "$TD/run-x86_64.sh.out" 2>&1
+	trc=$?
+	if [ $trc = 2 ] && grep -q 'could not make the disks -- nothing was booted' "$TD/run-x86_64.sh.out"; then
+		say "toolsdisk run-x86_64.sh" "the disks make-disk-x86_64.sh could not make: exit 2, saying that nothing was booted" PASS
+	else
+		say "toolsdisk run-x86_64.sh" "the disks make-disk-x86_64.sh could not make: exit $trc, $(grep -m1 -E 'could not|nothing was booted' "$TD/run-x86_64.sh.out" || echo 'nothing said') ($TD/run-x86_64.sh.out)" WRONG
+	fi
 fi
 
 # ── refstale ──────────────────────────────────────────────────────────
@@ -4432,6 +4529,61 @@ if wanted sweepsays; then
 	nopremise|CAUGHT|NO PREMISE|4|1 CAUGHT, caught 1 of 1, beside a boot that could not be asked: the fixed tree did not show the premise *
 	nobuild|nobuild|not booted|3|3 not run: ablated: the tree does not build, see * (status 3)
 	norun|norun|PASSED|3|3 not run to its end, after 1 boot(s): ablated, tcg, boot 1: the harness could not run it (status 2), see * (status 3)
+	EOF
+fi
+
+# ── screensays ────────────────────────────────────────────────────────
+# #1120: what fbcons-readback.py says of a screen.  Its rules are about what a
+# screen has, which no kernel can be asked to show, so its machine is a
+# stand-in, standin-screen.py: a wire and a screen of 40 columns, each a file's.
+#   wraps     a text that begins on one row and ends on the next: --expect and
+#             --once find it, once;
+#   hidden    the same is on the screen for --absent, 1;
+#   held      a screen of short rows, none long enough to look for in the log:
+#             an --expect that holds is a pass, 0;
+#   unheld    and one that does not is said, 1;
+#   nothing   and with nothing asked, nothing was compared: 2;
+#   stale     what --then-wait-for looks for was on the wire before the typing,
+#             and nothing answers it: 2;
+#   answered  and with an answer, 0;
+#   dropped   options that the run would not look at: refused, 2.
+if wanted screensays; then
+	SC=$OUT/screensays
+	mkdir -p "$SC/bin"
+	ln -s "$REPO/scripts/standin-screen.py" "$SC/bin/qemu-system-x86_64"
+	: > "$SC/none.iso"
+	printf '%s\n' 'UrMach x86-64: a line on one row' \
+		'a line of the wire that is longer than its screen, and goes on to the next row' > "$SC/wire"
+	fold -w 40 "$SC/wire" > "$SC/screen"
+	printf '%s\n' 'ok 1' 'ok 2' > "$SC/short"
+	echo 'here is the answer' > "$SC/answer"
+	sc_long='longer than its screen, and goes'
+	while IFS='|' read -r n screen answer status want opts; do
+		opts=${opts//LONG/$sc_long}
+		IFS=, read -r -a sc_opts <<< "${opts//, /@}"
+		mkdir -p "$SC/$n"
+		PATH="$SC/bin:$PATH" STANDIN_WIRE="$SC/wire" STANDIN_SCREEN="$SC/$screen" \
+			STANDIN_ANSWER="${answer:+$SC/$answer}" \
+			"$REPO/scripts/fbcons-readback.py" --build "$BUILD" --cdrom "$SC/none.iso" --out "$SC/$n" \
+			--wait-for 'UrMach x86-64: a line' --budget 5 "${sc_opts[@]//@/, }" > "$SC/$n.out" 2>&1
+		src=$?
+		if [ $src = "$status" ] && grep -qF -- "$want" "$SC/$n.out"; then
+			say "screensays $n" "${sc_opts[*]//@/, }: exit $src, \"$want\"" PASS
+		else
+			say "screensays $n" "${sc_opts[*]//@/, }: exit $src, $(tail -n 1 "$SC/$n.out" | cut -c1-150), where $status and \"$want\" are asked ($SC/$n.out)" WRONG
+		fi
+	done <<-'EOF'
+	wraps|screen||0|on the wire and on one row of the screen, as asked|--expect,LONG,--once,LONG
+	hidden|screen||1|the kernel printed for its log only are ON THE SCREEN|--absent,LONG
+	held|short||0|PASS — the screen is as asked; comparing it with the serial log is NOT ASKED|--expect,ok 2
+	unheld|short||1|expected texts are NOT ON THE SCREEN|--expect,ok 3
+	nothing|short||2|nothing on screen is long enough to look for in the log — NOT ASKED|--settle,1
+	stale|screen||2|and never saw 'a line on one row'|--send,x,--then-wait-for,a line on one row
+	answered|screen|answer|0|distinctive rows read back off the panel appear verbatim|--send,x,--then-wait-for,the answer
+	dropped-wait|screen||2|error: --then-wait-for waits for the answer|--then-wait-for,a line on one row
+	dropped-expect|screen||2|error: --expect asks one look at the screen|--all-lines,--expect,LONG
+	dropped-settle|screen||2|error: --settle lets the machine run on|--freeze,--settle,1
+	dropped-send|screen||2|error: --send types at a machine that runs|--freeze,--send,x
 	EOF
 fi
 

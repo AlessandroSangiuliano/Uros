@@ -32,7 +32,7 @@
 # or 1; a boot it could not make exits 2 and says nothing about the kernel.
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-. "$(dirname "$0")/ddb-common.sh"	# iso_for_entry, wait_for, ask (#428, #750)
+. "$(dirname "$0")/ddb-common.sh"	# BUILD, iso_for_entry, boot_iso, wait_for, ask (#428, #750, #1120)
 
 KVM=
 if [ "${1:-}" = --kvm ]; then
@@ -43,26 +43,15 @@ elif [ "${1:-}" = --tcg ]; then
 	shift
 fi
 
-BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOG=${UROS_X86_64_LOG:-$BUILD/ddb-user-address.log}
 USER_VA=7ffffff00000		# canonical, user half, not mapped
 
 iso_for_entry "debugger entry" || exit 2
 
-IN=$(mktemp -u /tmp/ddb-user.XXXXXX)
-mkfifo "$IN"
-: > "$LOG"
-# shellcheck disable=SC2086
-qemu-system-x86_64 $KVM -cpu max -smp 4 \
-	-cdrom "$BUILD/uros-x86_64.iso" \
-	-nographic -serial mon:stdio -no-reboot < "$IN" > "$LOG" 2>&1 &
-Q=$!
-exec 3>"$IN"
+boot_iso ${KVM:+"$KVM"}
 
 if ! wait_for 'ddb> '; then
 	echo "ddb-user-address: the prompt never opened — the boot was not made"
-	kill "$Q" 2>/dev/null || true
-	rm -f "$IN"
 	exit 2
 fi
 
@@ -73,10 +62,7 @@ ask "x $USER_VA" || true
 ask "i $USER_VA" || true
 printf 'c\n' >&3
 sleep 1
-kill "$Q" 2>/dev/null || true
-wait "$Q" 2>/dev/null || true
-exec 3>&-
-rm -f "$IN"
+end_boot
 
 # The fix refuses all three as "not a kernel address".  One refusal that names
 # the mapping instead ("not mapped"/"unmapped") is the walk or the read having

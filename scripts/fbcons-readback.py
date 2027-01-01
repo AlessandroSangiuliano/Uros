@@ -55,10 +55,13 @@
 #                              [--no-uart [--poll S]]
 #                              [--cdrom ISO] [--all-lines [--poll S]]
 #
-# Exit:  0  the screen's text was found in the serial log
+# Exit:  0  the screen's text was found in the serial log; and where no row of
+#           it is long enough to look for there, 0 if what --expect, --absent
+#           and --once asked held (#1120)
 #        1  the screen disagreed with the log -- a row the log does not have,
 #           or, with --all-lines, a line of the log no look saw, or a kernel
-#           whose -f is not the boot's -- or is blank, or never opened
+#           whose -f is not the boot's -- or is blank, or never opened; or it
+#           is not as --expect, --absent or --once asked
 #        2  the experiment could not be run, or compared nothing: no qemu,
 #           no monitor, no boot, a monitor or a screendump that broke, an
 #           entry grub.cfg does not have, a --wait-for found before the
@@ -177,6 +180,21 @@ def as_drawn(line, cols=0):
         elif ord(ch) >= 0x20:
             put(ch)
     return ["".join(r).rstrip() for r in rows]
+
+
+def rows_with(text, lines, cols):
+    """How many of the screen's rows `text', folded, begins on.  It may go on
+    to the row after, where the console goes past the last column (#1120):
+    looked for a row at a time, a text that the screen wraps was on none, and
+    the census's WRONG, of 162 characters, is on two rows of a screen of 160.
+    Each row is taken with its blanks up to the width, so that a text goes on
+    only from a row that is full."""
+    screen = "".join(l.ljust(cols) for l in lines)
+    on, at = set(), screen.find(text)
+    while at >= 0:
+        on.add(at // cols)
+        at = screen.find(text, at + 1)
+    return len(on)
 
 
 # A kernel whose screen never opened says so, in one of these (#568, #567):
@@ -495,7 +513,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", default=os.environ.get(
         "UROS_BUILD_DIR", os.path.join(REPO, "uros/build-x86_64")))
-    ap.add_argument("--entry", type=int, default=6)
+    # #1120: an entry that says --wait-for's default.  It was 6, -F's, which
+    # has another test to end before that.
+    ap.add_argument("--entry", type=int, default=0)
     ap.add_argument("--kvm", action="store_true")
     ap.add_argument("--smp", type=int, default=1)
     ap.add_argument("--wait-for", default="boot_probe:",
@@ -505,13 +525,15 @@ def main():
                          "seen, before the screendump; \\x escapes allowed "
                          "(the debugger's door is \\x1c)")
     ap.add_argument("--then-wait-for", default=None,
-                    help="serial text to wait for after --send")
+                    help="serial text to wait for after --send, looked for in "
+                         "what comes after the typing")
     ap.add_argument("--budget", type=float, default=120.0)
-    ap.add_argument("--settle", type=float, default=1.5,
+    ap.add_argument("--settle", type=float, default=None,
                     help="seconds to let the machine run after the marker "
-                         "(and after --send) before the screen is dumped; "
-                         "the screen is where a kernel whose serial line "
-                         "has stopped still says what it did (#538)")
+                         "(and after --send) before the screen is dumped, "
+                         "1.5 unless given; the screen is where a kernel "
+                         "whose serial line has stopped still says what it "
+                         "did (#538)")
     ap.add_argument("--out", default=None, help="where to leave the dump")
     ap.add_argument("--freeze", action="store_true",
                     help="stop the machine as soon as --wait-for is seen, so "
@@ -560,8 +582,24 @@ def main():
     STOP.update(sig for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
                 if signal.getsignal(sig) != signal.SIG_IGN)
     signal.pthread_sigmask(signal.SIG_BLOCK, STOP | {signal.SIGCONT})
+    # #1120: an option that the run would not have looked at is refused, or
+    # its caller reads a verdict on what was not asked.
     if a.no_uart and a.send is not None:
         ap.error("--send types at the serial line, and --no-uart has none")
+    if a.then_wait_for is not None and a.send is None:
+        ap.error("--then-wait-for waits for the answer to what --send types, "
+                 "and there is no --send")
+    if a.freeze and a.send is not None:
+        ap.error("--send types at a machine that runs, and --freeze has "
+                 "stopped it by then")
+    if a.settle is None:
+        a.settle = 1.5
+    elif a.freeze or a.no_uart or a.all_lines:
+        ap.error("--settle lets the machine run on before the one look, and "
+                 "--freeze, --no-uart and --all-lines stop it")
+    if a.expect and a.all_lines:
+        ap.error("--expect asks one look at the screen, and is not given with "
+                 "--all-lines, which compares every line of the boot")
     if a.absent and (a.no_uart or a.all_lines):
         ap.error("--absent asks the wire for a line before the screen, and "
                  "is not given with --no-uart, which has no wire, or with "
@@ -748,7 +786,8 @@ def main():
     rc = 2
     serial_raw = bytearray()
 
-    def pump():
+    def pump(since=0):
+        """What the wire carried, from its byte `since'."""
         try:
             while True:
                 chunk = os.read(fd_out, 65536)
@@ -759,16 +798,23 @@ def main():
             pass
         except OSError:
             pass
-        return serial_raw.decode(errors="replace")
+        return serial_raw[since:].decode(errors="replace")
 
-    def wait_for(text, budget, step=0.25):
+    def keep_wire():
+        """What the wire carried, in the log, and its place: of a boot that
+        did not get where it was waited for, all there is to say why
+        (#1120)."""
+        open(log, "w").write(pump())
+        return f"its log is {log}"
+
+    def wait_for(text, budget, step=0.25, since=0):
         end = time.time() + budget
         while time.time() < end:
             if q.poll() is not None:
                 stop_if_asked()		# a qemu gone is the stop's doing
                 pump()
-                return text in pump()
-            if text in pump():
+                return text in pump(since)
+            if text in pump(since):
                 return True
             time.sleep(step)
             stop_if_asked()
@@ -843,8 +889,8 @@ def main():
                 raw = open(ppm, "rb").read()
                 if raw != last:
                     last = raw
-                    if any(fold(text) in l
-                           for l in screen_lines(ppm, by_bitmap)[0]):
+                    lines, _unk, cols, _rows = screen_lines(ppm, by_bitmap)
+                    if rows_with(fold(text), lines, cols):
                         return True
                 hmp(m, "cont")
             stop_if_asked()
@@ -910,7 +956,7 @@ def main():
                 seen.setdefault(l, looks)
             stable.update(now & prev)
             prev = now
-            return now
+            return rows_with(fold(text), lines, cols) > 0
         try:
             hmp(m)				# the banner, up to the first prompt
             while time.time() < end and q.poll() is None:
@@ -921,7 +967,7 @@ def main():
                     continue
                 hmp(m, "stop")
                 wire = pump()
-                now = look()
+                on = look()
                 if text in wire:
                     for n in range(LOOKS + 1):
                         if n > 0:
@@ -929,8 +975,8 @@ def main():
                             time.sleep(runs_on(n + 1, a.poll))
                             stop_if_asked()
                             hmp(m, "stop")
-                            now = look()
-                        if late is None and any(fold(text) in l for l in now):
+                            on = look()
+                        if late is None and on:
                             late = n
                     return (True, seen, stable, looks, skipped, cols,
                             len(wire), late)
@@ -940,11 +986,11 @@ def main():
         finally:
             m.close()
 
-    def says_enough(lines):
+    def says_enough(look):
         """Whether a look at a stopped machine can be judged: what must be on
         the screen is, or what must not be is.  With nothing but texts that
         must not be there, their absence is said after the last look."""
-        on = lambda t: sum(1 for l in lines if fold(t) in l)
+        on = lambda t: rows_with(fold(t), look[0], look[2])
         if any(on(t) for t in a.absent) or any(on(t) > 1 for t in a.once):
             return True
         if a.expect:
@@ -976,7 +1022,7 @@ def main():
                     half += 1
                     continue
                 whole = look
-                if not paused or says_enough(look[0]):
+                if not paused or says_enough(look):
                     break
         finally:
             m.close()
@@ -1117,6 +1163,7 @@ def main():
             print(f"fbcons-readback: stopped the machine on {a.wait_for!r}, "
                   f"read off its screen: no UART (--no-uart)")
         elif not wait_for(a.wait_for, a.budget, 0.02 if a.freeze else 0.25):
+            kept = keep_wire()
             off = NEVER_OPENED.search(pump())
             if off:
                 print(f"fbcons-readback: THE SCREEN NEVER OPENED — "
@@ -1126,7 +1173,8 @@ def main():
             print(f"fbcons-readback: never saw {a.wait_for!r} on the serial "
                   f"line in {a.budget:.0f}s — that says nothing about the "
                   f"framebuffer, the boot did not get there"
-                  + (f": {err}" if err else ""), file=sys.stderr)
+                  + (f": {err}" if err else "") + f"; {kept}",
+                  file=sys.stderr)
             return 2
 
         if a.freeze and not a.no_uart:
@@ -1143,13 +1191,16 @@ def main():
         if a.send is not None:
             time.sleep(1.0)
             stop_if_asked()
+            pump()
+            typed_at = len(serial_raw)
             os.write(fd_in, a.send.encode().decode("unicode_escape")
                      .encode("latin-1"))
-            if a.then_wait_for and not wait_for(a.then_wait_for, 30.0):
+            if a.then_wait_for is not None and not wait_for(
+                    a.then_wait_for, min(30.0, a.budget), since=typed_at):
                 print(f"fbcons-readback: typed {a.send!r} and never saw "
                       f"{a.then_wait_for!r} — the machine did not answer, "
-                      f"which says nothing about the framebuffer",
-                      file=sys.stderr)
+                      f"which says nothing about the framebuffer"
+                      f"; {keep_wire()}", file=sys.stderr)
                 return 2
 
         # A moment for the last lines to be drawn as well as sent -- or, with
@@ -1188,7 +1239,8 @@ def main():
                   f"says")
             return 1
 
-        absent = [t for t in a.expect if not any(fold(t) in l for l in lines)]
+        on = lambda t: rows_with(fold(t), lines, cols)
+        absent = [t for t in a.expect if not on(t)]
         if absent:
             print(f"fbcons-readback: {len(absent)} of {len(a.expect)} "
                   f"expected texts are NOT ON THE SCREEN:")
@@ -1210,7 +1262,7 @@ def main():
             for t in unsaid:
                 print(f"  not on the wire | {t}", file=sys.stderr)
             return 2
-        shown = [t for t in a.absent if any(fold(t) in l for l in lines)]
+        shown = [t for t in a.absent if on(t)]
         if shown:
             print(f"fbcons-readback: {len(shown)} of {len(a.absent)} texts "
                   f"the kernel printed for its log only are ON THE SCREEN:")
@@ -1233,7 +1285,7 @@ def main():
             for t in unsaid:
                 print(f"  not on the wire | {t}", file=sys.stderr)
             return 2
-        counts = [(t, sum(1 for l in lines if fold(t) in l)) for t in a.once]
+        counts = [(t, on(t)) for t in a.once]
         wrong = [(t, n) for t, n in counts if n != 1]
         if wrong:
             print(f"fbcons-readback: {len(wrong)} of {len(a.once)} texts "
@@ -1254,6 +1306,12 @@ def main():
         # Every row long enough to be distinctive must be somewhere in the log.
         checked = [l.strip() for l in drawn if len(l.strip()) >= 20]
         missing = [l for l in checked if l not in serial]
+        if not checked and (a.expect or a.absent or a.once):
+            # #1120: 2 there threw away what was asked, and had held.
+            print("fbcons-readback: PASS — the screen is as asked; comparing "
+                  "it with the serial log is NOT ASKED, no row being long "
+                  "enough to look for there")
+            return 0
         if not checked:
             print("fbcons-readback: nothing on screen is long enough to look "
                   "for in the log — NOT ASKED, rerun somewhere the kernel "

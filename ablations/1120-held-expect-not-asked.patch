@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #1120
+Takes out: the pass of what --expect, --absent and --once asked, and held, where no row of the screen is long enough to look for in the serial log -- the run ends with 2, NOT ASKED, as if nothing had been.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays held: .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 91eae7075..51a1c23be 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -1306,12 +1306,6 @@ def main():
+         # Every row long enough to be distinctive must be somewhere in the log.
+         checked = [l.strip() for l in drawn if len(l.strip()) >= 20]
+         missing = [l for l in checked if l not in serial]
+-        if not checked and (a.expect or a.absent or a.once):
+-            # #1120: 2 there threw away what was asked, and had held.
+-            print("fbcons-readback: PASS — the screen is as asked; comparing "
+-                  "it with the serial log is NOT ASKED, no row being long "
+-                  "enough to look for there")
+-            return 0
+         if not checked:
+             print("fbcons-readback: nothing on screen is long enough to look "
+                   "for in the log — NOT ASKED, rerun somewhere the kernel "

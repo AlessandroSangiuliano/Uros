@@ -12,15 +12,15 @@ Premise: cells matched no glyph, after [0-9]+ looks: [1-9][0-9]* at a glyph half
 Expect: fbcons-readback: [0-9]+ cells hold something that is not a glyph of this font
 
 diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
-index 10d83f27a..fa86d1858 100755
+index 91eae7075..77c9ba3ef 100755
 --- a/scripts/fbcons-readback.py
 +++ b/scripts/fbcons-readback.py
-@@ -962,7 +962,7 @@ def main():
+@@ -1020,7 +1020,7 @@ def main():
                  look = screen_lines(ppm, by_bitmap)
                  if look[1] != 0:
                      half += 1
 -                    continue
 +                    break
                  whole = look
-                 if not paused or says_enough(look[0]):
+                 if not paused or says_enough(look):
                      break

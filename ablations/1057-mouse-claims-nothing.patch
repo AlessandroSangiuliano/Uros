@@ -8,6 +8,8 @@ Script: scripts/ps2-input-x86_64.py
 Script: --apart
 Script: --rounds
 Script: 10
+Script: --without
+Script: kbd
 Expect: ps2-input-x86_64: \| ps2_mouse: read of 0x64 refused by the kernel
 
 diff --git a/uros/src/servers/char_server/modules/ps2_mouse.c b/uros/src/servers/char_server/modules/ps2_mouse.c

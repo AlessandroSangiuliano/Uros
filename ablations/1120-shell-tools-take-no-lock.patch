@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #1120
+Takes out: the lock from the debugger's seven tools and from boot-log-disk-x86_64.sh -- each boots its machine beside whatever run is in flight, as before #1120, and the two measure each other.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: refuse
+Expect: lifecycle: refuse (ddb-[a-z-]+|boot-log-disk-x86_64)\.sh: with the lock held it went on.* -- WRONG
+Note: the qemu that each comes to is a stand-in that does not start, so nothing is booted and either accelerator reads the same.
+
+diff --git a/scripts/boot-log-disk-x86_64.sh b/scripts/boot-log-disk-x86_64.sh
+index 0d3e07125..46447df6d 100755
+--- a/scripts/boot-log-disk-x86_64.sh
++++ b/scripts/boot-log-disk-x86_64.sh
+@@ -89,7 +89,6 @@ finish() {
+ 	run_lock_give_back
+ }
+ run_lock_ends_with finish
+-run_lock_take boot-log-disk || exit 2
+ 
+ [ -n "$OUT" ] || OUT=$BUILD/log-disk/$(date +%Y%m%d-%H%M%S)
+ [ ! -e "$OUT" ] || { echo "boot-log-disk: $OUT already exists: give a new directory" >&2; exit 2; }
+diff --git a/scripts/ddb-common.sh b/scripts/ddb-common.sh
+index 117f7fffb..c2716c925 100644
+--- a/scripts/ddb-common.sh
++++ b/scripts/ddb-common.sh
+@@ -155,7 +155,6 @@ ask() {
+ # $1 the title inside "UrMach x86-64 (...)", whole.
+ iso_for_entry() {
+ 	run_lock_ends_with end_boot
+-	run_lock_take "$(basename "$0" .sh)" || return 1
+ 	_e_n=$(awk -v want="menuentry \"UrMach x86-64 ($1)\" {" '
+ 		/^menuentry / { if ($0 == want) { print n; exit } n++ }' \
+ 		"$REPO/uros/src/mach_kernel/x86_64/boot/grub.cfg")
