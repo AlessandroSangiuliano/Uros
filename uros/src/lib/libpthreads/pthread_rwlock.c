@@ -188,6 +188,29 @@ pthread_rwlock_timedrdlock(pthread_rwlock_t *rwlock,
 	return (ESUCCESS);
 }
 
+/*
+ * #1233: a writer that waited gives up at its deadline.  The readers behind it
+ * wait for as long as a writer is waiting, and the last one to give up lets
+ * them go on; where a writer has the lock, that one wakes them as it lets go
+ * of it.  They were left asleep: the readers in front of the writer wake a
+ * writer as they leave, and with none waiting they wake nobody.
+ */
+static int
+rwlock_writer_gives_up(pthread_rwlock_t *rwlock)
+{
+	int go_on;
+
+	LOCK(rwlock->lock);
+	rwlock->blocked_writers--;
+	go_on = rwlock->blocked_writers == 0 && !rwlock->writer;
+	if (go_on)
+		(*RWL_RSEQ(rwlock))++;
+	UNLOCK(rwlock->lock);
+	if (go_on)
+		_pthread_futex_wake_all(RWL_RSEQ(rwlock));
+	return (ETIMEDOUT);
+}
+
 int
 pthread_rwlock_timedwrlock(pthread_rwlock_t *rwlock,
 			   const struct timespec *abstime)
@@ -204,20 +227,10 @@ pthread_rwlock_timedwrlock(pthread_rwlock_t *rwlock,
 		int s = *RWL_WSEQ(rwlock);
 		UNLOCK(rwlock->lock);
 		if (_pthread_timeout_ms(abstime, &tmo_ms) != 0)
-		{
-			LOCK(rwlock->lock);
-			rwlock->blocked_writers--;
-			UNLOCK(rwlock->lock);
-			return (ETIMEDOUT);
-		}
+			return (rwlock_writer_gives_up(rwlock));
 		kr = _pthread_futex_wait(RWL_WSEQ(rwlock), s, tmo_ms);
 		if (kr == KERN_OPERATION_TIMED_OUT)
-		{
-			LOCK(rwlock->lock);
-			rwlock->blocked_writers--;
-			UNLOCK(rwlock->lock);
-			return (ETIMEDOUT);
-		}
+			return (rwlock_writer_gives_up(rwlock));
 		LOCK(rwlock->lock);
 	}
 	rwlock->blocked_writers--;

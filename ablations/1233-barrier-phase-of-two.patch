@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1233
+Takes out: the count of a barrier's turns -- the phase is a 0 and a 1 in turn, and a second turn puts back what a thread let go by the first one came with: it runs after both, finds the phase it is waiting to see changed, and sleeps until a third
+Run: --entry 14 600 -smp 4
+Expect: a barrier's waiter asleep for two turns goes on: FAIL . a turn let it go, it ran after another, and it was asleep
+
+diff --git a/uros/src/lib/libpthreads/pthread_barrier.c b/uros/src/lib/libpthreads/pthread_barrier.c
+index 96bb96e07..30a081da3 100644
+--- a/uros/src/lib/libpthreads/pthread_barrier.c
++++ b/uros/src/lib/libpthreads/pthread_barrier.c
+@@ -148,7 +148,7 @@ pthread_barrier_wait(pthread_barrier_t *barrier)
+ 		/* Last thread: the next phase, and everyone released.  It wraps
+ 		 * after four thousand million turns, unsigned. */
+ 		barrier->waiting = 0;
+-		__atomic_store_n(&barrier->phase, (int)((unsigned)my_phase + 1),
++		__atomic_store_n(&barrier->phase, !my_phase,
+ 				 __ATOMIC_RELEASE);
+ 		UNLOCK(barrier->lock);
+ 		/* Wake all (count - 1) blocked threads on the phase word */

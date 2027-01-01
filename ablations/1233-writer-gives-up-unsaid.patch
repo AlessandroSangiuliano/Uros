@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1233
+Takes out: the wakeup of the readers that waited behind a writer, as that writer gives up at its deadline -- the readers in front of it wake a writer as they leave, and with none waiting they wake nobody: the reader sleeps with nothing left to wait for
+Run: --entry 14 600 -smp 4
+Expect: a reader behind a writer that gives up goes on: FAIL . the writer gave up \([0-9]+\), and the reader behind it was asleep
+
+diff --git a/uros/src/lib/libpthreads/pthread_rwlock.c b/uros/src/lib/libpthreads/pthread_rwlock.c
+index 45a33ffec..51fb0ab7b 100644
+--- a/uros/src/lib/libpthreads/pthread_rwlock.c
++++ b/uros/src/lib/libpthreads/pthread_rwlock.c
+@@ -202,7 +202,7 @@ rwlock_writer_gives_up(pthread_rwlock_t *rwlock)
+ 
+ 	LOCK(rwlock->lock);
+ 	rwlock->blocked_writers--;
+-	go_on = rwlock->blocked_writers == 0 && !rwlock->writer;
++	go_on = 0;	/* 1233-writer-gives-up-unsaid */
+ 	if (go_on)
+ 		(*RWL_RSEQ(rwlock))++;
+ 	UNLOCK(rwlock->lock);

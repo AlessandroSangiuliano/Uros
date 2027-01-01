@@ -6,10 +6,10 @@ Run: --entry 14 600 -smp 4
 Expect: static condition variable, signalled while another thread initialises it: FAIL
 
 diff --git a/uros/src/lib/libpthreads/pthread_cond.c b/uros/src/lib/libpthreads/pthread_cond.c
-index 6a460c56..5c29ce77 100644
+index 055795ad9..58feb2f05 100644
 --- a/uros/src/lib/libpthreads/pthread_cond.c
 +++ b/uros/src/lib/libpthreads/pthread_cond.c
-@@ -164,7 +164,7 @@ pthread_cond_init(pthread_cond_t *cond,
+@@ -218,7 +218,7 @@ pthread_cond_init(pthread_cond_t *cond,
  int
  pthread_cond_broadcast(pthread_cond_t *cond)
  {
@@ -18,7 +18,7 @@ index 6a460c56..5c29ce77 100644
  	{
  		int res;
  		res = _pthread_cond_lazy_init(cond);
-@@ -193,7 +193,7 @@ pthread_cond_broadcast(pthread_cond_t *cond)
+@@ -248,7 +248,7 @@ pthread_cond_broadcast(pthread_cond_t *cond)
  int
  pthread_cond_signal(pthread_cond_t *cond)
  {
@@ -27,9 +27,9 @@ index 6a460c56..5c29ce77 100644
  	{
  		int res;
  		res = _pthread_cond_lazy_init(cond);
-@@ -268,7 +268,7 @@ _pthread_cond_wait(pthread_cond_t *cond,
- 	pthread_mutex_t *busy;
- 	int seq;
+@@ -339,7 +339,7 @@ _pthread_cond_wait(pthread_cond_t *cond,
+ 	kern_return_t kern_res;
+ 	int seq, last;
  	pthread_t self = pthread_self();
 -	if (__atomic_load_n(&cond->sig, __ATOMIC_ACQUIRE) != _PTHREAD_COND_SIG)
 +	if (cond->sig == _PTHREAD_COND_SIG_init)

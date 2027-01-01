@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1124
+Takes out: the wait of the threads that come to a barrier before the last one -- they go on at once; one thread a turn is still answered PTHREAD_BARRIER_SERIAL_THREAD, which is all that pthread_test's arm counted
+Run: --entry 14 600 -smp 4
+Expect: \] barrier: FAIL
+
+diff --git a/uros/src/lib/libpthreads/pthread_barrier.c b/uros/src/lib/libpthreads/pthread_barrier.c
+index 96bb96e07..4e7be4b21 100644
+--- a/uros/src/lib/libpthreads/pthread_barrier.c
++++ b/uros/src/lib/libpthreads/pthread_barrier.c
+@@ -162,7 +162,8 @@ pthread_barrier_wait(pthread_barrier_t *barrier)
+ 	 * taken from without the lock, below. */
+ 	__atomic_add_fetch(&barrier->inside, 1, __ATOMIC_RELAXED);
+ 	UNLOCK(barrier->lock);
+-	while (__atomic_load_n(&barrier->phase, __ATOMIC_ACQUIRE) == my_phase)
++	while (0 && __atomic_load_n(&barrier->phase, __ATOMIC_ACQUIRE)
++	       == my_phase)
+ 		(void) _pthread_futex_wait(&barrier->phase, my_phase, 0);
+ 	if (__atomic_sub_fetch(&barrier->inside, 1, __ATOMIC_ACQ_REL)
+ 	    == BARRIER_ENDING)
