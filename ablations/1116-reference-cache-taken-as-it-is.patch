@@ -5,7 +5,7 @@ Script: scripts/harness-lifecycle-check.sh
 Script: --only
 Script: refstale
 Expect: lifecycle: refstale stale: .* -- WRONG
-Note: refstale builds nothing and boots nothing: it configures two references from the arm's own preset and asks the arm's own ablate.sh --plan over them, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 3 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm entry 74's 204-empty-token-taken is planned over a reference configured with gpu_server off, and "refstale stale" says WRONG.
+Note: refstale builds nothing and boots nothing: it configures four references from the arm's own preset and asks the arm's own ablate.sh --plan over them, so either accelerator reads the same.  The run of the fixed arm says "lifecycle: 7 PASS, 0 WRONG, 0 NOT ASKED"; in the ablated arm entry 74's 204-empty-token-taken is planned over a reference configured with gpu_server off, and "refstale stale" says WRONG.
 
 diff --git a/scripts/ablate.sh b/scripts/ablate.sh
 --- a/scripts/ablate.sh

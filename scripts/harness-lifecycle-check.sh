@@ -131,11 +131,12 @@
 #              cannot (#1120): each run with UROS_GRUB_I386_PC naming no
 #              GRUB, and nothing booted
 #   refstale   ablate.sh refuses a reference build whose cache disagrees with
-#              the preset (#1116): two references configured from this tree's
-#              preset, one with gpu_server off, nothing built; entry 74's
+#              the preset (#1116): four references configured from this
+#              tree's preset, one with gpu_server off, one with a release
+#              kernel, one with ipc_bench alone, nothing built; entry 74's
 #              204-empty-token-taken planned over the first and refused, 3,
-#              over the other, and 920-log-only-drawn, whose Option: line
-#              turns gpu_server off, planned over it
+#              over the others, and over each of them a patch whose Option:
+#              line names that value planned
 #   fixedexpect the merge test's -E reads a patch's Expect against the fixed
 #              tree's boot of the patch's own entry: an Expect a boot of entry
 #              14 matches with act_test [53]'s line is said WRONG, one only its
@@ -2212,48 +2213,68 @@ fi
 # #1116: ablate.sh configures both arms with the reference build's cached
 # options, and a cache keeps what it was given: once #1108 put gpu_server in
 # the preset, a build configured before it built the arms without gpu_server,
-# and entry 74's patches read NOT CAUGHT, unasked.  Two references are
+# and entry 74's patches read NOT CAUGHT, unasked.  A build left by a measure
+# of ipc_bench, a release kernel and a bundle with ipc_bench alone, was taken
+# too, and act_test's ablations were judged over it.  Four references are
 # configured here from this tree's preset, nothing built -- one as it is, one
-# with gpu_server off -- and ablate.sh --plan is asked of them:
-#   preset  204-empty-token-taken, entry 74's, over the preset's: planned, 0;
-#   stale   the same over the other: refused before anything is built, 3,
-#           naming OSFMK_BUILD_GPU_SERVER;
-#   option  920-log-only-drawn, whose Option: line turns gpu_server off, over
-#           the other: planned, 0 -- the value it names is taken.
+# with gpu_server off, one with a release kernel, one with ipc_bench alone --
+# and ablate.sh --plan is asked of them:
+#   preset          204-empty-token-taken, entry 74's, over the preset's:
+#                   planned, 0;
+#   stale           the same over the second: refused before anything is built,
+#   flavour, bench  3, naming the option; and over the third and the fourth;
+#   option          a patch whose Option: line names that value, over each of
+#   flavour-option  the three: planned, 0 -- 920-log-only-drawn turns
+#   bench-option    gpu_server off, 1067-census-in-release wants a release
+#                   kernel, 777-bench-receive-too-small ipc_bench alone.
 if wanted refstale; then
 	RS=$OUT/refstale
 	mkdir -p "$RS"
-	(LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" \
-		-S "$REPO/uros" -B "$RS/preset-build") > "$RS/preset-cmake.log" 2>&1
-	c1=$?
-	(LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" -DOSFMK_BUILD_GPU_SERVER=OFF \
-		-S "$REPO/uros" -B "$RS/stale-build") > "$RS/stale-cmake.log" 2>&1
-	c2=$?
-	if [ $c1 != 0 ] || [ $c2 != 0 ]; then
-		say refstale "the two references could not be configured: cmake $c1 and $c2 ($RS)" "NOT ASKED"
+	reference() {	# NAME [-DOPTION=VALUE]: a build of the preset's, and that
+		local n=$1; shift
+		LC_ALL=C cmake -G Ninja -C "$REPO/uros/cmake/presets/x86_64.cmake" "$@" \
+			-S "$REPO/uros" -B "$RS/$n-build" > "$RS/$n-cmake.log" 2>&1
+	}
+	rs_left=
+	reference preset || rs_left="$rs_left preset"
+	reference stale -DOSFMK_BUILD_GPU_SERVER=OFF || rs_left="$rs_left stale"
+	reference flavour -DUROS_KERNEL_FLAVOR=release || rs_left="$rs_left flavour"
+	reference bench -DUROS_BUNDLE_BENCH_ONLY=ON || rs_left="$rs_left bench"
+	if [ -n "$rs_left" ]; then
+		say refstale "cmake could not configure the references$rs_left ($RS)" "NOT ASKED"
 	else
-		plan() {	# NAME REFERENCE PATCH: ablate.sh --plan, into RS/NAME.out; its status in PRC
-			(cd "$REPO" && UROS_ABLATE_REF_BUILD="$2" scripts/ablate.sh --plan --ab "ablations/$3.patch") \
+		plan() {	# NAME REFERENCE PATCH [ACCEL]: ablate.sh --plan, into RS/NAME.out; its status in PRC
+			(cd "$REPO" && UROS_ABLATE_REF_BUILD="$2" scripts/ablate.sh --plan --ab --accel "${4:-tcg}" \
+				"ablations/$3.patch") \
 				> "$RS/$1.out" 2>&1
 			PRC=$?
 		}
 		plan preset "$RS/preset-build" 204-empty-token-taken
 		if [ $PRC != 0 ]; then
-			say refstale "entry 74's 204-empty-token-taken over the preset's reference was not planned: exit $PRC ($RS/preset.out), so the other could not be asked" "NOT ASKED"
+			say refstale "entry 74's 204-empty-token-taken over the preset's reference was not planned: exit $PRC ($RS/preset.out), so the others could not be asked" "NOT ASKED"
 		else
 			say "refstale preset" "204-empty-token-taken over a reference configured from the preset: planned, 0" PASS
-			plan stale "$RS/stale-build" 204-empty-token-taken
-			if [ $PRC = 3 ] && grep -q 'OSFMK_BUILD_GPU_SERVER is OFF in the cache, where the preset says ON' "$RS/stale.out"; then
-				say "refstale stale" "204-empty-token-taken over a reference configured with gpu_server off: refused, 3, naming OSFMK_BUILD_GPU_SERVER" PASS
-			else
-				say "refstale stale" "204-empty-token-taken over a reference configured with gpu_server off: exit $PRC, $(grep -m1 -E '^ablate: (plan|the reference)' "$RS/stale.out" || echo 'nothing said') ($RS/stale.out)" WRONG
-			fi
-			plan option "$RS/stale-build" 920-log-only-drawn
-			if [ $PRC = 0 ]; then
-				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: planned, 0" PASS
-			else
-				say "refstale option" "920-log-only-drawn, whose Option: line turns gpu_server off, over that reference: exit $PRC ($RS/option.out)" WRONG
-			fi
+			# NAME, the cache's words and the preset's, what the reference
+			# is, the patch whose Option: names it, that patch's
+			# accelerator, and what it names
+			while IFS='|' read -r n words what opt p acc names; do
+				plan $n "$RS/$n-build" 204-empty-token-taken
+				if [ $PRC = 3 ] && grep -qF "$words" "$RS/$n.out"; then
+					say "refstale $n" "204-empty-token-taken over a reference configured with $what: refused, 3, naming ${words%% *}" PASS
+				else
+					say "refstale $n" "204-empty-token-taken over a reference configured with $what: exit $PRC, $(grep -m1 -E '^ablate: (plan|the reference)' "$RS/$n.out" || echo 'nothing said') ($RS/$n.out)" WRONG
+				fi
+				plan $opt "$RS/$n-build" $p $acc
+				if [ $PRC = 0 ]; then
+					say "refstale $opt" "$p, whose Option: line $names, over that reference: planned, 0" PASS
+				else
+					say "refstale $opt" "$p, whose Option: line $names, over that reference: exit $PRC ($RS/$opt.out)" WRONG
+				fi
+			done <<- 'EOF'
+			stale|OSFMK_BUILD_GPU_SERVER is OFF in the cache, where the preset says ON|gpu_server off|option|920-log-only-drawn|tcg|turns gpu_server off
+			flavour|UROS_KERNEL_FLAVOR is release in the cache, where the preset says development|a release kernel|flavour-option|1067-census-in-release|tcg|wants a release kernel
+			bench|UROS_BUNDLE_BENCH_ONLY is ON in the cache, where the preset says OFF|ipc_bench alone in its bundle|bench-option|777-bench-receive-too-small|kvm|wants ipc_bench alone
+			EOF
 		fi
 	fi
 fi
