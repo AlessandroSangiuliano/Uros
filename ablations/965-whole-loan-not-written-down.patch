@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #965
+Takes out: the device's being written down with a buffer that is lent to it as a whole where no engine polices it, so that the buffer's free asks nobody and its pages go to whoever asks next, with a transfer under way into them
+Expect: dma_stop_test: \[24\] a page lent to the device, freed by its owner with a page under way into it, this task's after [0-9]+ ms: [0-9]+ bytes of what it wrote there changed -- WRONG
+Run: --edu --entry 82 300 -smp 4
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index b7625d493..d4ff5841f 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -6225,9 +6225,7 @@ ds_master_device_dma_map_foreign_region(
+ 	 */
+ 	policed = device_policed(bdf);
+ 	if (!policed) {
+-		kr = dma_lent_note(r, rid, bdf, cap.cap_id);
+-		if (kr != KERN_SUCCESS)
+-			return kr;
++		/* 965-whole-loan-not-written-down */
+ 		id = 1;
+ 		u_reads = reads;
+ 		u_writes = writes;

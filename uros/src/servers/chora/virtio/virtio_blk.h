@@ -18,6 +18,7 @@
 #define _VIRTIO_BLK_H_
 
 #include "virtio_pci.h"
+#include "driver_disk.h"	/* struct driver_disk_command (#965) */
 
 #define VIRTIO_BLK_PAGE		4096u
 #define VIRTIO_BLK_PAGES	32u		/* one request's, at the most */
@@ -35,6 +36,7 @@ struct virtio_blk {
 	uint64_t		sectors;	/* of sector_bytes each */
 	unsigned int		sector_bytes;
 	int			read_only;
+	int			keeps_writes;	/* in a cache, until it is flushed */
 	char			serial[21];
 	uint8_t			status;		/* of the last that failed */
 };
@@ -63,8 +65,13 @@ kern_return_t	virtio_blk_move(struct virtio_blk *b, uint64_t lba,
 				unsigned int sectors, const uint64_t *pages,
 				int write, unsigned int ms);
 
+/* A command of a disk that is served (#965), for driver_disk_ops: `arg' is the disk. */
+int		virtio_blk_write_command(void *arg, unsigned int slot,
+					 const struct driver_disk_command *c);
+
 #define VIRTIO_BLK_T_IN		0
 #define VIRTIO_BLK_T_OUT	1
+#define VIRTIO_BLK_T_FLUSH	4
 #define VIRTIO_BLK_T_GET_ID	8
 
 #endif /* _VIRTIO_BLK_H_ */

@@ -20,6 +20,7 @@
 #define _AHCI_PORTS_H_
 
 #include "libdriver.h"
+#include "driver_disk.h"	/* struct driver_disk_command (#965) */
 #include "ahci.h"		/* the registers and what lies in memory */
 
 #define AHCI_PAGE		4096u
@@ -35,6 +36,9 @@ struct ahci_port {
 	unsigned int		sector_bytes;
 	unsigned int		depth;		/* commands at a time */
 	int			queued;		/* by native command queuing */
+	int			plain;		/* but for the one under way, which
+						 * is alone (#965) */
+	int			keeps_writes;	/* in a cache, until it is flushed */
 	int			dead;		/* it would not start again */
 	char			model[41];
 	char			serial[21];
@@ -97,6 +101,17 @@ kern_return_t	ahci_command(struct ahci_port *p, struct ata_fis_h2d *fis,
  */
 kern_return_t	ahci_move(struct ahci_port *p, uint64_t lba, unsigned int sectors,
 			  const uint64_t *pages, int write, unsigned int ms);
+
+/*
+ * A command of a disk that is served (#965), for driver_disk_ops: `arg' is the port.
+ * It is written where the HBA reads its number `slot', which the caller has from the
+ * port's `commands' and gives; a flush alone, for a disk takes no command that is not
+ * queued beside those that are.
+ */
+int		ahci_write_command(void *arg, unsigned int slot,
+				   const struct driver_disk_command *c);
+int		ahci_moved_whole(void *arg, unsigned int slot,
+				 const struct driver_disk_command *c);
 
 /* For a test: the port's interrupts held back, or let come again. */
 void		ahci_hold_interrupts(struct ahci_port *p, int held);

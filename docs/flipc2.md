@@ -738,6 +738,41 @@ Required when the producer side enables doorbell coalescing
 forever waiting for a wake the coalescer suppressed.
 
 ```c
+static inline flipc2_return_t
+flipc2_consume_wait_unless(flipc2_channel_t ch, uint32_t spin_count,
+                           uint32_t timeout_ms, const volatile uint32_t *unless,
+                           struct flipc2_desc **out_desc);
+
+void flipc2_rouse_consumer(flipc2_channel_t ch, const volatile uint32_t *word);
+```
+
+**(#965)** For a thread that waits for its peer and may have something else to do by then,
+of which its own task tells it: to stop, for one. `consume_wait_timed` that does not sleep
+while `*unless`, a word of the task's, is set, and answers `FLIPC2_ERR_TIMEOUT` then. Whoever
+has something for it sets the word, with `__ATOMIC_SEQ_CST`, and calls
+`flipc2_rouse_consumer()` with the same word, which wakes the thread where it sleeps, until
+it does not or has taken the word, left at zero. `libdriver`'s windows are served so
+(`disk_queues.md`).
+
+```c
+static inline int
+flipc2_produce_commit_owing(flipc2_channel_t ch, uint32_t n);
+static inline void
+flipc2_produce_wake(flipc2_channel_t ch);
+static inline flipc2_return_t
+flipc2_consume_wait_waking(flipc2_channel_t ch, uint32_t timeout_ms,
+                           flipc2_channel_t asked, struct flipc2_desc **out_desc);
+```
+
+**(#965)** For who asks on one channel, is answered on another, and has nothing to do until
+then. `flipc2_produce_commit_owing()` commits N and answers 1 where the consumer sleeps:
+the wake is the caller's to give. `flipc2_consume_wait_waking()` gives it as this thread goes
+to sleep on the answers, in one call of the futex, and the processor goes from one thread to
+the other (the hand-off of the null RPC below). With a commit and a wait, another processor is
+woken for the consumer while this one is left idle. `flipc2_produce_wake()` is for who owes a
+wake and does not wait after all.
+
+```c
 static inline uint32_t
 flipc2_available(flipc2_channel_t ch);
 ```

@@ -903,11 +903,12 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # controller to a chora with ahci_probe, and every virtio disk of the modern
   # interface alone to one with virtio_blk_probe, and they touch the disks that
   # carry their serial numbers (run-x86_64.sh --probe-disks) and no other.  No
-  # server drives a disk here, and no root is mounted.  In the lists above the
-  # bundle's ahci_probe is kept from the disk's controller by --leave 0x010601.
+  # server drives a disk here, and no root is mounted.  The probes are in a pool of
+  # their own, which the HAL's line has it look in (#965).  In the lists above the
+  # bundle's ahci_disks is kept from the disk's controller by --leave 0x010601.
   set(_DISKS_CONF ${CMAKE_CURRENT_BINARY_DIR}/disks.conf)
   file(GENERATE OUTPUT ${_DISKS_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03 --pool 0x01=probe\n")
   # #978: the network probe's, which GRUB entry 85 reads: the HAL gives each virtio
   # network card to a chora with virtio_net_probe, and it speaks by the two that have
   # its addresses (run-x86_64.sh --probe-net) and by no other.
@@ -930,6 +931,25 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_FLIPC_CONF ${CMAKE_CURRENT_BINARY_DIR}/flipc.conf)
   file(GENERATE OUTPUT ${_FLIPC_CONF}
        CONTENT "name_server name_server\n${_FLIPC_BENCH_LINES}flipc_test flipc_test\n")
+  # #965: the queues of chora's disks, which GRUB entry 87 reads: the HAL gives every AHCI
+  # controller to a chora with ahci_disks, and every virtio disk of the modern interface
+  # alone to one with virtio_disk, and blkq_test asks the disks of --queue-disks, by the
+  # queue that they serve.  Two tasks lend it a hand: they have windows of their own, and die.
+  set(_BLKQ_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkq.conf)
+  file(GENERATE OUTPUT ${_BLKQ_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D blkq_test blkq_test client 1\n-D blkq_test blkq_test client 2\n-D blkq_test blkq_test\n")
+  # #965: and a file system over them, which GRUB entry 88 reads: ext_server mounts the
+  # three disks of --queue-root, each whole, by its serial number.  xfile_test writes on the
+  # second; musl_test asks of the root what it asks of the block server's; and what a sync
+  # of the third says, whose disk does not empty its own cache, is asked last.
+  if(UROS_BUILD_MUSL)
+    set(_BLKFS_MUSL_LINE "musl_test musl_test\n")
+  else()
+    set(_BLKFS_MUSL_LINE "")
+  endif()
+  set(_BLKFS_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkfs.conf)
+  file(GENERATE OUTPUT ${_BLKFS_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P serial:UROS-DISK2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
@@ -948,6 +968,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             disks.conf:${_DISKS_CONF}
             net.conf:${_NET_CONF}
             flipc.conf:${_FLIPC_CONF}
+            blkq.conf:${_BLKQ_CONF}
+            blkfs.conf:${_BLKFS_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -1036,6 +1058,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             notify_forge_test:${_SBIN}/notify_forge_test
             # #430: in a list of its own.
             flipc_test:${_SBIN}/flipc_test
+            blkq_test:${_SBIN}/blkq_test
+            blkq_test.cmf:${CMAKE_BINARY_DIR}/export/uros/${UROS_TARGET_ARCH}/user/manifests/blkq_test.cmf
             ${_FLIPC_BENCH_FILE}
             taskpanic_load:${_SBIN}/taskpanic_load
             # ⚠️ BOTH drivers now, and ahci.so is here for #432 rather than
@@ -1086,8 +1110,11 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # pci-testdev, which the HAL starts again up to its limit.
             modules/misc/crash_probe.so:${_MOD}/misc/crash_probe.so
             # #914: and the probes of an AHCI controller's disks and a virtio one.
-            modules/block/ahci_probe.so:${_MOD}/block/ahci_probe.so
-            modules/block/virtio_blk_probe.so:${_MOD}/block/virtio_blk_probe.so
+            modules/probe/ahci_probe.so:${_MOD}/probe/ahci_probe.so
+            modules/probe/virtio_blk_probe.so:${_MOD}/probe/virtio_blk_probe.so
+            # #965: and what serves the disks of either to others.
+            modules/disk/ahci_disks.so:${_MOD}/disk/ahci_disks.so
+            modules/disk/virtio_disk.so:${_MOD}/disk/virtio_disk.so
             # #978: and of a virtio network card.
             modules/net/virtio_net_probe.so:${_MOD}/net/virtio_net_probe.so
             # #970: chora's module for the framebuffer the loader lit, and
@@ -1121,6 +1148,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             ${_MUSL_DEP}
             exec_server_bin proc_server_bin pipe_server_bin sig_test_bin
             notify_forge_test_bin flipc_test_bin ${_FLIPC_BENCH_DEP}
+            blkq_test_bin
             pci_function_test_bin
             pci_apart_test_bin
             pci_group_test_bin
@@ -1141,7 +1169,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             modload_test_only_a modload_test_only_b
             edu_probe_module crash_probe_module edu_next_module ahci_probe_module
             virtio_blk_probe_module virtio_net_probe_module
-            ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF}
+            ahci_disks_module virtio_disk_module
+            ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF} ${_BLKQ_CONF} ${_BLKFS_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin

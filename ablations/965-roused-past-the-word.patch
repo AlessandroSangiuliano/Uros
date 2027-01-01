@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #965
+Over: 965-widen-asked-again-by-itself.patch
+Takes out: the look at the word, of who wakes a consumer to have it read: it wakes it until it finds it awake, and one that has done what it was told, and sleeps for its peer again, is woken for nothing until it gives its peer up
+Expect: blkq_test: (AHCI|virtio) \[8\] four times 16 reads together, .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libflipc2/flipc2_channel.c b/uros/src/lib/libflipc2/flipc2_channel.c
+index d2e4499d4..1da8e1cc4 100644
+--- a/uros/src/lib/libflipc2/flipc2_channel.c
++++ b/uros/src/lib/libflipc2/flipc2_channel.c
+@@ -631,8 +631,8 @@ flipc2_channel_set_wakeup_threshold(flipc2_channel_t ch, uint32_t thresh)
+ static int
+ flipc2_to_rouse(flipc2_channel_t ch, const volatile uint32_t *word)
+ {
+-    return __atomic_load_n(word, __ATOMIC_SEQ_CST) != 0 &&
+-           __atomic_load_n(&ch->cons->sleepers, __ATOMIC_SEQ_CST) != 0;
++    (void)word;		/* ablations/965-roused-past-the-word.patch */
++    return __atomic_load_n(&ch->cons->sleepers, __ATOMIC_SEQ_CST) != 0;
+ }
+ 
+ /*

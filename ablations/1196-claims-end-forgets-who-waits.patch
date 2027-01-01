@@ -5,15 +5,17 @@ Run: --edu --entry 82 200 -smp 4
 Expect: dma_stop_test: \[8\] a page lent to the device, freed by its owner .* -- WRONG, it never came back, nor did two before it
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90ee2428b..d80c14a0d 100644
+index 84502d210..77c6ed2a3 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -6584,7 +6584,7 @@ purge_grants_for_locked(natural_t bdf)
- 	unsigned int i, n = 0;
+@@ -7079,8 +7079,8 @@ purge_grants_for_locked(natural_t bdf, int out)
+ 	unsigned int i;
  
  	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
--		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
-+		if (dma_region[i].kva != 0)
- 			n += (unsigned int)region_forget_user_locked(
- 						&dma_region[i], bdf);
- 	return n;
+-		if (dma_region[i].going_id != 0
+-		    || (out && dma_region[i].kva != 0))
++		/* 1196-claims-end-forgets-who-waits */
++		if (out && dma_region[i].kva != 0)
+ 			(void) region_forget_user_locked(&dma_region[i], bdf);
+ }
+ 

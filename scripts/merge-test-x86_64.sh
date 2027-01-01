@@ -215,6 +215,14 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             commit, are asked of two at once, and "harness" would pass a boot
 #             that asked neither -- and flipc_bench's file came back as it was
 #             written, by FLIPC's fast path and by Mach, each way (#430)
+#   blkq      the harness's verdict, of entry 87's blkq.conf, and blkq_test's fifteen
+#             questions of the queues that chora serves disks by, asked of an AHCI
+#             controller's and of virtio's and passed, all thirty (#965)
+#   blkfs     the harness's verdict, of entry 88's blkfs.conf: ext_server has the
+#             three disks of --queue-root by their queues, "/" among them, and
+#             xfile_test wrote on the second, was told of the third that a sync
+#             of it had not reached the disk, and was asked both -- where a disk
+#             is not mounted it says NOT ASKED, and "harness" would pass it (#965)
 #   fbpanic   entry 75's fbpanic.conf: the console handing the framebuffer to
 #             bootfb, then fbpanic's asking for the debugger and the panic it
 #             gets, in that order -- the panic that the way down draws on a
@@ -523,6 +531,15 @@ ENTRIES="
 85 net --probe-net_--q35
 85 net --probe-net_--iommu_intel
 85 net --probe-net_--iommu_amd
+87 blkq --queue-disks
+87 blkq --queue-disks 1
+87 blkq --queue-disks_--iommu_intel
+87 blkq --queue-disks_--iommu_amd
+88 blkfs --queue-root_ahci
+88 blkfs --queue-root_virtio
+88 blkfs --queue-root_ahci 1
+88 blkfs --queue-root_virtio_--iommu_intel
+88 blkfs --queue-root_ahci_--iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1386,6 +1403,17 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'flipc_bench: ([0-9]+) of \1 ways with the data that was written' "$f" &&
 		{ [ "$(board_cpus "$n" "$f")" = 1 ] || ! grep -aqE 'flipc_test: \[[0-9]+\] NOT ASKED' "$f"; } &&
 		NOTE="$(grep -aoE 'flipc_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1); $(grep -aoE 'flipc_bench: [0-9]+ of [0-9]+ ways' "$f" | tail -n 1) with their data" ;;
+	# #965: a question that was not asked has the count say so.
+	blkq)	harness_ended "$h" &&
+		grep -aq 'blkq_test: 30 of 30 arms passed' "$f" &&
+		NOTE="blkq_test: 30 of 30 arms passed" ;;
+	blkfs)	harness_ended "$h" &&
+		[ "$(grep -acE "^blk: 'serial:UROS-(ROOT|DISK2|DISK3)' is open .* by its queue" "$f")" = 3 ] &&
+		grep -aq 'ext2: mount registered at "/"' "$f" &&
+		grep -aqE 'xfile_write: ([0-9]+) of \1 arms passed' "$f" &&
+		grep -aqE 'xfile_unkept: ([0-9]+) of \1 arms passed' "$f" &&
+		grep -aqE 'xfile-verify: ([0-9]+) of \1 checks passed' "$f" &&
+		NOTE="ext_server's three disks by their queues; $(grep -aoE 'xfile_write: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1), $(grep -aoE 'xfile_unkept: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1), $(grep -aoE 'xfile-verify: [0-9]+ of [0-9]+ checks' "$f" | tail -n 1)" ;;
 	bootfb) harness_ended "$h" &&
 		grep -aq 'bootfb_test: 1 of 1 arms passed' "$f" &&
 		grep -aq 'display_test: 10 of 10 arms passed' "$f" &&
@@ -1544,7 +1572,8 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# a NOT ASKED passes the harness.  #1196: [9] and [11] among them, a
 	# page that was lent and freed, and it is nobody's while the device
 	# writes in it, or the device is kept from it.  #1216: and [17] and [18],
-	# where the test did not find that nothing isolates the device.
+	# where the test did not find that nothing isolates the device.  #965: and
+	# [23], a buffer that was lent as a whole.
 	dmastop) harness_ended "$h" &&
 		{ grep -aqF 'dma_stop_test: [17] to [22] NOT ASKED -- nothing isolates a device here' "$f" ||
 		  { grep -aqE 'dma_stop_test: \[17\] said to take physical addresses \(0x0\), of a page at 0x[0-9a-f]+ 4096 bytes came, and its claim over its bus mastering was off' "$f" &&
@@ -1554,6 +1583,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'dma_stop_test: \[11\] [0-9]+ pages lent to the device and let go of, ' "$f" &&
 		grep -aqE 'dma_stop_test: \[14\] a list of [0-9]+ pages for a device that reaches 0x[0-9a-f]+: 0x0, and 0 of them lie past it' "$f" &&
 		grep -aqE 'dma_stop_test: \[15\] a page lent to a device that reaches 0x[0-9a-f]+, past it: carried for the device both ways, and ([0-9]+) of \1 asks answered as they should be' "$f" &&
+		grep -aqE 'dma_stop_test: \[23\] a buffer of ([0-9]+) pages lent to the device and asked for as a whole \(0x0\): \1 pages, \1 of them where each is said to be alone' "$f" &&
 		grep -aqE "dma_stop_test: \[2\] its driver's capability revoked with a page under way, in [0-9]+ ms \(0x0\): 0 bytes came after that" "$f" &&
 		grep -aqE 'dma_stop_test: \[3\] its driver dead with a page under way into a buffer lent to it, in [0-9]+ ms: 0 bytes came after that' "$f" &&
 		{ unasked=$(grep -aoE 'dma_stop_test: \[[0-9]+\] NOT ASKED' "$f" | grep -oE '\[[0-9]+\]' | tr '\n' ' ')

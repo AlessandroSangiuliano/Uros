@@ -44,7 +44,13 @@ add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/hal_server/hal.defs
                         ${_DRV_OUT} DRV_HAL)
 list(APPEND DRV_MIG_GENERATED ${DRV_HAL_GENERATED})
 
-add_library(libdriver STATIC libdriver.c commands.c ${DRV_MIG_GENERATED})
+# #965: the server half of blkq.defs, a disk's windows and queues, whose client half is
+# libblk's.
+add_mig_userland_server(${CMAKE_SOURCE_DIR}/src/lib/libblk/blkq.defs ${_DRV_OUT}
+                        DRV_BLKQ)
+
+add_library(libdriver STATIC libdriver.c commands.c lent.c disk.c
+            ${DRV_MIG_GENERATED} ${DRV_BLKQ_GENERATED})
 
 # libdriver.h includes <pthread.h>, whose <machine/pthread_impl.h> the build
 # makes, and a static library links nothing that would order it after (#1142).
@@ -74,6 +80,7 @@ target_include_directories(libdriver PRIVATE
   ${UROS_ARCH_INCLUDE}
   ${_K}
   ${CMAKE_SOURCE_DIR}/src/lib/libcap
+  ${CMAKE_SOURCE_DIR}/src/lib/libblk
   ${CMAKE_SOURCE_DIR}/include)
 
 set_target_properties(libdriver PROPERTIES

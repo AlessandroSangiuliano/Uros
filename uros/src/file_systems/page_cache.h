@@ -57,39 +57,38 @@
  */
 #define PAGE_CACHE_VICTIM_SCAN	64
 
-/*
- * #599: page_cache_install's answers besides 0 and a kern_return_t: the key
- * is held (cached or being read), or the bytes may be older than the disk.
- */
-#define PAGE_CACHE_PRESENT	(-1)
-#define PAGE_CACHE_STALE	(-2)
+/* The most blocks that one page_cache_read_ahead() reads. */
+#define PAGE_CACHE_AHEAD	32
+
+/* A block on its way between the disk and its slot. */
+struct page_cache_move {
+	daddr_t		block;
+	vm_offset_t	data;
+	vm_size_t	size;
+	int		rc;		/* what became of it: 0, or why not */
+};
 
 /*
- * Writeback callback: called when a dirty block must be flushed to disk.
- * Arguments: opaque context, block number, data pointer, data size,
- * physical address (non-zero for DMA-backed entries).
- * Returns 0 on success, non-zero on failure.
+ * Moves blocks, each whole, and says of each in its `rc' what became of it (#965): a
+ * writeback writes them to the disk, a fill reads them from it.  They are given together
+ * so that a disk with a queue has them all at once (#113, #115, #117); in what order they
+ * go is the disk's to choose, and one that fails says nothing about the others.
+ *
+ * #599: it takes no lock, waits for nothing but its device, and never calls into a page
+ * cache.  A fill is run with no lock of the cache's held.
  */
-typedef int (*page_cache_writeback_fn)(void *ctx, daddr_t block,
-				       vm_offset_t data, vm_size_t size,
-				       vm_offset_t phys);
-
-/*
- * #599: the fill a page_cache_get runs for a block it does not hold, with no
- * lock of the cache's held.  It must read all `size' bytes of `block' into
- * `data' (or through `phys', the slot's physical address, 0 for a slab slot)
- * and answer 0, or answer why not.  It takes no lock, waits for nothing but
- * its device, and never calls into a page cache.
- */
-typedef int (*page_cache_fill_fn)(void *ctx, daddr_t block,
-				  vm_offset_t data, vm_size_t size,
-				  vm_offset_t phys);
+typedef void (*page_cache_move_fn)(void *ctx, struct page_cache_move *m,
+				   unsigned int n);
 
 /*
  * #599: an entry's state.  FREE: on the free list.  FILLING: keyed, being
- * read by the page_cache_get that keyed it; not data yet -- nobody else may
+ * read by whoever keyed it; not data yet -- nobody else may
  * see its bytes, and every lookup of its key waits.  VALID: a cached block.
  * ORPHAN: pinned when its block was discarded; no key, freed at the last put.
+ *
+ * 🔑 A CLEAN BLOCK IS WHAT THE DISK HAS.  A slot is keyed before its block is read, so
+ * whoever writes that block to the disk by another way finds the key, waits for the read,
+ * and puts its own bytes over it (page_cache_wrote(), page_cache_write()).
  */
 #define PC_FREE		0
 #define PC_FILLING	1
@@ -100,8 +99,6 @@ struct page_cache_entry {
 	daddr_t			pc_block;	/* disk block number (key) */
 	vm_offset_t		pc_data;	/* cached block data */
 	vm_size_t		pc_size;	/* size of cached data */
-	vm_offset_t		pc_phys;	/* physical addr (0 = vm_allocate'd); full
-					   width: a page can be above 4 GiB (#599) */
 	int			pc_dirty;	/* block has been modified */
 	int			pc_wfail;	/* #599: its writeback failed,
 						   and it was said once */
@@ -123,14 +120,6 @@ struct page_cache_entry {
 	unsigned int		pc_wgen;
 	uint64_t		pc_dirty_seq;
 	unsigned int		pc_tried;
-	/*
-	 * #599: the cache's pc_seq when the disk last got bytes this copy
-	 * holds -- a writeback made it clean, or page_cache_wrote put the
-	 * bytes a write just gave the disk into it -- 0 if neither ever
-	 * happened.  Its copy leaving the cache raises pc_forget to it
-	 * (page_cache_install).
-	 */
-	uint64_t		pc_clean_seq;
 	int			pc_busy;	/* #384: writeback in flight —
 						   its data is being written
 						   outside pc_lock, so eviction
@@ -156,21 +145,13 @@ struct page_cache {
 	 */
 	pthread_cond_t		pc_cond;
 	unsigned int		pc_nwaiters;
-	uint64_t		pc_seq;		/* ticks at every clean->dirty,
-						   dirty->clean and wrote */
-	/*
-	 * #599: the newest pc_seq at which a copy holding bytes the disk got
-	 * after it was read left the cache -- evicted once written back, or
-	 * once page_cache_wrote updated it.  A readahead ticket older than it
-	 * may hold that block's old bytes, read from the disk before the write
-	 * landed.  64 bits: it never wraps.
-	 */
-	uint64_t		pc_forget;
+	uint64_t		pc_seq;		/* ticks at every clean->dirty;
+						   64 bits: it never wraps */
 	unsigned int		pc_sync_calls;
 	unsigned int		pc_max_entries;
 	/*
-	 * #599: every slot is this size, fixed at creation: pc_data, pc_size
-	 * and pc_phys never change after it.  A non-DMA cache owns one slab
+	 * #599: every slot is this size, fixed at creation: pc_data and pc_size
+	 * never change after it.  A non-DMA cache owns one slab
 	 * (pc_slab) cut into the slots; a DMA cache's slots are the pool its
 	 * creator allocated, which is not the cache's to free.
 	 */
@@ -182,11 +163,11 @@ struct page_cache {
 	unsigned int		pc_misses;
 	unsigned int		pc_evictions;
 	unsigned int		pc_writebacks;
-	page_cache_writeback_fn	pc_writeback;	/* dirty block flush callback */
+	page_cache_move_fn	pc_writeback;	/* writes dirty blocks */
 	void			*pc_writeback_ctx; /* opaque context for callback */
 	struct page_cache_entry	*pc_pool;	/* pre-allocated entry array */
 	struct page_cache_entry	*pc_free;	/* singly-linked free list */
-	/* DMA pool: pre-allocated wired pages with known physical addrs */
+	/* DMA pool: pre-allocated wired pages, lent to the device or not */
 	vm_offset_t		pc_dma_pool;	  /* base VA (0 = no DMA) */
 	vm_size_t		pc_dma_pool_size; /* total pool bytes */
 	struct page_cache_entry	*pc_hash[PAGE_CACHE_HASH_BUCKETS];
@@ -197,7 +178,7 @@ struct page_cache {
 
 /*
  * Create a page cache with the given maximum number of cached blocks.
- * 'writeback' is called when a dirty block must be flushed (eviction or sync).
+ * 'writeback' is called when dirty blocks must be written (eviction or sync).
  * 'ctx' is passed as-is to the callback (typically the device port).
  *
  * 🔴 'writeback' MUST NOT BE NULL, and a cache asked for without one is
@@ -212,7 +193,7 @@ struct page_cache {
  */
 struct page_cache *page_cache_create(unsigned int max_entries,
 				     vm_size_t block_size,
-				     page_cache_writeback_fn writeback,
+				     page_cache_move_fn writeback,
 				     void *ctx);
 
 /*
@@ -256,7 +237,7 @@ extern int page_cache_quiet;
  * nothing cached.  Every pinned entry is given back with page_cache_put.
  */
 int page_cache_get(struct page_cache *pc, daddr_t block,
-		   page_cache_fill_fn fill, void *ctx,
+		   page_cache_move_fn fill, void *ctx,
 		   struct page_cache_entry **ep)
 	__attribute__((warn_unused_result));
 
@@ -293,26 +274,20 @@ int page_cache_copyout(struct page_cache *pc, struct page_cache_entry *e,
 	__attribute__((warn_unused_result));
 
 /*
- * #599: readahead's way in.  Take a ticket before reading the disk, then
- * offer each block read with it.  page_cache_install copies `data' into a
- * free or clean slot and caches it clean -- it never waits, never writes a
- * block back to make room, and never overwrites: a key already held, cached
- * or being read, answers PAGE_CACHE_PRESENT and is left as it is.
+ * Those of `blocks' that are not held, read into the cache by one call of `fill' (#965):
+ * straight into their slots, each keyed FILLING before anything is read.  Who wants one
+ * meanwhile waits for it and does not read it again.
  *
- * The ticket is what keeps old bytes out.  A block dirty in the cache when
- * the ticket was taken has newer bytes than the disk; readahead may have
- * read the old ones.  While that copy stays cached the install finds it
- * present.  Once it has been written back and evicted, pc_forget is past
- * the ticket, and every install with that ticket answers PAGE_CACHE_STALE.
- * Every way a copy leaves the cache raises pc_forget past any older ticket.
+ * It is a guess about what will be wanted, and costs nobody anything: it leaves alone a
+ * block that is held, cached or being read, takes free or clean slots alone, fewer blocks
+ * where there are no more, and waits for nobody.  A block that could not be read is not
+ * cached, and whoever asks for it has the disk's answer.
  *
- * Answers 0, PAGE_CACHE_PRESENT, PAGE_CACHE_STALE, KERN_RESOURCE_SHORTAGE
- * (no free or clean slot) or KERN_INVALID_ARGUMENT (not a whole block).
- * Caching a clean block is optional: readahead ignores the answer.
+ * It used to read into memory of its own and offer the blocks one by one, copied, with a
+ * ticket by which the cache told bytes older than the disk's (#599); there are none now.
  */
-uint64_t page_cache_ticket(struct page_cache *pc);
-int page_cache_install(struct page_cache *pc, daddr_t block,
-		       vm_offset_t data, vm_size_t size, uint64_t ticket);
+void page_cache_read_ahead(struct page_cache *pc, const daddr_t *blocks,
+			   unsigned int n, page_cache_move_fn fill, void *ctx);
 
 /*
  * Write a whole block into the cache (#599): the bytes are copied and the
@@ -324,7 +299,7 @@ int page_cache_install(struct page_cache *pc, daddr_t block,
  * It replaces page_cache_update, which on a miss dropped the lock, inserted,
  * then marked dirty: a readahead insert of the same block in between made
  * the insert a no-op, and a full cache made it return in silence -- the
- * write lost, and reported as done.
+ * write lost, and reported as done.  A block being read is waited for.
  */
 int page_cache_write(struct page_cache *pc, daddr_t block,
 		     vm_offset_t data, vm_size_t size)
@@ -335,9 +310,8 @@ int page_cache_write(struct page_cache *pc, daddr_t block,
  * without the cache -- a directory block.  A cached copy takes them (its
  * dirty bit left as it is; its write count moves, so a writeback of older
  * bytes in flight does not mark it clean); a copy being read is waited out
- * first.  With no copy, pc_forget rises: a readahead ticket taken before
- * may hold what the disk had before this write.  KERN_INVALID_ARGUMENT for
- * anything but a whole block, with nothing done.
+ * first, since the read may have had what the disk held before.
+ * KERN_INVALID_ARGUMENT for anything but a whole block, with nothing done.
  */
 int page_cache_wrote(struct page_cache *pc, daddr_t block,
 		     vm_offset_t data, vm_size_t size)
@@ -348,13 +322,13 @@ int page_cache_wrote(struct page_cache *pc, daddr_t block,
  * whatever the cache holds of it goes: a dirty copy is never written, and a
  * copy being read or written back is waited out first.  A pinned copy loses
  * its key and stays readable by whoever holds it (ORPHAN) until the last
- * page_cache_put frees it.  Raises pc_forget, so no readahead ticket taken
- * before brings the old bytes back.
+ * page_cache_put frees it.
  */
 void page_cache_discard(struct page_cache *pc, daddr_t block);
 
 /*
- * Synchronize all dirty blocks to disk via the writeback callback.
+ * Synchronize all dirty blocks to disk via the writeback callback, which is
+ * given many of them at a time, in the order of their numbers.
  * Dirty blocks remain cached (clean) after successful writeback.
  * Returns the number of blocks that failed to write back.
  */
@@ -367,14 +341,13 @@ void page_cache_print_stats(struct page_cache *pc);
 
 /*
  * Create a DMA-backed page cache.  The caller pre-allocates a pool of
- * wired pages (e.g. via device_dma_alloc_sg) and passes the base VA,
- * per-page physical addresses, and page count.  Each cache entry gets
- * a fixed-size slot with a known physical address, enabling zero-copy
- * I/O: the caller can pass pc_phys directly to a device driver PRDT.
+ * wired pages (e.g. via device_dma_alloc_sg) and passes the base VA and
+ * the page count.  Each cache entry gets a fixed-size slot in them: where the
+ * pool has been lent to the device (blk_lend()), the disk moves a block in and
+ * out of its slot by itself.
  *
  * block_size: filesystem block size (e.g. 1024 or 4096).
  * pool_va:    base userspace VA of the DMA pool.
- * pa_list:    array of physical addresses, one per 4 KB page.
  * n_pages:    number of pages in the pool.
  * max_entries is capped to n_pages * (4096 / block_size).
  * Returns NULL on failure.
@@ -382,9 +355,8 @@ void page_cache_print_stats(struct page_cache *pc);
 struct page_cache *page_cache_create_dma(unsigned int max_entries,
 					 vm_size_t block_size,
 					 vm_offset_t pool_va,
-					 vm_address_t *pa_list,
 					 unsigned int n_pages,
-					 page_cache_writeback_fn writeback,
+					 page_cache_move_fn writeback,
 					 void *ctx);
 
 #endif /* _PAGE_CACHE_H_ */

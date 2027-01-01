@@ -226,10 +226,12 @@ Holding the port is not enough to reach a device:
   in no domain (#610).
 - A driver whose device is lent other tasks' buffers, with
   `device_dma_map_foreign_op()` and its two companions, gives a port with
-  `device_dma_lent_notify()`. Where no IOMMU polices the device it is asked there,
-  when such a buffer is freed, whether the device is done with it: which one,
-  `device_dma_lent_going()` says, and `device_dma_lent_done()` is the answer. The
-  memory goes back with it, or with the end of the claim (#1196).
+  `device_dma_lent_notify()`. It is asked there, when such a buffer is freed,
+  whether the device is done with it: which one, `device_dma_lent_going()` says,
+  and `device_dma_lent_done()` is the answer. The memory goes back with it, or with
+  the end of the claim (#1196). So it is on every machine: an IOMMU takes the
+  buffer out of the device's reach at once, and a hypervisor's device may have
+  looked its address up before that (#965).
 - A driver whose device does not reach all of memory says so first, with
   `device_dma_reach()`, before it asks for a buffer. Where nothing translates, a page
   lent to it from past that is refused with `KERN_RESOURCE_SHORTAGE`

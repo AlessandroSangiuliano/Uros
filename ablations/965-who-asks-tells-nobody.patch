@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the word to those that sleep, of who asked whether its own request was over: it has read everybody's answers off the ring, and who found the ring taken sleeps for a second with its answer there
+Expect: blkq_test: (AHCI|virtio) \[14\] .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libblk/blk_queue.c b/uros/src/lib/libblk/blk_queue.c
+index 1341b5cfb..923294b13 100644
+--- a/uros/src/lib/libblk/blk_queue.c
++++ b/uros/src/lib/libblk/blk_queue.c
+@@ -367,8 +367,8 @@ blk_done(struct blk_queue *q, struct blk_request *r)
+ {
+ 	if (!has_come(q, r) && pthread_mutex_trylock(&q->hearing) == 0) {
+ 		(void)hear_all(q);
++		/* ablations/965-who-asks-tells-nobody.patch */
+ 		pthread_mutex_unlock(&q->hearing);
+-		have_them_look(q);
+ 	}
+ 	return has_come(q, r);
+ }

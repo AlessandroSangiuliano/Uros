@@ -350,6 +350,9 @@ void hal_modules_disk_served(void);
  */
 int  hal_modules_leave(const char *arg);
 
+/* #965: and the pool that a class's module is looked for in, "0x01=probe"; as above. */
+int  hal_modules_pool(const char *arg);
+
 /*
  * A death notice for `name': 1 when it was a chora's, its slot given back and
  * said; 0 when it is no chora's, for the drivers' subscriptions to look at.

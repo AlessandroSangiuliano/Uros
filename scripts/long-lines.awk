@@ -36,7 +36,11 @@
 #
 # Counted in BYTES, as the console counts them: run it under LC_ALL=C.  The
 # carriage return is taken off.  The run's conditions block is the harness's
-# record and not the guest's output (#618), and is not read.
+# record and not the guest's output (#618), and is not read; nor are qemu's own
+# messages, which come before it under a header of their own (#613), and what the
+# host's checks print after them.  One of qemu's names a disk's file by its whole
+# path, and entry 87, whose disk refuses a flush, passed or failed by the name of
+# the directory it was booted from (#965).
 BEGIN {
 	n = 0
 	named[n++] = "^UrMach x86-64: "
@@ -50,7 +54,7 @@ BEGIN {
 	named[n++] = "^pthread_test: 300 characters through mach_print "
 	named[n++] = "^char_test: \\[4\\] write [0-9]+ of [0-9]+, [0-9]+ bytes, past uart\\.so's transmit ring"
 }
-/^=== run conditions \(#516\) ===/ { skip = 1 }
+/^=== qemu's own messages / || /^=== run conditions \(#516\) ===/ { skip = 1 }
 skip {
 	if ($0 ~ /^=== end run conditions ===/)
 		skip = 0

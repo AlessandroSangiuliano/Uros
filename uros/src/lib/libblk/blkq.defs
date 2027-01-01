@@ -1,0 +1,117 @@
+/*
+ * Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * blkq.defs -- a disk's windows, and their queues (#965).
+ *
+ * A module of chora that drives disks publishes a port for each, by two names: its
+ * task's and the disk's number, MODULE@BB:DD.F/N, and "serial:" and the disk's serial
+ * number.  blkq_open() on that port answers a window: a port of the driver's by which the
+ * whole disk may be used, for what the capability shown allows.  Whoever holds a window
+ * holds that, and it is all that is asked for.
+ *
+ * 🔑 A WINDOW IS NARROWED BY ITS DRIVER.  blkq_narrow() answers another, no larger than
+ * the one it is asked of and for no more: the port is what is handed to a client, which
+ * then speaks to the driver by itself.  It is a window like the first, may be narrowed
+ * further, and lives on when that one is let go of.  It ends when its last holder lets it
+ * go, and when blkq_withdraw() is asked for by the number that it was given, on the window
+ * it was made from: with it whatever was made from it.  And with all the others, when the
+ * capability that the disk was opened with is revoked.
+ *
+ * What moves goes by the window's queue, two rings, in buffers that were lent to it:
+ * <blkq_types.h>.
+ *
+ * Routines are appended at the end: MIG numbers them by position.
+ */
+
+subsystem blkq 9750;
+
+#include <mach/std_types.defs>
+#include <mach/mach_types.defs>
+
+userprefix	blkq_;
+serverprefix	blkq_S_;
+
+import "blkq_types.h";
+
+type blkq_cap_t = struct[15] of unsigned64;	/* struct uros_cap */
+type blkq_u64_t = unsigned64 ctype: uint64_t;
+type blkq_about_t = struct[7] of unsigned64;	/* struct blkq_about */
+
+/*
+ * The whole of a disk, asked on the disk's port, for `ops': CAP_OP_BLK_READ,
+ * CAP_OP_BLK_WRITE or both.  `cap' is the sender's, of the type RESOURCE_BLK_DEVICE,
+ * for cap_name_hash() of one of the disk's two names.  KERN_NO_ACCESS for any other;
+ * KERN_INVALID_ARGUMENT for ops that are none or no such; D_READ_ONLY to write a disk
+ * that is only read; KERN_RESOURCE_SHORTAGE where the driver has as many windows as it
+ * keeps.
+ */
+routine open(
+		disk		: mach_port_t;
+		ops		: unsigned;
+		cap		: blkq_cap_t;
+	out	window		: mach_port_make_send_t);
+
+/* What a window is; or a disk's whole, on the disk's port, with ops 0. */
+routine about(
+		window		: mach_port_t;
+	out	what		: blkq_about_t);
+
+/*
+ * `blocks' of the window from `first' on, for `ops'.  KERN_INVALID_ARGUMENT for none of
+ * them, for any past its end, and for ops that it does not have.  `number' is for
+ * blkq_withdraw().
+ */
+routine narrow(
+		window		: mach_port_t;
+		first		: blkq_u64_t;
+		blocks		: blkq_u64_t;
+		ops		: unsigned;
+	out	narrower	: mach_port_make_send_t;
+	out	number		: unsigned);
+
+/*
+ * The window that blkq_narrow() gave this number to, on this same window, is no more, nor
+ * any made from it.  What they have under way is carried out, and answered; what they ask
+ * after it is answered KERN_TERMINATED, or by nobody.  KERN_INVALID_ARGUMENT where there
+ * is none, its holder having let go of it.
+ */
+routine withdraw(
+		window		: mach_port_t;
+		number		: unsigned);
+
+/*
+ * The window's queue, of `depth' requests at a time: the two rings, each a memory entry of
+ * `bytes' to map whole, and to attach to with flipc2_channel_attach_remote(); and `given',
+ * the depth that it has, which is no more than was asked for.  A window has one:
+ * KERN_RESOURCE_SHORTAGE for another.
+ */
+routine queue(
+		window		: mach_port_t;
+		depth		: unsigned;
+	out	requests	: mach_port_move_send_t;
+	out	answers		: mach_port_move_send_t;
+	out	bytes		: unsigned;
+	out	given		: unsigned);
+
+/*
+ * A buffer for the window's requests: `cap' is a capability for it, of the type
+ * RESOURCE_DMA_BUFFER, derived for the driver's task (cap_derive_for() on this port).
+ * The number that requests name it by, and how long it is.  The kernel's refusal where it
+ * refuses it; KERN_NO_SPACE for more than BLKQ_BUFFERS.
+ */
+routine lend(
+		window		: mach_port_t;
+		cap		: blkq_cap_t;
+	out	buffer		: unsigned;
+	out	bytes		: blkq_u64_t);
+
+/*
+ * It is not the window's any more.  What is under way in it goes on, and is answered: its
+ * memory may be given back to the kernel at once, which waits for the device by itself.
+ */
+routine take_back(
+		window		: mach_port_t;
+		buffer		: unsigned);

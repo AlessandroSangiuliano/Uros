@@ -1604,7 +1604,9 @@ fi
 #           One that every boot prints, and the three that no boot of the
 #           default kernel on a virtual machine does: the header of a dump of
 #           the trap phase profile, which failed every boot of a kernel built
-#           with it (#1154), and the metal's two about HWP.
+#           with it (#1154), and the metal's two about HWP;
+#   qemu    a line of qemu's as long, among its own messages after the guest's
+#           output: passed, exit 0 (#965).
 if wanted longline; then
 	tries=0 failed_why=""
 	while [ $tries -lt 3 ]; do
@@ -1633,6 +1635,16 @@ if wanted longline; then
 		trc=$?
 		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/longline-kernel.log" > "$OUT/longline-kernel.judge" 2>&1
 		krc=$?
+		awk -v l="qemu-system-x86_64: a line put in by harness-lifecycle-check.sh as qemu's, past 256 bytes: $pad" '
+			/^=== qemu.s own messages / { own = 1 }
+			/^=== run conditions / {
+				if (!own)
+					print "=== qemu'"'"'s own messages (its stderr, kept apart while the guest ran, #613) ==="
+				print l
+			}
+			{ print }' "$OUT/longline.log" > "$OUT/longline-qemu.log"
+		"$REPO/scripts/run-x86_64.sh" --judge "$OUT/longline-qemu.log" > "$OUT/longline-qemu.judge" 2>&1
+		qrc=$?
 		if [ $trc = 1 ] && grep -qE '^    TOO LONG \(#802\): line [0-9]+: [0-9]+ bytes: cap_test: \[99\] a line put in by harness-lifecycle-check' "$OUT/longline-task.judge"; then
 			say "longline task" "a task's line of more than 256 bytes put in at line $mid: FAILED, exit 1, the line named TOO LONG" PASS
 		else
@@ -1643,6 +1655,12 @@ if wanted longline; then
 		else
 			why=$(sed -n -E "s/^ *TOO LONG \\(#802\\): line [0-9]+: [0-9]+ bytes: (.*)a line put in by .*/\"\\1\"/p" "$OUT/longline-kernel.judge" | tr '\n' ' ')
 			say "longline kernel" "four lines of the kernel's as long put in at line $mid: exit $krc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-kernel.judge" || echo 'no verdict'), named TOO LONG: ${why:-none }($OUT/longline-kernel.judge)" WRONG
+		fi
+		if [ $qrc = 0 ] && grep -aq 'as qemu.s, past 256 bytes' "$OUT/longline-qemu.log" &&
+		   grep -q '^  passed: reached the end, nothing unexplained' "$OUT/longline-qemu.judge"; then
+			say "longline qemu" "a line of qemu's as long put among its own messages: passed, exit 0" PASS
+		else
+			say "longline qemu" "a line of qemu's as long put among its own messages: exit $qrc, $(grep -m1 -E '^  (passed|NOT SEEN WHOLE|FAILED)' "$OUT/longline-qemu.judge" || echo 'no verdict') ($OUT/longline-qemu.judge)" WRONG
 		fi
 	fi
 fi

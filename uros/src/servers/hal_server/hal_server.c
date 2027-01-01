@@ -392,11 +392,23 @@ main(int argc, char **argv)
 
 	printf("\n=== HAL server ===\n");
 
-	/* #964: the classes its line leaves to others, "--leave CODE". */
+	/* #964: the classes its line leaves to others, "--leave CODE"; #965: and those
+	 * whose module is in another pool than theirs, "--pool CODE=NAME". */
 	{
 		int	i;
 
 		for (i = 1; i < argc; i++) {
+			if (strcmp(argv[i], "--pool") == 0 && i + 1 < argc) {
+				i++;
+				if (hal_modules_pool(argv[i]) != 0)
+					printf("hal: --pool '%s' is no class and pool: "
+					       "0x and two, four or six hex digits, =, "
+					       "and a name (#965)\n", argv[i]);
+				else
+					printf("hal: class and pool %s, by its line "
+					       "(#965)\n", argv[i]);
+				continue;
+			}
 			if (strcmp(argv[i], "--leave") != 0 || i + 1 >= argc) {
 				printf("hal: '%s' is no option of the HAL's "
 				       "(#964)\n", argv[i]);

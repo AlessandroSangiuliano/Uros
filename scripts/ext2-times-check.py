@@ -41,21 +41,12 @@ import sys
 import tempfile
 import time
 
-SECTOR = 512
+sys.dont_write_bytecode = True		# nothing left in scripts/
+import disk_image			# noqa: E402
+
 MARGIN = 2
 EXT2_SUPER_MAGIC = 0xEF53
 EXT2_VALID_FS = 0x0001
-
-
-def first_partition(image):
-    with open(image, "rb") as f:
-        mbr = f.read(SECTOR)
-    if len(mbr) != SECTOR or mbr[510:512] != b"\x55\xaa":
-        return None
-    start, count = struct.unpack_from("<II", mbr, 446 + 8)
-    if count == 0:
-        return None
-    return start, count
 
 
 def utc(t):
@@ -78,24 +69,16 @@ def main(argv):
         return 2
     clean = want[0] == "--clean"
 
-    part = first_partition(image)
+    part = disk_image.file_system(image)
     if part is None:
-        print(f"ext2-times: {image} has no MBR partition to check")
+        print(f"ext2-times: {image} has no file system to check")
         return 2
     pstart, pcount = part
 
     failed = 0
     with tempfile.TemporaryDirectory(prefix="ext2-times-") as tmp:
         fs = os.path.join(tmp, "part.img")
-        with open(image, "rb") as src, open(fs, "wb") as dst:
-            src.seek(pstart * SECTOR)
-            left = pcount * SECTOR
-            while left > 0:
-                chunk = src.read(min(left, 1 << 20))
-                if not chunk:
-                    break
-                dst.write(chunk)
-                left -= len(chunk)
+        disk_image.copy_out(image, pstart, pcount, fs)
         with open(fs, "rb") as f:
             f.seek(1024)
             sb = f.read(1024)

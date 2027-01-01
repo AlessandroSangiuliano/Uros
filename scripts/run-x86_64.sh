@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1257,6 +1257,9 @@ must_report 'notify_forge_test: started' 'notify_forge_test: [0-9]* of [0-9]* ar
 must_report 'flipc_test: started' 'flipc_test: [0-9]* of [0-9]* arms passed' \
 	'It asks FLIPC'"'"'s rings by itself, and every wait that could be for good has a deadline, the longest a minute -- but for a thread that it makes and joins, so silence is one that the ring never woke, or a wait on a futex that does not end (#430).'
 
+must_report 'blkq_test: started' 'blkq_test: [0-9]* of [0-9]* arms passed' \
+	'It asks chora'"'"'s disks by their queues, and a disk that does not answer is given up on after thirty seconds, so silence is a request that nobody answered, or an answer that woke nobody (#965).'
+
 must_report 'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 	'It writes a file and reads it by FLIPC'"'"'s fast path and by Mach, and its wait for the root has a deadline of two minutes, so silence is a request that ext_server never answered, or a ring that woke nobody (#430).' \
 	flipc_bench
@@ -1743,6 +1746,9 @@ must_report 'xfile_read: started' 'xfile_read: \([0-9]* of [0-9]* arms passed\|N
 must_report 'xfile_write: started' 'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 	'It writes, syncs and reads back the file the other target will read (#498).  Silence is a write, a sync or a read that never returned.' \
 	'xfile_test (write)'
+must_report 'xfile_unkept: started' 'xfile_unkept: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+	'It waits for ext_server like the other two, and syncs a disk that refuses to write out its own cache: silence is a sync that never came back (#965).' \
+	'xfile_test (unkept)'
 must_report 'xfile_write: \[1\] wrote' 'xfile-verify: [0-9]* of [0-9]* checks passed' \
 	'The host reads the disk image back after the run with e2fsck and debugfs (#498).  Without that line nobody but the writer has looked, and the writer once reported a clean sync over a file of zeros (#573).'
 must_report 'xfile_write: \[1\] wrote' 'ext2-times: [0-9]* of [0-9]* checks passed' \
@@ -2046,6 +2052,32 @@ while :; do
 		# that a request is chained both ways.
 		PROBE_DISKS=1
 		shift ;;
+	--queue-disks)
+		# #965: an AHCI controller with three disks of its own and three
+		# virtio disks, for the queues that chora serves them by (entry
+		# 87).  blkq_test writes on them, and finds each by its serial
+		# number: UROS-QA- for the controller's and UROS-QV- for virtio's,
+		# and then what it is.  FAST is a disk; SLOW carries out a command a
+		# second; and BAD has one block, at 4 MiB, that it neither reads nor
+		# writes, and a cache that it does not empty.  Of virtio's the slow one goes
+		# by physical addresses, and has no indirect descriptors.
+		QUEUE_DISKS=1
+		shift ;;
+	--queue-root)
+		# #965: three disks that are a file system each, whole and with no
+		# partition table, for ext_server to mount off chora's drivers by
+		# their serial numbers (entry 88).  UROS-ROOT holds what the boot's
+		# AHCI disk has in its first partition, and is where this option
+		# says: `ahci', on a controller of its own, or `virtio'.  The other
+		# two are by the other: UROS-DISK2, which xfile_test writes on and
+		# the host reads back, and UROS-DISK3, which refuses to write out
+		# its own cache.
+		QUEUE_ROOT=${2:-}
+		case $QUEUE_ROOT in
+		ahci|virtio)	shift 2 ;;
+		*)		echo "run-x86_64.sh: --queue-root ahci or virtio, not '$QUEUE_ROOT' (#965)" >&2
+				exit 2 ;;
+		esac ;;
 	--probe-net)
 		# #978: two virtio network cards, for chora's virtio_net_probe
 		# (entry 85), which knows them by these addresses.  Each is on a
@@ -2766,6 +2798,75 @@ if [ -n "${PROBE_DISKS:-}" ]; then
 	-device virtio-blk-pci,drive=probevslow,disable-legacy=on,indirect_desc=off,serial=UROS-PROBE-SLOW"
 fi
 
+# #965: --queue-disks.  Empty every run, for the same reason.
+if [ -n "${QUEUE_DISKS:-}" ]; then
+	printf '[inject-error]\nevent = "%s"\nerrno = "5"\nsector = "8192"\nonce = "off"\n\n' \
+		read_aio write_aio > "$DISKDIR/queue-bad.conf" &&
+	printf '[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n' \
+		>> "$DISKDIR/queue-bad.conf" || exit 2
+	n=0
+	for bus in a v; do
+		for kind in fast:32M slow:4M bad:8M; do
+			img=$DISKDIR/queue-$bus${kind%:*}.img
+			rm -f "$img" && truncate -s "${kind#*:}" "$img" || {
+				echo "run-x86_64.sh: the queue's disks could not be made in $DISKDIR (#965)" >&2
+				exit 2
+			}
+			id=queue$bus${kind%:*}
+			serial=UROS-Q$(echo "$bus-${kind%:*}" | tr a-z A-Z)
+			opts=
+			case $kind in
+			slow*)	opts=,throttling.iops-total=1 ;;
+			bad*)	img=blkdebug:$DISKDIR/queue-bad.conf:$img ;;
+			esac
+			[ $n -eq 0 ] && PROBE_ARGS="$PROBE_ARGS
+	-device ich9-ahci,id=queue0"
+			PROBE_ARGS="$PROBE_ARGS
+	-drive file=$img,if=none,id=$id,format=raw$opts"
+			case $bus$kind in
+			a*)	PROBE_ARGS="$PROBE_ARGS
+	-device ide-hd,drive=$id,bus=queue0.$n,serial=$serial,rerror=report,werror=report" ;;
+			vslow*)	PROBE_ARGS="$PROBE_ARGS
+	-device virtio-blk-pci,drive=$id,disable-legacy=on,indirect_desc=off,serial=$serial" ;;
+			v*)	PROBE_ARGS="$PROBE_ARGS
+	-device virtio-blk-pci,drive=$id,disable-legacy=on,iommu_platform=on,serial=$serial,rerror=report,werror=report" ;;
+			esac
+			n=$((n + 1))
+		done
+	done
+fi
+
+# #965: --queue-root.  Made from the images above every run, for this one writes on them.
+XFILE_DISK=$AHCI_DISK2
+if [ -n "${QUEUE_ROOT:-}" ]; then
+	XFILE_DISK=$DISKDIR/queue-disk2.img
+	printf '[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n' \
+		> "$DISKDIR/queue-unkept.conf" &&
+	python3 "$REPO/scripts/disk_image.py" first-partition \
+		"$DISKDIR/disk-x86_64-ahci.img" "$DISKDIR/queue-root.img" &&
+	python3 "$REPO/scripts/disk_image.py" first-partition \
+		"$AHCI_DISK2" "$DISKDIR/queue-disk2.img" &&
+	cp "$DISKDIR/queue-disk2.img" "$DISKDIR/queue-disk3.img" || {
+		echo "run-x86_64.sh: the file systems' disks could not be made in $DISKDIR (#965)" >&2
+		exit 2
+	}
+	PROBE_ARGS="$PROBE_ARGS
+	-device ich9-ahci,id=queue1"
+	n=0
+	for disk in root disk2 disk3; do
+		img=$DISKDIR/queue-$disk.img
+		[ $disk = disk3 ] && img=blkdebug:$DISKDIR/queue-unkept.conf:$img
+		case $QUEUE_ROOT$n in
+		ahci0|virtio[12])	dev=ide-hd,bus=queue1.$n ;;
+		*)			dev=virtio-blk-pci,disable-legacy=on,iommu_platform=on ;;
+		esac
+		PROBE_ARGS="$PROBE_ARGS
+	-drive file=$img,if=none,id=queue$disk,format=raw
+	-device $dev,drive=queue$disk,serial=UROS-$(echo $disk | tr a-z A-Z),rerror=report,werror=report"
+		n=$((n + 1))
+	done
+fi
+
 # 🔴 AND EACH OF THEM MUST ATTACH, which nothing asked (#591): eight boots that
 # lost the AHCI controller were passed.  What this command line puts on the
 # board goes into the run's conditions, read off the arguments qemu is given
@@ -3114,6 +3215,7 @@ expected_reports() {
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
+		'blkq_test: started'    'blkq_test: [0-9]* of [0-9]* arms passed' \
 		'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
@@ -3128,6 +3230,7 @@ expected_reports() {
 		'=== ext2 filesystem server' "ext2: ready, entering message loop\\|ext_server' task terminated" \
 		'xfile_read: started'   'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'xfile_write: started'  'xfile_write: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+		'xfile_unkept: started' 'xfile_unkept: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
 		'chora_test: started'   'chora_test: [0-9]* of [0-9]* arms passed' \
 		'bootfb_test: started'  'bootfb_test: [0-9]* of [0-9]* arms passed' \
 		'display_test: started' 'display_test: [0-9]* of [0-9]* arms passed' \
@@ -3357,12 +3460,12 @@ XFILE_PATH=$(sed -n 's/^xfile_write: \[1\] wrote [0-9]* bytes to \([^ ]*\) in .*
 if [ -n "$XFILE_PATH" ]; then
 	case "$XFILE_PATH" in
 	/mnt/disk2/*)
-		python3 "$REPO/scripts/xfile-verify.py" "$AHCI_DISK2" \
+		python3 "$REPO/scripts/xfile-verify.py" "$XFILE_DISK" \
 			"${XFILE_PATH#/mnt/disk2}" --writer x86_64 2>&1 \
 			| tee -a "$LOG" || true
 		# #290: and the times the mount left in that disk's superblock.
 		# --dirty: no boot here unmounts it, so it ends in use (#284).
-		python3 "$REPO/scripts/ext2-times-check.py" "$AHCI_DISK2" \
+		python3 "$REPO/scripts/ext2-times-check.py" "$XFILE_DISK" \
 			"$QEMU_STARTED_EPOCH" "$QEMU_ENDED_EPOCH" --dirty 2>&1 \
 			| tee -a "$LOG" || true
 		;;

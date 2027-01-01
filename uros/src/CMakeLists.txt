@@ -599,6 +599,12 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/flipc_test)
 endif()
 
+# The queues that chora's disks are served by: who may have what of one, and what
+# becomes of a request (#965).
+if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
+  add_subdirectory(tests/blkq_test)
+endif()
+
 # A capability for one PCI function claims it and no other of its class, and
 # is derived for a child with the address its parent names (#982).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)

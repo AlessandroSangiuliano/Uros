@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #965
+Over: 965-widen-late-to-listen.patch
+Takes out: the second look of a thread at its own request, once it has the ring of answers: whoever had the ring before it may have read that answer, and it sleeps for a second on a ring where nothing more will come
+Expect: blkq_test: (AHCI|virtio) \[14\] .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libblk/blk_queue.c b/uros/src/lib/libblk/blk_queue.c
+index 653396491..78dc44457 100644
+--- a/uros/src/lib/libblk/blk_queue.c
++++ b/uros/src/lib/libblk/blk_queue.c
+@@ -319,7 +319,8 @@ listen_for(struct blk_queue *q, const struct blk_request *r, int *owed)
+ 	flipc2_return_t		came;
+ 
+ 	/* Whoever had `hearing' until now may have heard it. */
+-	if (hear_all(q) != 0 || q->gone || has_come(q, r))
++	/* ablations/965-listens-for-what-it-had.patch */
++	if (hear_all(q) != 0 || q->gone)
+ 		return 0;
+ 	if (*owed)
+ 		came = flipc2_consume_wait_waking(q->answers, LISTEN_MS, q->requests,

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the question whether a block to be read ahead is held already: it is read from the disk beside the one that a write left in the cache, and found first
+Expect: ext2: WRONG .* page-cache cases answered wrong
+Run: --entry 86 300 -smp 4
+
+diff --git a/uros/src/file_systems/page_cache.c b/uros/src/file_systems/page_cache.c
+index 6234d97ee..5318f4c9b 100644
+--- a/uros/src/file_systems/page_cache.c
++++ b/uros/src/file_systems/page_cache.c
+@@ -537,8 +537,7 @@ page_cache_read_ahead(struct page_cache *pc, const daddr_t *blocks,
+ 
+ 	pthread_mutex_lock(&pc->pc_lock);
+ 	for (i = 0; i < n && got < PAGE_CACHE_AHEAD; i++) {
+-		if (keyed(pc, blocks[i]) != NULL)
+-			continue;
++		/* ablations/965-read-ahead-over-a-write.patch */
+ 		victim = take_victim(pc, PC_TAKE_CLEAN, NULL);
+ 		if (victim == NULL)
+ 			break;

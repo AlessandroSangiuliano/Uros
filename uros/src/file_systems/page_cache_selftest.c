@@ -44,7 +44,7 @@
 #define ST_EIO		2500		/* D_IO_ERROR, as a device answers */
 
 /*
- * The writeback double: counts the calls, remembers the last block and its
+ * The writeback double: counts the blocks, remembers the last and its
  * first byte, and answers st_wb_answer for every block, or fails only
  * st_wb_fail_block ((daddr_t)-1: none).
  */
@@ -154,30 +154,38 @@ st_wait_for(volatile int *flag)
 	return *flag;
 }
 
-/* A clean block offered with a ticket taken now, as readahead would. */
-static int
-st_install(struct page_cache *pc, daddr_t b, const unsigned char *blk)
+/* A fill of a disk that has at every block what `ctx' points at. */
+static void
+st_fill_from(void *ctx, struct page_cache_move *m, unsigned int n)
 {
-	return page_cache_install(pc, b, (vm_offset_t)blk, ST_BLOCK,
-				  page_cache_ticket(pc));
+	for (; n > 0; m++, n--) {
+		memcpy((void *)m->data, ctx, m->size);
+		m->rc = 0;
+	}
 }
 
+/* Block `b' read ahead, off a disk that has `blk' there: is it held then? */
 static int
-st_writeback(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	     vm_offset_t phys)
+st_ahead(struct page_cache *pc, daddr_t b, unsigned char *blk)
+{
+	page_cache_read_ahead(pc, &b, 1, st_fill_from, blk);
+	return page_cache_contains(pc, b);
+}
+
+static void
+st_writeback(void *ctx, struct page_cache_move *m, unsigned int n)
 {
 	(void)ctx;
-	(void)size;
-	(void)phys;
-	st_gate_wait(block);
-	st_wb_calls++;
-	if (st_wb_answer != 0)
-		return st_wb_answer;
-	if (block == st_wb_fail_block)
-		return ST_EIO;
-	st_wb_last_block = block;
-	st_wb_last_byte = *(const unsigned char *)data;
-	return 0;
+	for (; n > 0; m++, n--) {
+		st_gate_wait(m->block);
+		st_wb_calls++;
+		m->rc = st_wb_answer != 0 ? st_wb_answer
+			: m->block == st_wb_fail_block ? ST_EIO : 0;
+		if (m->rc != 0)
+			continue;
+		st_wb_last_block = m->block;
+		st_wb_last_byte = *(const unsigned char *)m->data;
+	}
 }
 
 /*
@@ -197,7 +205,7 @@ st_slots_are_fixed(void)
 		return 0;
 	for (b = 1; b <= 6; b++) {
 		memset(blk, (int)b, sizeof(blk));
-		if (st_install(pc, (daddr_t)b, blk) != 0)
+		if (!st_ahead(pc, (daddr_t)b, blk))
 			ok = 0;
 		for (i = 0; i < 2; i++)
 			if (pc->pc_pool[i].pc_data !=
@@ -361,7 +369,7 @@ st_clean_found_past_the_window(void)
 		if (st_write_byte(pc, (daddr_t)b, 0xC1) != 0)
 			ok = 0;
 	memset(blk, 0xC2, sizeof(blk));
-	if (st_install(pc, 1000, blk) != 0)
+	if (!st_ahead(pc, 1000, blk))
 		ok = 0;
 	st_wb_answer = ST_EIO;
 	if (st_write_byte(pc, 2000, 0xC3) != 0 || st_entry(pc, 1000) != 0 ||
@@ -374,7 +382,7 @@ st_clean_found_past_the_window(void)
 
 /*
  * P3: a write lands, copied and dirty, whether the block was cached or not;
- * and an install of a block already written leaves the write alone.
+ * and a read ahead of a block already written leaves the write alone.
  */
 static int
 st_write_lands(void)
@@ -387,7 +395,7 @@ st_write_lands(void)
 	if (pc == 0)
 		return 0;
 	memset(blk, 0x11, sizeof(blk));
-	if (st_install(pc, 1, blk) != 0)
+	if (!st_ahead(pc, 1, blk))
 		ok = 0;
 	memset(blk, 0x22, sizeof(blk));
 	if (page_cache_write(pc, 1, (vm_offset_t)blk, sizeof(blk)) != 0 ||
@@ -397,8 +405,7 @@ st_write_lands(void)
 	if (page_cache_write(pc, 2, (vm_offset_t)blk, sizeof(blk)) != 0)
 		ok = 0;
 	memset(blk, 0x44, sizeof(blk));
-	if (st_install(pc, 2, blk) != PAGE_CACHE_PRESENT ||
-	    !st_holds(pc, 2, 0x33, 1))
+	if (!st_ahead(pc, 2, blk) || !st_holds(pc, 2, 0x33, 1))
 		ok = 0;
 	if (!st_done(pc))
 		ok = 0;
@@ -461,25 +468,28 @@ st_write_refuses_a_part(void)
 }
 
 /*
- * The fill double: waits at the gate for its block, counts the calls, and
- * answers st_fill_answer, or fills the slot with st_fill_byte.
+ * The fill double: counts the times it is asked and the blocks, waits at the
+ * gate for its block, and answers st_fill_answer, or fails only
+ * st_fill_fail_block, or fills the slot with st_fill_byte.
  */
-static unsigned int	st_fill_calls;
+static unsigned int	st_fill_asks, st_fill_calls;
 static int		st_fill_answer;
+static daddr_t		st_fill_fail_block = (daddr_t)-1;
 static unsigned char	st_fill_byte = 0xF0;
 
-static int
-st_fill(void *ctx, daddr_t block, vm_offset_t data, vm_size_t size,
-	vm_offset_t phys)
+static void
+st_fill(void *ctx, struct page_cache_move *m, unsigned int n)
 {
 	(void)ctx;
-	(void)phys;
-	st_gate_wait(block);
-	st_fill_calls++;
-	if (st_fill_answer != 0)
-		return st_fill_answer;
-	memset((void *)data, st_fill_byte, size);
-	return 0;
+	st_fill_asks++;
+	for (; n > 0; m++, n--) {
+		st_gate_wait(m->block);
+		st_fill_calls++;
+		m->rc = st_fill_answer != 0 ? st_fill_answer
+			: m->block == st_fill_fail_block ? ST_EIO : 0;
+		if (m->rc == 0)
+			memset((void *)m->data, st_fill_byte, m->size);
+	}
 }
 
 /* A get on a thread of its own. */
@@ -913,99 +923,132 @@ st_sync_takes_what_was_dirty(void)
 	return ok;
 }
 
-/* An install on a thread of its own, with a ticket taken there. */
-struct st_installer {
+/* A read ahead on a thread of its own, and when it is done. */
+struct st_reader {
 	struct page_cache	*pc;
-	daddr_t			 block;
-	int			 rc;
+	const daddr_t		*blocks;
+	unsigned int		 n;
 	volatile int		 done;
 	pthread_t		 th;
 };
 
 static void *
-st_install_thread(void *arg)
+st_ahead_thread(void *arg)
 {
-	struct st_installer *in = (struct st_installer *)arg;
-	unsigned char blk[ST_BLOCK];
+	struct st_reader *r = (struct st_reader *)arg;
 
-	memset(blk, 0xE7, sizeof(blk));
-	in->rc = st_install(in->pc, in->block, blk);
-	in->done = 1;
+	page_cache_read_ahead(r->pc, r->blocks, r->n, st_fill, 0);
+	r->done = 1;
 	return 0;
 }
 
+static int
+st_ahead_start(struct st_reader *r, struct page_cache *pc,
+	       const daddr_t *blocks, unsigned int n)
+{
+	memset(r, 0, sizeof(*r));
+	r->pc = pc;
+	r->blocks = blocks;
+	r->n = n;
+	return pthread_create(&r->th, 0, st_ahead_thread, r) == 0;
+}
+
+static unsigned int
+st_pinned(const struct page_cache *pc)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < pc->pc_max_entries; i++)
+		n += pc->pc_pool[i].pc_refs != 0;
+	return n;
+}
+
 /*
- * P18: readahead publishes only bytes the disk cannot have changed since its
- * ticket.  A ticket; then a block written, synced clean and evicted: an
- * install of it with that ticket is STALE and leaves it absent, one with a
- * fresh ticket caches it.  An install never touches a dirty block (PRESENT,
- * the write's bytes kept) nor one being read: PRESENT at once, while the
- * fill is held at the gate, and the fill's bytes are what the get sees.
+ * P18: what is read ahead is what the disk has, and costs nobody anything
+ * (#965).  Of five blocks, one is cached and dirty and one is being read by a
+ * get, held at the gate: the other three are read, by one call of the fill,
+ * and are there while that get still waits; the one of them that fails is not
+ * cached.  The dirty block keeps its bytes, the get has its own, and nothing
+ * is left pinned.  Then a write of a block that is being read ahead lands
+ * after the read.  And where every slot is dirty nothing is read, and nothing
+ * is written back to make room.
  */
 static int
-st_install_takes_no_stale_bytes(void)
+st_read_ahead_is_what_the_disk_has(void)
 {
-	struct page_cache	*pc = page_cache_create(2, ST_BLOCK,
+	static const daddr_t	five[5] = { 40, 41, 42, 43, 44 }, one = 12;
+	struct page_cache	*pc = page_cache_create(8, ST_BLOCK,
 							st_writeback, 0);
 	struct st_getter	 g;
-	struct st_installer	 in;
-	unsigned char		 blk[ST_BLOCK];
-	uint64_t		 t;
-	int			 ok = 1, started = 0;
+	struct st_reader	 r;
+	struct st_wr		 w;
+	unsigned int		 asks, reads, wrote;
+	int			 ok = 1, started, writing = 0;
 
 	if (pc == 0)
 		return 0;
-	t = page_cache_ticket(pc);
-	st_wb_answer = 0;
-	if (st_write_byte(pc, 5, 0xD1) != 0 || page_cache_sync(pc) != 0 ||
-	    !st_holds(pc, 5, 0xD1, 0))
+	if (st_write_byte(pc, 41, 0xE1) != 0)
 		ok = 0;
-	memset(blk, 0xD2, sizeof(blk));
-	if (st_install(pc, 6, blk) != 0 || st_install(pc, 8, blk) != 0 ||
-	    page_cache_contains(pc, 5))
-		ok = 0;			/* 5, the oldest, was evicted */
-	memset(blk, 0xD3, sizeof(blk));
-	if (page_cache_install(pc, 5, (vm_offset_t)blk, ST_BLOCK, t) !=
-	    PAGE_CACHE_STALE || page_cache_contains(pc, 5))
-		ok = 0;
-	if (st_install(pc, 5, blk) != 0 || !st_holds(pc, 5, 0xD3, 0))
-		ok = 0;
-	if (st_write_byte(pc, 5, 0xD4) != 0)
-		ok = 0;
-	memset(blk, 0xD5, sizeof(blk));
-	if (st_install(pc, 5, blk) != PAGE_CACHE_PRESENT ||
-	    !st_holds(pc, 5, 0xD4, 1))
-		ok = 0;
-	if (!st_done(pc))
-		ok = 0;
-
-	pc = page_cache_create(4, ST_BLOCK, st_writeback, 0);
-	if (pc == 0)
-		return 0;
-	st_gate_reset(9);
-	if (!st_get_start(&g, pc, 9)) {
+	st_gate_reset(43);
+	if (!st_get_start(&g, pc, 43)) {
 		st_gate_reset((daddr_t)-1);
 		(void) st_done(pc);
 		return 0;
 	}
-	memset(&in, 0, sizeof(in));
-	in.pc = pc;
-	in.block = 9;
-	if (st_wait_for(&st_gate_entered) &&
-	    pthread_create(&in.th, 0, st_install_thread, &in) == 0)
-		started = 1;
-	if (!started || !st_wait_for(&in.done) ||
-	    in.rc != PAGE_CACHE_PRESENT)
-		ok = 0;			/* it waited for the fill, or took it */
+	if (!st_wait_for(&st_gate_entered))
+		ok = 0;
+	asks = st_fill_asks;
+	reads = st_fill_calls;
+	st_fill_fail_block = 44;
+	started = st_ahead_start(&r, pc, five, 5);
+	if (!started || !st_wait_for(&r.done) || st_fill_asks - asks != 1 ||
+	    st_fill_calls - reads != 3 || !st_holds(pc, 40, st_fill_byte, 0) ||
+	    !st_holds(pc, 41, 0xE1, 1) || !st_holds(pc, 42, st_fill_byte, 0) ||
+	    page_cache_contains(pc, 44))
+		ok = 0;			/* or it waited for the get's fill */
 	st_gate_release();
 	(void) pthread_join(g.th, 0);
 	if (started)
-		(void) pthread_join(in.th, 0);
-	st_gate_reset((daddr_t)-1);
+		(void) pthread_join(r.th, 0);
+	st_fill_fail_block = (daddr_t)-1;
 	if (g.rc != 0 || g.e == 0 || !st_bytes(g.e, st_fill_byte))
 		ok = 0;
 	if (g.e != 0)
 		page_cache_put(pc, g.e);
+	if (st_pinned(pc) != 0)
+		ok = 0;
+
+	memset(&w, 0, sizeof(w));
+	w.pc = pc;
+	st_gate_reset(one);
+	started = st_ahead_start(&r, pc, &one, 1);
+	if (started && st_wait_for(&st_gate_entered) &&
+	    pthread_create(&w.th, 0, st_wr_thread, &w) == 0)
+		writing = 1;
+	if (!writing || !st_wait_waiters(pc, 1))
+		ok = 0;			/* it did not wait for the read */
+	st_gate_release();
+	if (started)
+		(void) pthread_join(r.th, 0);
+	if (writing)
+		(void) pthread_join(w.th, 0);
+	st_gate_reset((daddr_t)-1);
+	if (w.rc != 0 || !st_holds(pc, one, 0x17, 1))
+		ok = 0;
+	if (!st_done(pc))
+		ok = 0;
+
+	pc = page_cache_create(2, ST_BLOCK, st_writeback, 0);
+	if (pc == 0)
+		return 0;
+	if (st_write_byte(pc, 1, 0xE2) != 0 || st_write_byte(pc, 2, 0xE3) != 0)
+		ok = 0;
+	asks = st_fill_asks;
+	wrote = st_wb_calls;
+	page_cache_read_ahead(pc, five, 5, st_fill, 0);
+	if (st_fill_asks != asks || st_wb_calls != wrote ||
+	    !st_holds(pc, 1, 0xE2, 1) || !st_holds(pc, 2, 0xE3, 1))
+		ok = 0;
 	if (!st_done(pc))
 		ok = 0;
 	return ok;
@@ -1031,8 +1074,9 @@ st_discard_thread(void *arg)
 
 /*
  * P19: a discarded block leaves the cache and is never written.  A dirty
- * block discarded is gone, a sync writes nothing, and a ticket taken before
- * the discard is stale after it.  A pinned block discarded loses its key and
+ * block discarded is gone, and a sync writes nothing.  One discarded while it
+ * is being read ahead is not there when the read is over, which the discard
+ * waits for.  A pinned block discarded loses its key and
  * keeps its bytes for its holder, and its slot is freed at the put.  A
  * discard of a block being written back waits for the write to land.
  */
@@ -1042,17 +1086,17 @@ st_discard_leaves_nothing(void)
 	struct page_cache	*pc = page_cache_create(4, ST_BLOCK,
 							st_writeback, 0);
 	struct page_cache_entry	*e = 0;
+	static const daddr_t	 five = 5;
 	struct st_syncer	 sy;
+	struct st_reader	 r;
 	struct st_discarder	 d;
-	unsigned char		 blk[ST_BLOCK];
 	unsigned int		 calls;
-	uint64_t		 t;
-	int			 ok = 1, started = 0;
+	int			 ok = 1, started = 0, reading;
 
 	if (pc == 0)
 		return 0;
 	st_wb_answer = 0;
-	t = page_cache_ticket(pc);
+	st_fill_answer = 0;
 	if (st_write_byte(pc, 5, 0xB1) != 0)
 		ok = 0;
 	page_cache_discard(pc, 5);
@@ -1060,12 +1104,27 @@ st_discard_leaves_nothing(void)
 	if (page_cache_contains(pc, 5) || page_cache_sync(pc) != 0 ||
 	    st_wb_calls != calls)
 		ok = 0;
-	memset(blk, 0xB2, sizeof(blk));
-	if (page_cache_install(pc, 5, (vm_offset_t)blk, ST_BLOCK, t) !=
-	    PAGE_CACHE_STALE)
-		ok = 0;
 
-	st_fill_answer = 0;
+	st_gate_reset(5);
+	memset(&d, 0, sizeof(d));
+	d.pc = pc;
+	d.block = 5;
+	reading = st_ahead_start(&r, pc, &five, 1);
+	if (reading && st_wait_for(&st_gate_entered) &&
+	    pthread_create(&d.th, 0, st_discard_thread, &d) == 0)
+		started = 1;
+	if (!started || !st_wait_waiters(pc, 1) || d.done)
+		ok = 0;			/* it did not wait for the read */
+	st_gate_release();
+	if (reading)
+		(void) pthread_join(r.th, 0);
+	if (started)
+		(void) pthread_join(d.th, 0);
+	st_gate_reset((daddr_t)-1);
+	if (!d.done || page_cache_contains(pc, 5) || st_pinned(pc) != 0)
+		ok = 0;
+	started = 0;
+
 	if (page_cache_get(pc, 6, st_fill, 0, &e) != 0 || e == 0) {
 		ok = 0;
 	} else {
@@ -1131,7 +1190,7 @@ st_wrote_thread(void *arg)
  * P20: page_cache_wrote gives the cache what the disk now has.  A clean
  * cached block takes the bytes and stays clean, a dirty one takes them and
  * stays dirty, a part of a block is refused and changes nothing, and an
- * absent block stays absent -- with a ticket taken before now stale.  A
+ * absent block stays absent.  A
  * wrote of a block being read waits for the read, and its bytes are the
  * ones left.
  */
@@ -1143,13 +1202,12 @@ st_wrote_follows_the_disk(void)
 	struct st_getter	 g;
 	struct st_wroter	 w;
 	unsigned char		 blk[ST_BLOCK];
-	uint64_t		 t;
 	int			 ok = 1, started = 0;
 
 	if (pc == 0)
 		return 0;
 	memset(blk, 0x91, sizeof(blk));
-	if (st_install(pc, 5, blk) != 0)
+	if (!st_ahead(pc, 5, blk))
 		ok = 0;
 	memset(blk, 0x92, sizeof(blk));
 	if (page_cache_wrote(pc, 5, (vm_offset_t)blk, ST_BLOCK) != 0 ||
@@ -1165,11 +1223,8 @@ st_wrote_follows_the_disk(void)
 	if (page_cache_wrote(pc, 5, (vm_offset_t)blk, ST_BLOCK / 2) !=
 	    KERN_INVALID_ARGUMENT || !st_holds(pc, 5, 0x92, 0))
 		ok = 0;
-	t = page_cache_ticket(pc);
 	if (page_cache_wrote(pc, 9, (vm_offset_t)blk, ST_BLOCK) != 0 ||
-	    page_cache_contains(pc, 9) ||
-	    page_cache_install(pc, 9, (vm_offset_t)blk, ST_BLOCK, t) !=
-	    PAGE_CACHE_STALE)
+	    page_cache_contains(pc, 9))
 		ok = 0;
 
 	st_fill_answer = 0;
@@ -1220,7 +1275,7 @@ st_copyout_gives_the_bytes(void)
 		return 0;
 	for (i = 0; i < ST_BLOCK; i++)
 		blk[i] = (unsigned char)i;
-	if (st_install(pc, 3, blk) != 0 ||
+	if (!st_ahead(pc, 3, blk) ||
 	    page_cache_get(pc, 3, st_fill, 0, &e) != 0 || e == 0) {
 		if (e != 0)
 			page_cache_put(pc, e);
@@ -1291,7 +1346,7 @@ page_cache_selftest(unsigned int *ran, unsigned int *wrong,
 	st_case(ran, wrong, failed, st_hit_never_fills());
 	st_case(ran, wrong, failed, st_counts_are_one());
 	st_case(ran, wrong, failed, st_write_lands_after_fill());
-	st_case(ran, wrong, failed, st_install_takes_no_stale_bytes());
+	st_case(ran, wrong, failed, st_read_ahead_is_what_the_disk_has());
 	st_case(ran, wrong, failed, st_discard_leaves_nothing());
 	st_case(ran, wrong, failed, st_wrote_follows_the_disk());
 	st_case(ran, wrong, failed, st_copyout_gives_the_bytes());

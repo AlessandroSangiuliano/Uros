@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #965
+Over: 965-widen-domain-stays-for-who-waits.patch
+Takes out: that the end of a claim takes the device out of the buffers that wait for its driver whatever became of its domain -- where that stays they wait on, with nobody left to answer
+Run: --edu --iommu intel --entry 82 200 -smp 4
+Expect: dma_stop_test: \[8\] a page lent to the device, .* -- WRONG, it never came back, nor did two before it
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index cfcc1168b..012ffecbe 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -7079,8 +7079,9 @@ purge_grants_for_locked(natural_t bdf, int out)
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
+-		if (dma_region[i].going_id != 0
+-		    || (out && dma_region[i].kva != 0))
++		/* 965-waits-as-long-as-the-domain */
++		if (out && (dma_region[i].going_id != 0
++			    || dma_region[i].kva != 0))
+ 			(void) region_forget_user_locked(&dma_region[i], bdf);
+ }
+ 

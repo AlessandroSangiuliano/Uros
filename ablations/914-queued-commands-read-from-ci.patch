@@ -5,14 +5,14 @@ Run: --probe-disks --entry 84 120 -smp 4
 Expect: ahci_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- 8 threads gave the disk [0-9]+ commands, 
 
 diff --git a/uros/src/servers/chora/ahci/ahci_ports.c b/uros/src/servers/chora/ahci/ahci_ports.c
-index ba3335bc8..dec4cb74d 100644
+index fd997d7be..190c19005 100644
 --- a/uros/src/servers/chora/ahci/ahci_ports.c
 +++ b/uros/src/servers/chora/ahci/ahci_ports.c
-@@ -150,7 +150,7 @@ port_over(void *arg, uint64_t given, uint64_t *failed)
+@@ -164,7 +164,7 @@ port_over(void *arg, uint64_t given, uint64_t *failed)
  		is = *port_reg(p, PORT_IS);
  		*port_reg(p, PORT_IS) = is;
  	}
--	running = *port_reg(p, p->queued ? PORT_SACT : PORT_CI);
+-	running = *port_reg(p, p->queued && !p->plain ? PORT_SACT : PORT_CI);
 +	running = *port_reg(p, PORT_CI);	/* ablations/914-queued-commands-read-from-ci.patch */
  	if ((is & PORT_IS_FATAL) == 0)
  		return given & ~(uint64_t)running;

@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #965
+Takes out: the asking of the disk to write out its own cache: a flush is answered that it was done
+Expect: blkq_test: (AHCI|virtio) \[9\] a flush, .* -- WRONG
+Run: --queue-disks --entry 87 200 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 715136c2f..3f14ecf9c 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -444,7 +444,7 @@ take(struct queue *q, const struct flipc2_desc *one)
+ 	r->number = 0;
+ 	kr = judge(r, one);
+ 	if (kr != KERN_SUCCESS ||
+-	    (r->c.what == DRIVER_DISK_FLUSH && !q->w->disk->keeps_writes))
++	    r->c.what == DRIVER_DISK_FLUSH) /* ablations/965-flush-answered-by-the-driver.patch */
+ 		finish(r, kr);
+ 	else
+ 		give(r);

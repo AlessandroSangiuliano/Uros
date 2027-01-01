@@ -626,3 +626,35 @@ flipc2_channel_set_wakeup_threshold(flipc2_channel_t ch, uint32_t thresh)
         thresh = 1;
     ch->cons->wakeup_thresh = thresh;
 }
+
+/* The consumer is counted asleep, and what it was told is as it was left there. */
+static int
+flipc2_to_rouse(flipc2_channel_t ch, const volatile uint32_t *word)
+{
+    return __atomic_load_n(word, __ATOMIC_SEQ_CST) != 0 &&
+           __atomic_load_n(&ch->cons->sleepers, __ATOMIC_SEQ_CST) != 0;
+}
+
+/*
+ * flipc2_rouse_consumer (#965).  The consumer says that it sleeps, then looks at the
+ * word; the caller has set the word, and looks here whether it sleeps.  So it saw the
+ * word, or it is counted: asleep, or on its way there, where a wake does nothing yet.
+ * It is woken until it is not counted any more, and is given a moment in between, since
+ * it may be waiting for this processor.
+ *
+ * 🔴 OR UNTIL IT HAS TAKEN THE WORD: it may have done all that it was told, and sleep
+ * again for its peer, by the time that this looks.  Woken then, it would find nothing,
+ * time after time, and hold its peer to account for that.
+ */
+void
+flipc2_rouse_consumer(flipc2_channel_t ch, const volatile uint32_t *word)
+{
+    unsigned int nothing = 0;
+
+    while (flipc2_to_rouse(ch, word)) {
+        (void)FLIPC2_FUTEX_WAKE(&ch->prod->tail, FLIPC2_ALL);
+        if (flipc2_to_rouse(ch, word))
+            (void)urmach_futex(&nothing, URMACH_FUTEX_WAIT |
+                               URMACH_FUTEX_PRIVATE, 0, 1, (unsigned int *)0);
+    }
+}

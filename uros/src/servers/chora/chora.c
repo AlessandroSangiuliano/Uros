@@ -48,6 +48,7 @@
 #include <string.h>
 
 #include "libdriver.h"
+#include "driver_disk.h"
 #include "chora_module.h"
 #include "chora_given.h"
 #include "modload.h"
@@ -65,11 +66,15 @@ static const struct chora_module_ops	*the_module;
 /*
  * #970: chora.defs's routines, then the module's own, if it serves any
  * (chora_module.h).  Each request comes with its sender's identity in its
- * trailer, for the module to read.
+ * trailer, for the module to read.  And the kernel's word that a buffer lent to
+ * the device is going, which is libdriver's (#965): no reply is made, as
+ * mach_msg_server() has it when nobody writes one.
  */
 static boolean_t
 chora_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 {
+	if (driver_lent_rang(&the_device, in))
+		return TRUE;
 	if (chora_server(in, out))
 		return TRUE;
 	return the_module->serve != NULL && the_module->serve(in, out);
@@ -333,6 +338,7 @@ main(int argc, char **argv)
 
 		if (MACH_PORT_VALID(port))
 			port = serve_set(port);
+		driver_disks_publish(&the_device);	/* #965: if it has any */
 		if (ops->serve != NULL && ops->serve_max > max)
 			max = ops->serve_max;
 		for (;;) {

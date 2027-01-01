@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #965
+Takes out: the giving back of the pins of what was read ahead: the blocks are never anybody's victims again, and the cache fills up with them
+Expect: ext2: WRONG .* page-cache cases answered wrong
+Run: --entry 86 300 -smp 4
+
+diff --git a/uros/src/file_systems/page_cache.c b/uros/src/file_systems/page_cache.c
+index 6234d97ee..2de508cc0 100644
+--- a/uros/src/file_systems/page_cache.c
++++ b/uros/src/file_systems/page_cache.c
+@@ -554,8 +554,7 @@ page_cache_read_ahead(struct page_cache *pc, const daddr_t *blocks,
+ 
+ 	pthread_mutex_lock(&pc->pc_lock);
+ 	for (i = 0; i < got; i++) {
+-		if (m[i].rc == 0)
+-			e[i]->pc_refs--;	/* nobody was given it */
++		/* ablations/965-read-ahead-leaves-pins.patch */
+ 		fill_ends(pc, e[i], m[i].rc);
+ 	}
+ 	pthread_mutex_unlock(&pc->pc_lock);

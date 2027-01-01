@@ -1,0 +1,36 @@
+Kind: widen
+Issue: #965
+Holds open: the moment between a thread's look at its request, which is not over, and its taking the ring of answers, one time of sixteen: a tick or so, in which who had the ring before it reads that request's answer
+Run: --queue-disks --entry 87 200 -smp 4
+Premise: blk_queue: \[widen\] 32 threads were late to listen
+
+diff --git a/uros/src/lib/libblk/blk_queue.c b/uros/src/lib/libblk/blk_queue.c
+index 1341b5cfb..653396491 100644
+--- a/uros/src/lib/libblk/blk_queue.c
++++ b/uros/src/lib/libblk/blk_queue.c
+@@ -24,6 +24,7 @@
+ #include <flipc2.h>
+ #include <libcap.h>
+ #include <pthread.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -345,6 +346,17 @@ hear(struct blk_queue *q, const struct blk_request *r, int *owed)
+ 
+ 	if (has_come(q, r))
+ 		return;
++	{
++		static uint32_t	times;		/* 965-widen-late-to-listen */
++		unsigned int	nothing = 0;
++		const uint32_t	n = __atomic_fetch_add(&times, 1, __ATOMIC_RELAXED);
++
++		if (n % 16 == 0)
++			(void)urmach_futex(&nothing, URMACH_FUTEX_WAIT
++					   | URMACH_FUTEX_PRIVATE, 0, 2, NULL);
++		if (n == 16 * 32)
++			printf("blk_queue: [widen] 32 threads were late to listen\n");
++	}
+ 	if (pthread_mutex_trylock(&q->hearing) == 0) {
+ 		late = listen_for(q, r, owed);
+ 		pthread_mutex_unlock(&q->hearing);

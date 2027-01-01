@@ -36,6 +36,7 @@
 #include <mach/mach_types.h>
 #include <mach/boolean.h>
 #include <mach/vm_param.h>
+#include <kern/assert.h>
 #include <kern/misc_protos.h>
 #include <kern/spl.h>
 #include <kern/ipc_mig.h>
@@ -1315,6 +1316,22 @@ device_unpoliced(natural_t bdf)
 }
 
 /*
+ * With device_table_lock held: whether a claim of the device is there, one that
+ * is ending among them.  Who waits for the device's driver has somebody to wait
+ * for then: the end of the claim answers for a driver that does not.
+ */
+static int
+device_claimed_locked(natural_t bdf)
+{
+	unsigned int	i;
+
+	for (i = 0; i < device_nclaims; i++)
+		if (device_claim[i].bdf == bdf)
+			return 1;
+	return 0;
+}
+
+/*
  * And whether it has a domain, to be granted its buffers in and told their
  * addresses there -- which is not the opposite: one that takes physical addresses
  * has one too.  Asked of the device and not of the machine (#619):
@@ -2285,12 +2302,11 @@ struct dma_region {
 
 	/*
 	 * #1196: the region is GOING.  Its owner freed it, or died, and a
-	 * device it was lent to may be writing in it still, with no engine to
-	 * stop it: the memory stays where it was, at `going', and its slot in
-	 * its owner's share.  No lookup finds it, `kva' and `id' being zero;
-	 * its name is `going_id' now, and what is left in user[] is who is
-	 * waited for.  `going_hold' is set while the free is still at its own
-	 * part of the work.
+	 * device it was lent to may be writing in it still: the memory stays
+	 * where it was, at `going', and its slot in its owner's share.  No
+	 * lookup finds it, `kva' and `id' being zero; its name is `going_id'
+	 * now, and what is left in user[] is who is waited for.  `going_hold'
+	 * is set while the free is still at its own part of the work.
 	 */
 	vm_offset_t		going;
 	uint64_t		going_id;
@@ -2710,8 +2726,8 @@ dma_region_there_locked(uint64_t id)
  * gives the other back.  Each caller freed it after this, and two that dropped
  * one region -- its owner, and the task it was mapped for as it died -- freed
  * it twice.  It does not go back while a device may reach it: for good where an
- * engine would not let go of it (#610), and where no engine polices a device it
- * was lent to, until that one's driver is done with it (dma_region_going()).
+ * engine would not let go of it (#610), and until the driver of each device
+ * that it was lent to is done with it (dma_region_going()).
  *
  * #1210: `id', when it is not 0, is the region's own, and another that is at
  * `kva' by now is not it.  And a region that is being mapped is waited for: its
@@ -2789,13 +2805,12 @@ dma_region_drop(vm_offset_t kva, task_t owner, vm_size_t size, natural_t bdf,
 		publish_barrier();
 		r->id = 0;
 		/*
-		 * #1196: of the devices it was lent to, those that no engine
-		 * polices stay: nothing can be taken back from them, and their
-		 * drivers are waited for.
+		 * #1196: the devices it was lent to stay, their drivers being
+		 * waited for.
 		 */
 		r->nusers = 0;
 		for (u = 0; u < snap.nusers; u++)
-			if (device_unpoliced(snap.user[u].bdf))
+			if (device_claimed_locked(snap.user[u].bdf))
 				r->user[r->nusers++] = snap.user[u];
 		r->going = kva;
 		r->going_id = snap.id;
@@ -2926,6 +2941,13 @@ dma_region_undo(vm_offset_t kva, uint64_t id)
  * them.  The device cannot be stopped for it, as the end of a claim stops one
  * (#619): its driver is alive, and it has other transfers to do.
  *
+ * 🔴 AND WHERE ONE DOES, IT TAKES WHAT THE DEVICE HAS NOT LOOKED UP YET (#965).
+ * An engine refuses what a device sends from then on.  A hypervisor's device is
+ * a program: it may look its addresses up as it takes a request, and carry it
+ * out when its own disk gets to it.  Such a buffer went back at once, and
+ * QEMU's AHCI disk wrote in one a second after that, and in one whose owner had
+ * died six times in as many seconds.  So the driver is asked on every machine.
+ *
  * 🔑 ONLY THE DRIVER KNOWS WHEN A TRANSFER IS OVER, so it is asked, once, and
  * nothing is asked of it before.  The device is written down with the buffer
  * the first time it is given an address in it (dma_lent_note()).  A free
@@ -3016,6 +3038,8 @@ dma_region_going(struct dma_region *r, int stuck)
 		r->reached = 1;
 	gone = going_over_locked(r);
 	for (u = 0; u < r->nusers; u++) {
+		/* #965: or nobody answers, and no claim's end does for them. */
+		assert(device_claimed_locked(r->user[u].bdf));
 		of[n] = r->user[u].bdf;
 		at[n++] = lent_port_locked(r->user[u].bdf);
 	}
@@ -5445,8 +5469,8 @@ ds_master_device_dma_identity(
 	 * legacy one cannot be (#591): without it virtio_bus_device_plugged
 	 * leaves dma_as at address_space_memory.  Measured: under --iommu amd
 	 * a page never granted to virtio_blk0a received the superblock.  This
-	 * said "still confined".  #1216: and so its claim's end stops it, and
-	 * what it is lent waits for its driver (device_unpoliced()).
+	 * said "still confined".  #1216: and so its claim's end stops it
+	 * (device_unpoliced()).
 	 */
 	printf("iommu: %02x:%02x.%u asked to be programmed with PHYSICAL "
 	       "addresses — its domain holds what it is granted, which "
@@ -6281,7 +6305,7 @@ ds_master_device_dma_map_foreign_region(
 	struct uros_cap		cap;
 	unsigned int		i, npages = 0;
 	unsigned long		b = 0;
-	int			reads, writes, id = 0, granted = 0;
+	int			reads, writes, id = 0, granted = 0, policed;
 	int			u_reads = 0, u_writes = 0;
 	vm_offset_t		list = 0;
 	vm_size_t		list_bytes, list_size;
@@ -6295,7 +6319,7 @@ ds_master_device_dma_map_foreign_region(
 	*pages = 0;
 	*pagesCnt = 0;
 
-	kr = check_master_port(master_port);
+	kr = check_driver_port(master_port);
 	if (kr != KERN_SUCCESS)
 		return kr;
 	if (bdf == DEVICE_DMA_NO_BDF || tokenCnt != sizeof(struct uros_cap))
@@ -6325,9 +6349,20 @@ ds_master_device_dma_map_foreign_region(
 	if (r == 0)
 		return KERN_INVALID_ADDRESS;
 
-	/* Nothing to keep where nothing would refuse a stale translation. */
-	if (!device_policed(bdf))
-		return KERN_SUCCESS;
+	/*
+	 * #965: where no engine polices the device there is nothing to grant: it is
+	 * given each page where the page is, and written down with the buffer, whose
+	 * free then waits for the driver (#1196).
+	 */
+	policed = device_policed(bdf);
+	if (!policed) {
+		kr = dma_lent_note(r, rid, bdf, cap.cap_id);
+		if (kr != KERN_SUCCESS)
+			return kr;
+		id = 1;
+		u_reads = reads;
+		u_writes = writes;
+	}
 
 	list_bytes = npages * sizeof(vm_address_t);
 	list_size = round_page(list_bytes);
@@ -6346,7 +6381,7 @@ ds_master_device_dma_map_foreign_region(
 		kr = KERN_INVALID_ADDRESS;
 	else if (!claim_still_carries(bdf, (unsigned int)CAP_OP_PCI_DMA_MAP))
 		kr = KERN_NO_ACCESS;		/* #610: as for one page's ask */
-	else
+	else if (policed)
 		kr = dma_grant_locked(r, bdf, &cap, reads, writes, &b, &id,
 				      &granted, &u_reads, &u_writes);
 	if (kr == KERN_SUCCESS)
@@ -6376,26 +6411,20 @@ ds_master_device_dma_map_foreign_region(
 		return kr;
 	}
 
-	/*
-	 * 🔴 AN IDENTITY DOMAIN CONFINES NOTHING.  A device the IOMMU passes
-	 * through -- legacy virtio, whose DMA QEMU never translates (#591) --
-	 * reaches every physical page whatever this grant says, so a kept
-	 * translation would outlive a free exactly as it would with no IOMMU at
-	 * all.  "Isolated" is the device's answer, not the machine's: nothing to
-	 * keep here, and the server asks per transfer.
-	 */
-	if (id) {
-		kmem_free(ipc_kernel_map, list, list_size);
-		return KERN_SUCCESS;
-	}
-
 	kr = vm_map_copyin(ipc_kernel_map, list, list_bytes, TRUE, &list_copy);
 	if (kr != KERN_SUCCESS) {
 		kmem_free(ipc_kernel_map, list, list_size);
 		return kr;
 	}
 
-	*isolated = 1;
+	/*
+	 * 🔴 AN IDENTITY DOMAIN CONFINES NOTHING.  A device the IOMMU passes
+	 * through -- legacy virtio, whose DMA QEMU never translates (#591) --
+	 * reaches every physical page whatever this grant says, as with no IOMMU at
+	 * all.  "Isolated" is the device's answer, not the machine's: what is kept
+	 * here is not taken back from the device by anybody but its driver.
+	 */
+	*isolated = !id;
 	*identity = (natural_t)id;
 	*base = (vm_address_t)b;
 	*ops = (u_reads ? CAP_OP_DMA_DEVICE_READ : 0) |
@@ -7039,17 +7068,20 @@ regions_keep_locked(natural_t bdf)
  * the device has been stopped, or what it reaches is kept
  * (regions_keep_locked()).  Who calls this looks for the ones that are over
  * now, the lock let go (going_sweep()).
+ *
+ * #965: and out of those alone when it is in the domain still, `out' being 0:
+ * their free takes the grant back, or keeps the pages, by itself, and there is
+ * no driver to answer for them any more.
  */
-static unsigned int
-purge_grants_for_locked(natural_t bdf)
+static void
+purge_grants_for_locked(natural_t bdf, int out)
 {
-	unsigned int i, n = 0;
+	unsigned int i;
 
 	for (i = 0; i < DEVICE_MAX_DMA_REGIONS; i++)
-		if (dma_region[i].kva != 0 || dma_region[i].going_id != 0)
-			n += (unsigned int)region_forget_user_locked(
-						&dma_region[i], bdf);
-	return n;
+		if (dma_region[i].going_id != 0
+		    || (out && dma_region[i].kva != 0))
+			(void) region_forget_user_locked(&dma_region[i], bdf);
 }
 
 /*
@@ -7060,11 +7092,12 @@ purge_grants_for_locked(natural_t bdf)
 static int
 device_leaves_its_domain_locked(natural_t bdf)
 {
+	int	out;
+
 	(void) device_md_dma_release(bdf);
-	if (device_md_dma_confined(bdf))
-		return 0;
-	(void) purge_grants_for_locked(bdf);
-	return 1;
+	out = !device_md_dma_confined(bdf);
+	purge_grants_for_locked(bdf, out);
+	return out;
 }
 
 /*
@@ -7356,14 +7389,14 @@ device_master_cap_revoked(uint64_t cap_id)
 				continue;
 			}
 			/*
-			 * 🔴 #1196: but one that nothing polices is not taken
-			 * off the list.  Its next ask is refused, and what it
-			 * was told before it knows still: the free asks its
-			 * driver, whatever has become of the capability.
+			 * 🔴 #1196: but the device is not taken off the list.
+			 * Its next ask is refused, and what it was told before
+			 * it knows still: the free asks its driver, whatever
+			 * has become of the capability.
 			 * #1216: and by another it may be granted anew, one
 			 * whose grant had failed too: nothing of it is mapped.
 			 */
-			if (device_unpoliced(r->user[u].bdf)) {
+			if (device_claimed_locked(r->user[u].bdf)) {
 				torn += r->user[u].reads || r->user[u].writes
 					|| !r->user[u].identity;
 				r->user[u].reads = 0;

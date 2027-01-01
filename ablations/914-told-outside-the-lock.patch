@@ -6,11 +6,11 @@ Run: --iommu intel --testdev --edu --entry 68 300 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: WRONG -- [0-9]+ threads gave [0-9]+ commands .*: [1-9][0-9]* had another answer than their own, 
 
 diff --git a/uros/src/lib/libdriver/commands.c b/uros/src/lib/libdriver/commands.c
-index f81cce5c8..f9eca4217 100644
+index 9f1cd9f46..fd0431699 100644
 --- a/uros/src/lib/libdriver/commands.c
 +++ b/uros/src/lib/libdriver/commands.c
-@@ -82,11 +82,11 @@ driver_command_give(struct driver_commands *q, unsigned int slot)
- 	__atomic_store_n(&q->state[slot], GIVEN, __ATOMIC_RELAXED);
+@@ -145,11 +145,11 @@ driver_command_send(struct driver_commands *q, unsigned int slot,
+ 	q->sent[slot].number = number = ++q->number;
  	q->given |= SLOT(slot);
  	q->count.given++;
 +	pthread_mutex_unlock(&q->lock);	/* ablations/914-told-outside-the-lock.patch */
@@ -19,6 +19,6 @@ index f81cce5c8..f9eca4217 100644
  		(void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 2);
  	q->ops->give(q->arg, slot);
 -	pthread_mutex_unlock(&q->lock);
+ 	return number;
  }
  
- /* With the lock held: the device asked, and what it is done with, a bit each. */

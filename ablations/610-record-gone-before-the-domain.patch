@@ -7,18 +7,15 @@ Expect: dma_reclaim: \[7\] a claim that ends takes its device's grants +FAIL
 Expect: is freed while a device's grant of it stands
 
 diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
-index 90bcfb052..32894e940 100644
+index 96b6f80bc..a4f5cdd84 100644
 --- a/uros/src/mach_kernel/device/device_master.c
 +++ b/uros/src/mach_kernel/device/device_master.c
-@@ -5693,10 +5693,8 @@ device_leaves_its_domain_locked(natural_t bdf)
- 		       "domain\n");
+@@ -7106,7 +7106,7 @@ device_leaves_its_domain_locked(natural_t bdf)
  	} else
  		(void) device_md_dma_release(bdf);
--	if (device_md_dma_confined(bdf))
--		return 0;
- 	(void) purge_grants_for_locked(bdf);
--	return 1;
-+	return !device_md_dma_confined(bdf);
+ 	out = !device_md_dma_confined(bdf);
+-	purge_grants_for_locked(bdf, out);
++	purge_grants_for_locked(bdf, 1);  /* 610-record-gone-before-the-domain */
+ 	return out;
  }
  
- /*

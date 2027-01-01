@@ -106,7 +106,7 @@ port_give(void *arg, unsigned int slot)
 
 	/* The command lies in memory before the device is told of it. */
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
-	if (p->queued)
+	if (p->queued && !p->plain)
 		*port_reg(p, PORT_SACT) = 1u << slot;
 	*port_reg(p, PORT_CI) = 1u << slot;
 }
@@ -164,7 +164,7 @@ port_over(void *arg, uint64_t given, uint64_t *failed)
 		is = *port_reg(p, PORT_IS);
 		*port_reg(p, PORT_IS) = is;
 	}
-	running = *port_reg(p, p->queued ? PORT_SACT : PORT_CI);
+	running = *port_reg(p, p->queued && !p->plain ? PORT_SACT : PORT_CI);
 	if ((is & PORT_IS_FATAL) == 0)
 		return given & ~(uint64_t)running;
 
@@ -215,19 +215,73 @@ ahci_hold_interrupts(struct ahci_port *p, int held)
 	*port_reg(p, PORT_IE) = held ? 0 : PORT_RAISES;
 }
 
+static struct ahci_cmd_hdr *
+header_of(const struct ahci_port *p, unsigned int slot)
+{
+	return (struct ahci_cmd_hdr *)p->memory + slot;
+}
+
+/* `fis' and what it is to move, where the HBA reads its command `slot'. */
+static void
+write_table(struct ahci_port *p, unsigned int slot, struct ata_fis_h2d *fis,
+	    const struct driver_segment *seg, unsigned int segments, int write)
+{
+	struct ahci_cmd_hdr	*hdr = header_of(p, slot);
+	struct ahci_cmd_table	*tbl;
+	const uint64_t		at = p->memory_at + TABLES_AT + slot * TABLE_BYTES;
+	unsigned int		i;
+
+	/* A queued command's slot is its tag, in the count's place. */
+	if (p->queued && !p->plain)
+		fis->sector_count = (uint8_t)(slot << 3);
+
+	tbl = (struct ahci_cmd_table *)(p->memory + TABLES_AT + slot * TABLE_BYTES);
+	memset(tbl, 0, TABLE_BYTES);
+	memcpy(tbl->cfis, fis, sizeof *fis);
+	for (i = 0; i < segments; i++) {
+		tbl->prdt[i].dba = (uint32_t)seg[i].at;
+		tbl->prdt[i].dbau = (uint32_t)(seg[i].at >> 32);
+		tbl->prdt[i].dbc = PRDT_DBC(seg[i].bytes);
+	}
+
+	memset(hdr, 0, sizeof *hdr);
+	hdr->opts = (uint16_t)(CMD_HDR_CFL(sizeof *fis / 4)
+			       | (write ? CMD_HDR_W : 0));
+	hdr->prdtl = (uint16_t)segments;
+	hdr->ctba = (uint32_t)at;
+	hdr->ctbau = (uint32_t)(at >> 32);
+}
+
+/* A command that is over has moved all of its bytes: the HBA counts them, for one that
+ * was not queued (§5.4.1). */
+static int
+moved_whole(const struct ahci_port *p, unsigned int slot, unsigned int bytes)
+{
+	const uint32_t	moved = *(volatile uint32_t *)&header_of(p, slot)->prdbc;
+
+	if ((p->queued && !p->plain) || moved == bytes)
+		return 1;
+	driver_log(p->hba->d, "port %u moved %u bytes of %u, and said that it was "
+		   "done", p->number, moved, bytes);
+	return 0;
+}
+
 kern_return_t
 ahci_command(struct ahci_port *p, struct ata_fis_h2d *fis, const uint64_t *pages,
 	     unsigned int bytes, int write, unsigned int ms)
 {
-	struct ahci_cmd_hdr	*hdr;
-	struct ahci_cmd_table	*tbl;
-	uint64_t		at;
+	struct driver_segment	seg[AHCI_PAGES];
 	unsigned int		i, left = bytes;
 	kern_return_t		kr;
 	int			slot;
 
 	if (bytes > AHCI_PAGES * AHCI_PAGE)
 		return KERN_INVALID_ARGUMENT;
+	for (i = 0; left != 0; i++) {
+		seg[i] = (struct driver_segment){ pages[i], left < AHCI_PAGE ? left
+						  : AHCI_PAGE, 0 };
+		left -= seg[i].bytes;
+	}
 	slot = driver_command_begin(&p->commands);
 	if (slot < 0)
 		return KERN_RESOURCE_SHORTAGE;
@@ -235,46 +289,41 @@ ahci_command(struct ahci_port *p, struct ata_fis_h2d *fis, const uint64_t *pages
 		driver_command_end(&p->commands, (unsigned int)slot);
 		return KERN_FAILURE;
 	}
-
-	/* A queued command's slot is its tag, in the count's place. */
-	if (p->queued)
-		fis->sector_count = (uint8_t)(slot << 3);
-
-	at = p->memory_at + TABLES_AT + (unsigned int)slot * TABLE_BYTES;
-	tbl = (struct ahci_cmd_table *)(p->memory + TABLES_AT
-					+ (unsigned int)slot * TABLE_BYTES);
-	memset(tbl, 0, TABLE_BYTES);
-	memcpy(tbl->cfis, fis, sizeof *fis);
-	for (i = 0; left != 0; i++) {
-		unsigned int	n = left < AHCI_PAGE ? left : AHCI_PAGE;
-
-		tbl->prdt[i].dba = (uint32_t)pages[i];
-		tbl->prdt[i].dbau = (uint32_t)(pages[i] >> 32);
-		tbl->prdt[i].dbc = PRDT_DBC(n);
-		left -= n;
-	}
-
-	hdr = (struct ahci_cmd_hdr *)p->memory + slot;
-	memset(hdr, 0, sizeof *hdr);
-	hdr->opts = (uint16_t)(CMD_HDR_CFL(sizeof *fis / 4)
-			       | (write ? CMD_HDR_W : 0));
-	hdr->prdtl = (uint16_t)i;
-	hdr->ctba = (uint32_t)at;
-	hdr->ctbau = (uint32_t)(at >> 32);
-
+	write_table(p, (unsigned int)slot, fis, seg, i, write);
 	driver_command_give(&p->commands, (unsigned int)slot);
 	kr = driver_command_wait(&p->commands, (unsigned int)slot, ms);
-
-	/* A command that is over has moved all of its bytes: the HBA counts them,
-	 * for one that was not queued (§5.4.1). */
-	if (kr == KERN_SUCCESS && !p->queued &&
-	    *(volatile uint32_t *)&hdr->prdbc != bytes) {
-		driver_log(p->hba->d, "port %u moved %u bytes of %u, and said "
-			   "that it was done", p->number, hdr->prdbc, bytes);
+	if (kr == KERN_SUCCESS && !moved_whole(p, (unsigned int)slot, bytes))
 		kr = KERN_FAILURE;
-	}
 	driver_command_end(&p->commands, (unsigned int)slot);
 	return kr;
+}
+
+/* Sectors from `lba' on, read or written, as the port has them asked for. */
+static void
+move_fis(const struct ahci_port *p, struct ata_fis_h2d *fis, uint64_t lba,
+	 unsigned int sectors, int write)
+{
+	memset(fis, 0, sizeof *fis);
+	fis->fis_type = FIS_TYPE_H2D;
+	fis->flags = FIS_H2D_FLAG_CMD;
+	fis->device = ATA_DEV_LBA;
+	fis->lba_lo = (uint8_t)lba;
+	fis->lba_mid = (uint8_t)(lba >> 8);
+	fis->lba_hi = (uint8_t)(lba >> 16);
+	fis->lba_lo_exp = (uint8_t)(lba >> 24);
+	fis->lba_mid_exp = (uint8_t)(lba >> 32);
+	fis->lba_hi_exp = (uint8_t)(lba >> 40);
+	if (p->queued) {
+		fis->command = write ? ATA_CMD_WRITE_FPDMA_QUEUED
+				     : ATA_CMD_READ_FPDMA_QUEUED;
+		fis->features = (uint8_t)sectors;
+		fis->features_exp = (uint8_t)(sectors >> 8);
+	} else {
+		fis->command = write ? ATA_CMD_WRITE_DMA_EXT
+				     : ATA_CMD_READ_DMA_EXT;
+		fis->sector_count = (uint8_t)sectors;
+		fis->sector_count_exp = (uint8_t)(sectors >> 8);
+	}
 }
 
 kern_return_t
@@ -287,29 +336,38 @@ ahci_move(struct ahci_port *p, uint64_t lba, unsigned int sectors,
 	    sectors > AHCI_PAGES * AHCI_PAGE / p->sector_bytes ||
 	    lba >= p->sectors || sectors > p->sectors - lba)
 		return KERN_INVALID_ARGUMENT;
-
-	memset(&fis, 0, sizeof fis);
-	fis.fis_type = FIS_TYPE_H2D;
-	fis.flags = FIS_H2D_FLAG_CMD;
-	fis.device = ATA_DEV_LBA;
-	fis.lba_lo = (uint8_t)lba;
-	fis.lba_mid = (uint8_t)(lba >> 8);
-	fis.lba_hi = (uint8_t)(lba >> 16);
-	fis.lba_lo_exp = (uint8_t)(lba >> 24);
-	fis.lba_mid_exp = (uint8_t)(lba >> 32);
-	fis.lba_hi_exp = (uint8_t)(lba >> 40);
-	if (p->queued) {
-		fis.command = write ? ATA_CMD_WRITE_FPDMA_QUEUED
-				    : ATA_CMD_READ_FPDMA_QUEUED;
-		fis.features = (uint8_t)sectors;
-		fis.features_exp = (uint8_t)(sectors >> 8);
-	} else {
-		fis.command = write ? ATA_CMD_WRITE_DMA_EXT
-				    : ATA_CMD_READ_DMA_EXT;
-		fis.sector_count = (uint8_t)sectors;
-		fis.sector_count_exp = (uint8_t)(sectors >> 8);
-	}
+	move_fis(p, &fis, lba, sectors, write);
 	return ahci_command(p, &fis, pages, sectors * p->sector_bytes, write, ms);
+}
+
+int
+ahci_write_command(void *arg, unsigned int slot,
+		   const struct driver_disk_command *c)
+{
+	struct ahci_port	*p = arg;
+	struct ata_fis_h2d	fis;
+
+	if (p->dead)
+		return 0;
+	/* Whoever gives a flush has every slot, so nothing else reads this. */
+	p->plain = c->what == DRIVER_DISK_FLUSH;
+	if (p->plain) {
+		memset(&fis, 0, sizeof fis);
+		fis.fis_type = FIS_TYPE_H2D;
+		fis.flags = FIS_H2D_FLAG_CMD;
+		fis.device = ATA_DEV_LBA;
+		fis.command = ATA_CMD_FLUSH_CACHE_EXT;
+	} else
+		move_fis(p, &fis, c->block, c->blocks, c->what == DRIVER_DISK_WRITE);
+	write_table(p, slot, &fis, c->segment, c->segments,
+		    c->what == DRIVER_DISK_WRITE);
+	return 1;
+}
+
+int
+ahci_moved_whole(void *arg, unsigned int slot, const struct driver_disk_command *c)
+{
+	return moved_whole(arg, slot, c->bytes);
 }
 
 /* ---- the disk on a port ---- */
@@ -379,6 +437,12 @@ port_identify(struct ahci_port *p)
 		return 0;
 	}
 
+	/* Words 82 and 83 say what it has, where the two highest bits of 83 are 01, and 85
+	 * what of that is on: a cache of what is written, and a command to empty it. */
+	p->keeps_writes = (id[ATA_ID_CMD_SET_2] & 0xC000) == 0x4000 &&
+			  (id[ATA_ID_CMD_SET_2] & (1u << 13)) != 0 &&
+			  (id[82] & (1u << 5)) != 0 && (id[85] & (1u << 5)) != 0;
+
 	p->depth = h->slots;
 	if ((h->cap & CAP_SNCQ) && id[ATA_ID_SATA_CAP] != 0xFFFF &&
 	    (id[ATA_ID_SATA_CAP] & ATA_ID_SATA_CAP_NCQ)) {
@@ -390,9 +454,10 @@ port_identify(struct ahci_port *p)
 	}
 	driver_commands_depth(&p->commands, p->depth);
 	driver_log(h->d, "port %u: \"%s\", serial \"%s\", %llu sectors of %u bytes, "
-		   "%u commands at a time%s", p->number, p->model, p->serial,
+		   "%u commands at a time%s%s", p->number, p->model, p->serial,
 		   (unsigned long long)p->sectors, p->sector_bytes, p->depth,
-		   p->queued ? ", queued" : "");
+		   p->queued ? ", queued" : "", p->keeps_writes
+		   ? ", writes kept in a cache" : "");
 	return 1;
 }
 

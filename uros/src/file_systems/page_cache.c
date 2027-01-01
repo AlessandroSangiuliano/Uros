@@ -75,7 +75,7 @@ hash_remove(struct page_cache *pc, struct page_cache_entry *e)
 
 /*
  * #599: how take_victim may make room.  PC_TAKE_CLEAN never writes a block
- * back for it -- a readahead insert has no business costing a disk write --
+ * back for it -- reading ahead has no business costing a disk write --
  * and PC_TAKE_ANY may write back up to PC_EVICT_TRIES dirty victims.
  */
 #define PC_TAKE_CLEAN	0
@@ -91,6 +91,18 @@ evictable(const struct page_cache_entry *e)
 	return e->pc_state == PC_VALID && e->pc_refs == 0 && !e->pc_busy;
 }
 
+/* The entry keyed `block', in whatever state, or NULL; with pc_lock held. */
+static struct page_cache_entry *
+keyed(const struct page_cache *pc, daddr_t block)
+{
+	struct page_cache_entry *e;
+
+	for (e = pc->pc_hash[PC_HASH(block)]; e; e = e->pc_hash_next)
+		if (e->pc_block == block)
+			break;
+	return e;
+}
+
 /*
  * The entry keyed `block' once no fill of it is in flight, or NULL; with
  * pc_lock held, which the wait gives up and takes back.  #599: every lookup
@@ -104,9 +116,7 @@ find_ready(struct page_cache *pc, daddr_t block)
 	struct page_cache_entry *e;
 
 	for (;;) {
-		for (e = pc->pc_hash[PC_HASH(block)]; e; e = e->pc_hash_next)
-			if (e->pc_block == block)
-				break;
+		e = keyed(pc, block);
 		if (e == NULL || e->pc_state != PC_FILLING)
 			return e;
 		pc->pc_nwaiters++;
@@ -127,7 +137,6 @@ key_entry(struct page_cache *pc, struct page_cache_entry *e, daddr_t block,
 	e->pc_busy = 0;
 	e->pc_dirty = 0;
 	e->pc_wfail = 0;
-	e->pc_clean_seq = 0;
 	e->pc_hash_next = pc->pc_hash[h];
 	pc->pc_hash[h] = e;
 	lru_insert_mru(pc, e);
@@ -146,17 +155,10 @@ free_entry(struct page_cache *pc, struct page_cache_entry *e)
 	pc->pc_free = e;
 }
 
-/*
- * Detach an entry that is being taken, and count it.  #599: a copy the disk
- * got bytes from, or bytes into (a writeback, page_cache_wrote), leaves the
- * cache here, so pc_forget rises to when that happened (page_cache_install).
- */
+/* Detach an entry that is being taken, and count it. */
 static struct page_cache_entry *
 take_detach(struct page_cache *pc, struct page_cache_entry *e)
 {
-	if (e->pc_clean_seq > pc->pc_forget)
-		pc->pc_forget = e->pc_clean_seq;
-	e->pc_clean_seq = 0;
 	lru_remove(e);
 	hash_remove(pc, e);
 	pc->pc_count--;
@@ -167,6 +169,14 @@ take_detach(struct page_cache *pc, struct page_cache_entry *e)
 	e->pc_dirty = 0;
 	e->pc_wfail = 0;
 	return e;
+}
+
+/* An entry's block and slot, for a fill or a writeback, which has yet to answer. */
+static struct page_cache_move
+move_of(const struct page_cache_entry *e)
+{
+	return (struct page_cache_move){ e->pc_block, e->pc_data, e->pc_size,
+					 KERN_FAILURE };
 }
 
 /*
@@ -181,8 +191,8 @@ take_detach(struct page_cache *pc, struct page_cache_entry *e)
  * slot.
  *
  * The writeback runs under pc_lock, as it did.  It cannot deadlock: the
- * callback takes no lock of the cache's, and the block server it calls is
- * single-threaded and never calls back into ext_server.
+ * callback takes no lock of the cache's, and whoever drives the disk never
+ * calls back into this task.
  *
  * Order: the free list; a clean entry among the PC_VICTIM_SCAN oldest; (ANY)
  * up to PC_EVICT_TRIES dirty victims written back; any clean entry at all;
@@ -192,8 +202,9 @@ static struct page_cache_entry *
 take_victim(struct page_cache *pc, int mode, int *wb_rc)
 {
 	struct page_cache_entry *e, *prev;
+	struct page_cache_move m;
 	unsigned int n;
-	int tries = 0, rc;
+	int tries = 0;
 
 	if (pc->pc_free) {
 		e = pc->pc_free;
@@ -216,20 +227,19 @@ take_victim(struct page_cache *pc, int mode, int *wb_rc)
 		if (!evictable(e) || !e->pc_dirty)
 			continue;
 		tries++;
-		rc = pc->pc_writeback(pc->pc_writeback_ctx, e->pc_block,
-				      e->pc_data, e->pc_size, e->pc_phys);
-		if (rc == 0) {
+		m = move_of(e);
+		pc->pc_writeback(pc->pc_writeback_ctx, &m, 1);
+		if (m.rc == 0) {
 			pc->pc_writebacks++;
-			e->pc_clean_seq = ++pc->pc_seq;
 			return take_detach(pc, e);
 		}
 		if (wb_rc != NULL)
-			*wb_rc = rc;
+			*wb_rc = m.rc;
 		if (!e->pc_wfail && !page_cache_quiet)
 			printf("page cache: block %lu could not be written back "
 			       "(%d) — it stays cached and dirty, and is tried "
 			       "again at the next sync\n",
-			       (unsigned long)e->pc_block, rc);
+			       (unsigned long)e->pc_block, m.rc);
 		e->pc_wfail = 1;
 		lru_remove(e);
 		lru_insert_mru(pc, e);
@@ -249,7 +259,7 @@ take_victim(struct page_cache *pc, int mode, int *wb_rc)
  */
 static struct page_cache *
 page_cache_alloc(unsigned int max_entries, vm_size_t block_size,
-		 page_cache_writeback_fn writeback, void *ctx)
+		 page_cache_move_fn writeback, void *ctx)
 {
 	struct page_cache *pc;
 	unsigned int i;
@@ -307,7 +317,7 @@ page_cache_alloc(unsigned int max_entries, vm_size_t block_size,
  */
 struct page_cache *
 page_cache_create(unsigned int max_entries, vm_size_t block_size,
-		  page_cache_writeback_fn writeback, void *ctx)
+		  page_cache_move_fn writeback, void *ctx)
 {
 	struct page_cache *pc = page_cache_alloc(max_entries, block_size,
 						 writeback, ctx);
@@ -407,55 +417,6 @@ page_cache_copyout(struct page_cache *pc, struct page_cache_entry *e,
 	return KERN_SUCCESS;
 }
 
-uint64_t
-page_cache_ticket(struct page_cache *pc)
-{
-	uint64_t t;
-
-	pthread_mutex_lock(&pc->pc_lock);
-	t = pc->pc_seq;
-	pthread_mutex_unlock(&pc->pc_lock);
-	return t;
-}
-
-/*
- * #599: see page_cache.h.  It replaces page_cache_insert, which waited out a
- * key being read, wrote nothing back but took any clean slot, and could not
- * tell bytes read before a writeback from bytes read after it.
- */
-int
-page_cache_install(struct page_cache *pc, daddr_t block, vm_offset_t data,
-		   vm_size_t size, uint64_t ticket)
-{
-	struct page_cache_entry *e;
-
-	if (size != pc->pc_block_size)
-		return KERN_INVALID_ARGUMENT;
-
-	pthread_mutex_lock(&pc->pc_lock);
-	if (pc->pc_forget > ticket) {
-		pthread_mutex_unlock(&pc->pc_lock);
-		return PAGE_CACHE_STALE;
-	}
-	/* Held, cached or being read: left alone, and never waited for */
-	for (e = pc->pc_hash[PC_HASH(block)]; e; e = e->pc_hash_next)
-		if (e->pc_block == block) {
-			pthread_mutex_unlock(&pc->pc_lock);
-			return PAGE_CACHE_PRESENT;
-		}
-
-	/* A free or clean slot: an install never costs a writeback */
-	e = take_victim(pc, PC_TAKE_CLEAN, NULL);
-	if (e == NULL) {
-		pthread_mutex_unlock(&pc->pc_lock);
-		return KERN_RESOURCE_SHORTAGE;
-	}
-	memcpy((void *)e->pc_data, (void *)data, size);
-	key_entry(pc, e, block, PC_VALID);
-	pthread_mutex_unlock(&pc->pc_lock);
-	return 0;
-}
-
 int
 page_cache_write(struct page_cache *pc, daddr_t block, vm_offset_t data,
 		 vm_size_t size)
@@ -498,17 +459,38 @@ page_cache_write(struct page_cache *pc, daddr_t block, vm_offset_t data,
 }
 
 /*
- * #599: see page_cache.h.  The fill runs outside pc_lock on a slot keyed
- * FILLING and pinned by this call: every other lookup of the key waits
- * (find_ready), eviction skips it (evictable), and it is published VALID or
- * withdrawn to the free list in one hold, with a broadcast either way.
+ * #599: see page_cache.h.  A fill runs outside pc_lock on slots keyed FILLING and pinned
+ * by who runs it: every other lookup of a key waits (find_ready), eviction skips it
+ * (evictable), and it is published VALID or withdrawn to the free list in one hold, with a
+ * broadcast either way.
  */
+static void
+fill_begins(struct page_cache *pc, struct page_cache_entry *e, daddr_t block)
+{
+	key_entry(pc, e, block, PC_FILLING);
+	e->pc_refs = 1;
+}
+
+static void
+fill_ends(struct page_cache *pc, struct page_cache_entry *e, int rc)
+{
+	if (rc == 0) {
+		e->pc_state = PC_VALID;
+	} else {
+		lru_remove(e);
+		hash_remove(pc, e);
+		pc->pc_count--;
+		free_entry(pc, e);
+	}
+	pthread_cond_broadcast(&pc->pc_cond);
+}
+
 int
-page_cache_get(struct page_cache *pc, daddr_t block, page_cache_fill_fn fill,
+page_cache_get(struct page_cache *pc, daddr_t block, page_cache_move_fn fill,
 	       void *ctx, struct page_cache_entry **ep)
 {
 	struct page_cache_entry *e;
-	int rc;
+	struct page_cache_move m;
 
 	*ep = NULL;
 	pthread_mutex_lock(&pc->pc_lock);
@@ -529,25 +511,54 @@ page_cache_get(struct page_cache *pc, daddr_t block, page_cache_fill_fn fill,
 		pthread_mutex_unlock(&pc->pc_lock);
 		return 0;		/* no slot: the caller reads uncached */
 	}
-	key_entry(pc, e, block, PC_FILLING);
-	e->pc_refs = 1;
+	fill_begins(pc, e, block);
+	m = move_of(e);
 	pthread_mutex_unlock(&pc->pc_lock);
 
-	rc = fill(ctx, block, e->pc_data, e->pc_size, e->pc_phys);
+	fill(ctx, &m, 1);
 
 	pthread_mutex_lock(&pc->pc_lock);
-	if (rc == 0) {
-		e->pc_state = PC_VALID;
+	fill_ends(pc, e, m.rc);
+	if (m.rc == 0)
 		*ep = e;
-	} else {
-		lru_remove(e);
-		hash_remove(pc, e);
-		pc->pc_count--;
-		free_entry(pc, e);
-	}
-	pthread_cond_broadcast(&pc->pc_cond);
 	pthread_mutex_unlock(&pc->pc_lock);
-	return rc;
+	return m.rc;
+}
+
+/* See page_cache.h.  A key that is held is never waited for: two that read ahead of each
+ * other would each hold what the other waits for. */
+void
+page_cache_read_ahead(struct page_cache *pc, const daddr_t *blocks,
+		      unsigned int n, page_cache_move_fn fill, void *ctx)
+{
+	struct page_cache_entry	*e[PAGE_CACHE_AHEAD], *victim;
+	struct page_cache_move	m[PAGE_CACHE_AHEAD];
+	unsigned int		i, got = 0;
+
+	pthread_mutex_lock(&pc->pc_lock);
+	for (i = 0; i < n && got < PAGE_CACHE_AHEAD; i++) {
+		if (keyed(pc, blocks[i]) != NULL)
+			continue;
+		victim = take_victim(pc, PC_TAKE_CLEAN, NULL);
+		if (victim == NULL)
+			break;
+		fill_begins(pc, victim, blocks[i]);
+		m[got] = move_of(victim);
+		e[got++] = victim;
+	}
+	pthread_mutex_unlock(&pc->pc_lock);
+	if (got == 0)
+		return;
+
+	fill(ctx, m, got);
+
+	pthread_mutex_lock(&pc->pc_lock);
+	for (i = 0; i < got; i++) {
+		if (m[i].rc == 0)
+			e[i]->pc_refs--;	/* nobody was given it */
+		fill_ends(pc, e[i], m[i].rc);
+	}
+	pthread_mutex_unlock(&pc->pc_lock);
 }
 
 void
@@ -576,19 +587,6 @@ page_cache_wrote(struct page_cache *pc, daddr_t block, vm_offset_t data,
 	if (e != NULL) {
 		memcpy((void *)e->pc_data, (void *)data, size);
 		e->pc_wgen++;
-		/*
-		 * The copy now holds bytes the disk got after any ticket
-		 * taken before this, so its leaving the cache must raise
-		 * pc_forget past them -- as a writeback's clean copy does
-		 * (found in review: a clean copy kept pc_clean_seq 0, its
-		 * eviction raised nothing, and an older readahead installed
-		 * the pre-write block).  A dirty copy keeps its dirty
-		 * sequence: its sync will stamp it.
-		 */
-		if (!e->pc_dirty)
-			e->pc_clean_seq = ++pc->pc_seq;
-	} else {
-		pc->pc_forget = ++pc->pc_seq;
 	}
 	pthread_mutex_unlock(&pc->pc_lock);
 	return KERN_SUCCESS;
@@ -608,9 +606,7 @@ page_cache_discard(struct page_cache *pc, daddr_t block)
 
 	pthread_mutex_lock(&pc->pc_lock);
 	for (;;) {
-		for (e = pc->pc_hash[PC_HASH(block)]; e; e = e->pc_hash_next)
-			if (e->pc_block == block)
-				break;
+		e = keyed(pc, block);
 		if (e == NULL || (e->pc_state != PC_FILLING && !e->pc_busy))
 			break;
 		pc->pc_nwaiters++;
@@ -623,7 +619,6 @@ page_cache_discard(struct page_cache *pc, daddr_t block)
 		pc->pc_count--;
 		e->pc_dirty = 0;
 		e->pc_wfail = 0;
-		e->pc_clean_seq = 0;
 		if (e->pc_refs > 0) {
 			e->pc_block = -1;
 			e->pc_state = PC_ORPHAN;
@@ -631,7 +626,6 @@ page_cache_discard(struct page_cache *pc, daddr_t block)
 			free_entry(pc, e);
 		}
 	}
-	pc->pc_forget = ++pc->pc_seq;
 	pthread_mutex_unlock(&pc->pc_lock);
 }
 
@@ -641,29 +635,21 @@ page_cache_contains(struct page_cache *pc, daddr_t block)
 	struct page_cache_entry *e;
 
 	pthread_mutex_lock(&pc->pc_lock);
-	for (e = pc->pc_hash[PC_HASH(block)]; e; e = e->pc_hash_next)
-		if (e->pc_block == block)
-			break;
+	e = keyed(pc, block);
 	pthread_mutex_unlock(&pc->pc_lock);
 	return e != NULL;
 }
 
-/*
- * Maximum dirty entries collected per sync pass.
- * Kept small to limit stack usage (each slot = 12 bytes on i386).
- */
+/* Dirty blocks written together by a sync, and what the disk may order as it likes. */
 #define SYNC_BATCH	64
 
 struct sync_entry {
 	struct page_cache_entry *e;	/* #599: the entry itself, pinned busy */
 	unsigned int	wgen;		/* its write count when collected */
-	daddr_t		block;
-	vm_offset_t	data;
-	vm_size_t	size;
-	vm_offset_t	phys;
 };
 
-/* Sort batch by block number (insertion sort, N <= 64) */
+/* Sort batch by block number (insertion sort, N <= 64): a disk that is told of them one
+ * after the other finds them in a row. */
 static void
 batch_sort(struct sync_entry *b, int n)
 {
@@ -673,7 +659,7 @@ batch_sort(struct sync_entry *b, int n)
 	for (i = 1; i < n; i++) {
 		tmp = b[i];
 		j = i - 1;
-		while (j >= 0 && b[j].block > tmp.block) {
+		while (j >= 0 && b[j].e->pc_block > tmp.e->pc_block) {
 			b[j + 1] = b[j];
 			j--;
 		}
@@ -682,46 +668,47 @@ batch_sort(struct sync_entry *b, int n)
 }
 
 /*
- * Post-writeback bookkeeping for `count' collected entries, under lock:
- * always drop the busy pin; mark an entry clean only if the write landed and
- * nothing wrote into it since it was collected (#599: by the entry pointer
- * and its write count -- by block number, a write that landed during the
- * writeback was marked clean without ever reaching the disk).
+ * After the writeback of `n' collected entries: always drop the busy pin; mark an entry
+ * clean only if its write landed and nothing wrote into it since it was collected (#599:
+ * by the entry pointer and its write count -- by block number, a write that landed during
+ * the writeback was marked clean without ever reaching the disk).  How many did not land.
  */
-static void
-mark_range_done(struct page_cache *pc, const struct sync_entry *b, int count,
-		int success)
+static int
+written_back(struct page_cache *pc, const struct sync_entry *b,
+	     const struct page_cache_move *m, int n)
 {
-	int i;
+	int i, failed = 0;
 
 	pthread_mutex_lock(&pc->pc_lock);
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < n; i++) {
 		struct page_cache_entry *ce = b[i].e;
 
 		ce->pc_busy = 0;
-		if (success && ce->pc_wgen == b[i].wgen) {
+		failed += m[i].rc != 0;
+		if (m[i].rc == 0 && ce->pc_wgen == b[i].wgen) {
 			ce->pc_dirty = 0;
 			ce->pc_wfail = 0;
-			ce->pc_clean_seq = ++pc->pc_seq;	/* #599 */
 			pc->pc_writebacks++;
-		} else if (!success && !ce->pc_wfail) {
+		} else if (m[i].rc != 0 && !ce->pc_wfail) {
 			/* #599: said once, not every 5 s */
 			if (!page_cache_quiet)
 				printf("page cache: block %lu could not be "
-				       "written back — it stays dirty, and "
+				       "written back (%d) — it stays dirty, and "
 				       "is tried again at the next sync\n",
-				       (unsigned long)ce->pc_block);
+				       (unsigned long)ce->pc_block, m[i].rc);
 			ce->pc_wfail = 1;
 		}
 	}
 	pthread_cond_broadcast(&pc->pc_cond);	/* #599: discard waits on busy */
 	pthread_mutex_unlock(&pc->pc_lock);
+	return failed;
 }
 
 int
 page_cache_sync(struct page_cache *pc)
 {
 	struct sync_entry batch[SYNC_BATCH];
+	struct page_cache_move m[SYNC_BATCH];
 	int n, i, failures = 0;
 	uint64_t horizon;
 	unsigned int call;
@@ -746,7 +733,7 @@ page_cache_sync(struct page_cache *pc)
 	pthread_mutex_unlock(&pc->pc_lock);
 
 	for (;;) {
-		/* Phase 1: collect dirty entries under lock, pin them */
+		/* Collect dirty entries under lock, pin them */
 		n = 0;
 		pthread_mutex_lock(&pc->pc_lock);
 		e = pc->pc_lru_tail.pc_lru_prev;
@@ -756,12 +743,8 @@ page_cache_sync(struct page_cache *pc)
 			    e->pc_dirty_seq <= horizon && e->pc_tried != call) {
 				e->pc_busy = 1;
 				e->pc_tried = call;
-				batch[n].e     = e;
-				batch[n].wgen  = e->pc_wgen;
-				batch[n].block = e->pc_block;
-				batch[n].data  = e->pc_data;
-				batch[n].size  = e->pc_size;
-				batch[n].phys  = e->pc_phys;
+				batch[n].e = e;
+				batch[n].wgen = e->pc_wgen;
 				n++;
 			}
 			e = e->pc_lru_prev;
@@ -771,83 +754,16 @@ page_cache_sync(struct page_cache *pc)
 		if (n == 0)
 			break;
 
-		/* Phase 2: sort by block number to find contiguous runs */
+		/*
+		 * #965: all of them at once, from where they lie.  Runs of blocks were
+		 * copied into one buffer here and written one run after the other, and
+		 * a block that could not be written kept its whole run dirty.
+		 */
 		batch_sort(batch, n);
-
-		/* Phase 3: merge contiguous runs and write back */
-		i = 0;
-		while (i < n) {
-			daddr_t run_start = batch[i].block;
-			vm_size_t blksz = batch[i].size;
-			int run_len = 1;
-
-			/* Extend run while blocks are contiguous and
-			 * same size */
-			while (i + run_len < n &&
-			       batch[i + run_len].block ==
-				   run_start + run_len &&
-			       batch[i + run_len].size == blksz)
-				run_len++;
-
-			if (run_len == 1) {
-				/* Single block — write directly */
-				int ret = pc->pc_writeback(
-					pc->pc_writeback_ctx,
-					run_start,
-					batch[i].data, blksz,
-					batch[i].phys);
-				if (ret != 0)
-					failures++;
-				mark_range_done(pc, &batch[i], 1, ret == 0);
-				i++;
-			} else {
-				/* Merged write: copy into contiguous
-				 * buffer */
-				vm_size_t total = (vm_size_t)run_len *
-						  blksz;
-				vm_offset_t mbuf;
-				int j, ret;
-
-				if (vm_allocate(mach_task_self(), &mbuf,
-						total, TRUE)
-				    != KERN_SUCCESS) {
-					/* Fallback: write one by one */
-					for (j = 0; j < run_len; j++) {
-						ret = pc->pc_writeback(
-						    pc->pc_writeback_ctx,
-						    batch[i + j].block,
-						    batch[i + j].data,
-						    blksz,
-						    batch[i + j].phys);
-						if (ret != 0)
-							failures++;
-						mark_range_done(pc,
-						    &batch[i + j], 1,
-						    ret == 0);
-					}
-					i += run_len;
-					continue;
-				}
-
-				for (j = 0; j < run_len; j++)
-					memcpy((void *)(mbuf + j * blksz),
-					       (void *)batch[i + j].data,
-					       blksz);
-
-				ret = pc->pc_writeback(
-					pc->pc_writeback_ctx,
-					run_start, mbuf, total, 0);
-
-				vm_deallocate(mach_task_self(), mbuf,
-					      total);
-
-				if (ret != 0)
-					failures += run_len;
-				mark_range_done(pc, &batch[i], run_len,
-						ret == 0);
-				i += run_len;
-			}
-		}
+		for (i = 0; i < n; i++)
+			m[i] = move_of(batch[i].e);
+		pc->pc_writeback(pc->pc_writeback_ctx, m, (unsigned int)n);
+		failures += written_back(pc, batch, m, n);
 	}
 
 	pthread_mutex_unlock(&pc->pc_sync_lock);
@@ -856,9 +772,8 @@ page_cache_sync(struct page_cache *pc)
 
 struct page_cache *
 page_cache_create_dma(unsigned int max_entries, vm_size_t block_size,
-		      vm_offset_t pool_va, vm_address_t *pa_list,
-		      unsigned int n_pages,
-		      page_cache_writeback_fn writeback, void *ctx)
+		      vm_offset_t pool_va, unsigned int n_pages,
+		      page_cache_move_fn writeback, void *ctx)
 {
 	struct page_cache *pc;
 	unsigned int entries_per_page, max_possible, i;
@@ -879,22 +794,13 @@ page_cache_create_dma(unsigned int max_entries, vm_size_t block_size,
 	pc->pc_dma_pool = pool_va;
 	pc->pc_dma_pool_size = (vm_size_t)n_pages * 4096;
 
-	/*
-	 * Pre-assign data buffers and physical addresses to each entry.
-	 *
-	 * #599: pa_list is read here and nowhere after.  A copy of it, kept in
-	 * the cache beside two sizes, was written at half its width (a
-	 * sizeof(unsigned int) left over from before #520) and read by nothing;
-	 * it went, with the sizes.  pc_phys is the only record of a page's
-	 * address, and it is as wide as the list it comes from.
-	 */
+	/* Each entry's slot, its own for good. */
 	for (i = 0; i < max_entries; i++) {
 		unsigned int page_idx = i / entries_per_page;
 		unsigned int offset = (i % entries_per_page) *
 				      (unsigned int)block_size;
 
 		pc->pc_pool[i].pc_data = pool_va + page_idx * 4096 + offset;
-		pc->pc_pool[i].pc_phys = pa_list[page_idx] + offset;
 		pc->pc_pool[i].pc_size = block_size;
 	}
 

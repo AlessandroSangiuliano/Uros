@@ -1,0 +1,26 @@
+Kind: widen
+Issue: #965
+Holds open: the moment in which a window's thread, told to ask the disk again, has done it and sleeps on the ring once more, while who told it has not looked yet whether it woke: a request that failed with nothing beside it is asked again as well, so that there is no other for that thread to wait for
+Run: --queue-disks --entry 87 200 -smp 4
+Premise: (ahci|virtio)_disks?@[0-9a-f:.]+: \[widen\] a request that failed by itself is asked again
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 3be16bb13..403631479 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -265,9 +265,14 @@ over(void *its, unsigned int slot, kern_return_t kr, unsigned int beside)
+ 		if (r->lent != NULL)
+ 			held = driver_lent_end(the_driver, r->lent);
+ 	}
+-	if (kr == KERN_FAILURE && beside != 0 && held == KERN_SUCCESS && !r->alone) {
++	/* 965-widen-asked-again-by-itself */
++	if (kr == KERN_FAILURE && held == KERN_SUCCESS && !r->alone) {
+ 		struct queue	*q = r->q;
+ 
++		if (beside == 0)
++			driver_log(the_driver, "[widen] a request that failed by "
++				   "itself is asked again");
++
+ 		enter(q);	/* the request may be over before tell() is */
+ 		__atomic_store_n(&r->state, AGAIN, __ATOMIC_RELEASE);
+ 		tell(q, ASK_AGAIN);
