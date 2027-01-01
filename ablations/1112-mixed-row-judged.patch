@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1112
+Takes out: fbcons-readback.py's second look at a row that the wire does not have -- one that the console is drawing over another, whole glyph by whole glyph, is said to be on the screen alone, and the two to disagree
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays mixed: .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 35419caf2..ba86f9b4f 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -1099,7 +1099,7 @@ def main():
+                     continue
+                 shown = tell(last.lines)
+                 serial, of = drawn_from(last.wire, last.cols)
+-                if strays != []:
++                if strays is None:
+                     strays = [] if a.no_uart else [l for l in shown
+                                                    if l not in serial]
+                 if not enough:

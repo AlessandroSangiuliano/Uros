@@ -12,16 +12,16 @@ Premise: cells matched no glyph, after [0-9]+ looks: [0-9]+ at a glyph half draw
 Expect: not on screen \| this line is on the wire before any of it is on the screen
 
 diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
-index 91eae7075..9fef08832 100755
+index 35419caf2..634d96402 100755
 --- a/scripts/fbcons-readback.py
 +++ b/scripts/fbcons-readback.py
-@@ -1022,8 +1022,7 @@ def main():
-                     half += 1
-                     continue
-                 whole = look
--                if not paused or says_enough(look):
+@@ -1121,8 +1121,7 @@ def main():
+                               and missing.issuperset(a.absent)
+                               and (there or not paused
+                                    or not (a.absent or a.once)))
+-                if enough and not strays:
 -                    break
 +                break
          finally:
              m.close()
-         return *(whole or look), n, half
+         # The last look had its time: what came before the text is there, and
