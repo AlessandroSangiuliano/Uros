@@ -1,10 +1,10 @@
 Kind: widen
 Issue: #849
-Holds open: a glyph half drawn -- the painter stops for 300 ms with the upper half of a glyph on the panel, the last of a line that the console says once, as the screen has opened; a time and not a fact, since the kernel cannot see that it was stopped: the tool asks the wire every 20 ms and stops the machine as it finds the line there
+Holds open: a glyph half drawn -- the painter stops for 300 ms with the upper half of a glyph on the panel, the last of a line that the console says once, as the screen has opened; it stays the last line for 300 ms more, in which the tool looks again: between two of its looks a boot under KVM says more than the screen holds, and had the line gone by in two fixed boots of three on OMEGA; a time and not a fact, since the kernel cannot see that it was stopped: the tool asks the wire every 20 ms and stops the machine as it finds the line there
 Premise: none -- the line is said once in every boot, and the hold is in the drawing of its last glyph; how many looks met it is said by the tool that takes them, which the ablation over this one asks for
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index dda1ae5e7..5de9c64ba 100644
+index dda1ae5e7..ab20da5be 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 @@ -338,6 +338,30 @@ uint32_t fbcons_not_utf8(void)
@@ -47,11 +47,15 @@ index dda1ae5e7..5de9c64ba 100644
  			p = (uint32_t *)(fb_base + (uint64_t)(y0 + gy) *
  					 fbcons_fb.pitch + (uint64_t)x0 * 4);
  
-@@ -822,6 +848,7 @@ void fbcons_dark_selftest(void)
+@@ -822,6 +848,11 @@ void fbcons_dark_selftest(void)
  		    then == 0 && waiting != 0 && marked && after >= fb_cols &&
  		    left == 0 && !fbcons_marked() ? "" :
  		    " -- WRONG, none, some, as many and none are due");
 +	cons_printf("%s\n", X849_LINE);
++	cons_flush();
++	then = rdtsc_ordered();
++	while (rdtsc_ordered() - then < tsc_hz() / 10 * 3)
++		cpu_pause();
  }
  #endif	/* UROS_DEVELOPMENT */
  
