@@ -133,6 +133,7 @@ PAIRS=(
 	'cap_test: starting'		'cap_test: \(ALL TESTS PASSED\|SOME TESTS FAILED\)'
 	'dma_reclaim: started'		'dma_reclaim: [0-9]* of [0-9]* arms passed'
 	'hal_bar: started'		'hal_bar: [0-9]* of [0-9]* arms passed'
+	'blk: read-back self-test on'	'blk: read back [0-9]* partition(s), [0-9]* with an ext2'
 	'io_claim_race: started'	'io_claim_race: [0-9]* of [0-9]* arms passed'
 	'=== ext2 filesystem server'	"ext2: ready, entering message loop\\|ext_server' task terminated"
 	'xfile_read: started'		'xfile_read: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)'

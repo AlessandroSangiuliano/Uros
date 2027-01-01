@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# hal_bar_test (#1125): a capability for one PCI function, the card that
+# run-x86_64.sh --high-bar puts on the board, whose address the test learns at
+# run time -- hence `any'.  Registers map only for the task that has claimed
+# their device (#511), and it maps the card's and nothing else:
+# RESOURCE_PCI_FUNCTION is 12, MMIO is 0x2, and 0x10 is leave to have a device
+# that nothing confines (#619).
+name hal_bar_test
+required 12 any 0x12

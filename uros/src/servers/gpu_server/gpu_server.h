@@ -259,11 +259,12 @@ void gpu_text_render_enqueue_surface(uint32_t surface,
 
 /*
  * Diagnostics — surfaced through gpu_query_stats (#203).  Drops counts
- * chunks lost when the queue was full; chunks_processed counts those
- * the worker actually handed to vga_text_puts.
+ * chunks lost when the queue was full; `taken' those that the worker took
+ * from it, and `drawn' those of them that are on their surface (#1125) -- one
+ * less while it draws.
  */
 unsigned int gpu_text_render_drops(void);
-uint64_t     gpu_text_render_chunks_processed(void);
+void         gpu_text_render_chunks(uint64_t *taken, uint64_t *drawn);
 
 /* ============================================================
  * MIG-side glue — implemented in gpu_mig.c

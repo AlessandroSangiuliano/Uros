@@ -251,3 +251,21 @@ routine is_device_held_by(
 	in	func		: unsigned;
 	in	driver_port	: mach_port_t;
 	out	held		: unsigned);
+
+/*
+ * #1125 — how many times the HAL has scanned its buses since it started, and
+ * how many writes it made in the devices' configuration space to measure their
+ * regions: the command register around each device, and each region's address,
+ * twice.
+ *
+ * ⚠️ For a caller of rescan() to see that a bus with nothing new was read and
+ * not written to.  The measurement puts back what it wrote, so neither the
+ * registry nor the device shows a second one; meanwhile the device answers
+ * nobody, and a disk in use stops.
+ *
+ * Appended at the end so the existing msg ids stay stable.
+ */
+routine scan_counts(
+		hal_port	: mach_port_t;
+	out	scans		: unsigned;
+	out	writes		: unsigned);

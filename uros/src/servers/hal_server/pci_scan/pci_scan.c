@@ -264,12 +264,22 @@ measure_read(const struct hal_device_info *dev, unsigned int reg,
 	return -1;
 }
 
+/* #1125: every write of a measurement goes through here, and is counted. */
+static unsigned int measure_writes;
+
+static unsigned int
+pci_scan_writes(void)
+{
+	return measure_writes;
+}
+
 static int
 measure_write(const struct hal_device_info *dev, unsigned int reg,
 	      unsigned int val, const char *step)
 {
 	kern_return_t	kr;
 
+	measure_writes++;
 	kr = device_pci_config_write(pci_master_device,
 				     dev->bus, dev->slot, dev->func, reg, val);
 	if (kr == KERN_SUCCESS)
@@ -603,4 +613,5 @@ const struct hal_discovery_ops pci_scan_discovery_ops = {
 	.init = pci_scan_init,
 	.scan = pci_scan_scan,
 	.measure = pci_scan_measure,
+	.writes = pci_scan_writes,
 };

@@ -223,6 +223,18 @@ hal_run_discovery(void)
 	discovery_runs++;
 }
 
+void
+hal_discovery_counts(unsigned int *scans, unsigned int *writes)
+{
+	int m;
+
+	*scans = (unsigned int)discovery_runs;
+	*writes = 0;
+	for (m = 0; m < n_discovery; m++)
+		if (discovery[m]->writes != NULL)
+			*writes += discovery[m]->writes();
+}
+
 /* ================================================================
  * Debug dump of the populated registry
  * ================================================================ */

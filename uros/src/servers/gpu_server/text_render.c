@@ -59,7 +59,8 @@ static struct text_chunk text_queue[TEXT_QUEUE_DEPTH];
 static unsigned int	q_head;	/* producer cursor (writes) */
 static unsigned int	q_tail;	/* consumer cursor (reads)  */
 static unsigned int	q_drops;	/* total chunks lost since boot */
-static uint64_t		q_processed;	/* total chunks handed to vga */
+static uint64_t		q_taken;	/* total chunks the worker took */
+static uint64_t		q_drawn;	/* and those it has drawn (#1125) */
 static pthread_mutex_t	q_mutex;
 static pthread_cond_t	q_not_empty;
 static int		q_initialised;
@@ -146,7 +147,7 @@ text_render_worker(void *arg)
 		} else if (q_head != q_tail) {
 			local = text_queue[q_tail % TEXT_QUEUE_DEPTH];
 			q_tail++;
-			q_processed++;
+			q_taken++;
 			text = 1;
 		}
 		q_drawing = 1;
@@ -171,9 +172,16 @@ text_render_worker(void *arg)
 		if (text)
 			gpu_core_text_puts(local.surface, local.data, local.len);
 
-		/* #970: drawn; and nothing left, said to whoever waits */
+		/*
+		 * #970: drawn; and nothing left, said to whoever waits.  A
+		 * chunk is counted as drawn here and not where it is taken
+		 * (#1125): who reads the count after text_sync asks whether the
+		 * chunk is on the screen.
+		 */
 		pthread_mutex_lock(&q_mutex);
 		q_drawing = 0;
+		if (text)
+			q_drawn++;
 		if (q_head == q_tail && q_ops_head == q_ops_tail &&
 		    !q_pending_refresh)
 			pthread_cond_broadcast(&q_idle);
@@ -222,7 +230,8 @@ gpu_text_render_init(void)
 	q_head = 0;
 	q_tail = 0;
 	q_drops = 0;
-	q_processed = 0;
+	q_taken = 0;
+	q_drawn = 0;
 	q_initialised = 1;
 
 	rc = pthread_attr_init(&attr);
@@ -318,18 +327,19 @@ gpu_text_render_drops(void)
 	return v;
 }
 
-uint64_t
-gpu_text_render_chunks_processed(void)
+void
+gpu_text_render_chunks(uint64_t *taken, uint64_t *drawn)
 {
-	uint64_t v;
-
+	*taken = 0;
+	*drawn = 0;
 	if (!q_initialised)
-		return 0;
+		return;
 
+	/* In one hold: apart, the two would say of a chunk what never was. */
 	pthread_mutex_lock(&q_mutex);
-	v = q_processed;
+	*taken = q_taken;
+	*drawn = q_drawn;
 	pthread_mutex_unlock(&q_mutex);
-	return v;
 }
 
 /*

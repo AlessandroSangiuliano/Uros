@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1125
+Takes out: the first page of a region that device_region_map() maps -- the mapping begins a page late and ends a page past the region, and the address that is answered is its beginning
+Run: --entry 76 600 -smp 4
+Expect: fb_test: \[4\] region [0-9]+ is mapped, [0-9]+ bytes, and the console's last line is not to be read at the offset: that is not its screen -- WRONG
+Note: a pixel that the test writes there reads back, which was all that [4] asked until #1125.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9b07b9d7b..9b1180d94 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4511,6 +4511,7 @@ ds_master_device_region_map(
+ 	phys_base   = trunc_page((vm_offset_t)rbase);
+ 	page_offset = (unsigned int)(rbase - phys_base);
+ 	round_sz    = round_page(page_offset + rsize);
++	phys_base  += PAGE_SIZE;
+ 
+ 	kr = map_pages_into_task(task, 0, phys_base, 0,
+ 				 (unsigned int)(round_sz / PAGE_SIZE), &uva);

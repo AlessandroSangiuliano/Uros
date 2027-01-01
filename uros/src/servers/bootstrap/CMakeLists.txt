@@ -844,6 +844,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #499: fb_test may claim one function, the display device, and map it.
   set(_FB_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/fb_test.cmf")
+  # #1125: hal_bar_test may claim the card that --high-bar puts above 4 GiB.
+  set(_HAL_BAR_CMF
+    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/hal_bar_test.cmf")
   # #970: display_test may present on a device's display, through its module.
   set(_DISPLAY_TEST_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/display_test.cmf")
@@ -881,13 +884,14 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #1108: fb_test's own list, which GRUB entry 76 reads, now that gpu_server is
   # in the default one: the HAL leaving the display class, as the default list
   # did, and fb_test claiming it, mapping the framebuffer and reading the
-  # console step back and come back (#499, #1101).
+  # console step back and come back (#499, #1101).  Twice: the first, `beside',
+  # is another task, which asks about the display when the second has it (#1125).
   # #1213: and before all of it, waited for (-w), the console's other output:
   # io_claim_race's third role, whose two arms claim COM1, so that what is said
   # beside them would not reach the wire: only the name server runs by then.
   set(_FB_CONF ${CMAKE_CURRENT_BINARY_DIR}/fb.conf)
   file(GENERATE OUTPUT ${_FB_CONF}
-       CONTENT "name_server name_server\n-w -D io_claim_race io_claim_race console\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D fb_test fb_test\n")
+       CONTENT "name_server name_server\n-w -D io_claim_race io_claim_race console\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D fb_test fb_test beside\n-D fb_test fb_test\n")
   # #619: dma_stop_test's own list, which GRUB entries 82 and 83 read: a
   # capability is revoked, and drivers die, while QEMU's edu has a transfer
   # under way, which it begins 100 ms after it is told to -- so nothing else
@@ -985,6 +989,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pci_group_test.cmf:${_PCIGROUP_CMF}
             dma_stop_test.cmf:${_DMASTOP_CMF}
             fb_test.cmf:${_FB_TEST_CMF}
+            hal_bar_test.cmf:${_HAL_BAR_CMF}
             display_test.cmf:${_DISPLAY_TEST_CMF}
             name_server:${_SBIN}/name_server
             netname_test:${_SBIN}/netname_test
@@ -1137,6 +1142,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     DEPENDS mkbundle ${_CAPTEST_CMF} ${_DMARECLAIM_CMF} ${_BDS_CMF}
             ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_IRQ_CMF} ${_EXT_CMF}
             ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF} ${_FB_TEST_CMF} ${_DISPLAY_TEST_CMF}
+            ${_HAL_BAR_CMF}
             name_server_bin netname_test_bin boot_ports_test_bin irq_claim_test_bin
             dma_reclaim_test_server cap_server_bin pthread_test_server
             cap_test_server dl_test_bin fault_test_bin fperr_test_bin act_test_bin cow_test_bin hal_server hal_pci_scan_module
