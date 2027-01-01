@@ -1035,6 +1035,11 @@ claim_still_carries(natural_t bdf, unsigned int op)
  * #417: how far `bdf''s DMA reaches, as its claimant declared -- everything
  * when it declared nothing, or nobody holds it.  The first in a read section,
  * the second for a caller that holds device_table_lock.
+ *
+ * #1229: and everything for no device.  That is the bdf that a slot of the
+ * table has once its claim is over, with whatever its claimant had declared
+ * still in it: memory asked for for no device was held to that, and refused
+ * where no run of pages lay so low.
  */
 static vm_address_t
 claim_dma_reach(natural_t bdf)
@@ -1042,6 +1047,8 @@ claim_dma_reach(natural_t bdf)
 	vm_address_t	reach = ~(vm_address_t)0;
 	unsigned	i, n;
 
+	if (bdf == DEVICE_DMA_NO_BDF)
+		return reach;
 	urmach_rcu_read_lock();
 	n = device_nclaims;
 	for (i = 0; i < n; i++)
