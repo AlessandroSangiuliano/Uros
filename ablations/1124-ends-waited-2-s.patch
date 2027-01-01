@@ -1,0 +1,29 @@
+Kind: ablation
+Issue: #1124
+Over: 1124-widen-ends-told-late.patch
+Takes out: the wait of ST_END_WAIT_MS for the SIGCHLD of a child that sig_test ends, or has proc_server end -- 2 s again, less than an end may take under load
+Run: --entry 14 600 -smp 4
+Expect: FAIL: SIGCHLD for stopchild never arrived
+
+diff --git a/uros/src/tests/sig_test/sig_test.c b/uros/src/tests/sig_test/sig_test.c
+index 20a83ddb8..80c0a87e7 100644
+--- a/uros/src/tests/sig_test/sig_test.c
++++ b/uros/src/tests/sig_test/sig_test.c
+@@ -370,7 +370,7 @@ test_child_stop_cont(void)
+     {
+         int signo = 0;
+         proc_pid_t sender = 0;
+-        EXPECT(recv_signal(ST_END_WAIT_MS, &signo, &sender) == 0,
++        EXPECT(recv_signal(2000, &signo, &sender) == 0,
+                "SIGCHLD for stopchild never arrived");
+         EXPECT(signo == PROC_SIGCHLD, "stopchild SIGCHLD wrong signo");
+         EXPECT(sender == child_pid,
+@@ -412,7 +412,7 @@ test_child_kill_sigchld(void)
+     /* The dead-name notification is asynchronous — give proc_server
+      * generous slack (it has to process the notify msg and then
+      * mach_msg us back). */
+-    EXPECT(recv_signal(ST_END_WAIT_MS, &signo, &sender) == 0,
++    EXPECT(recv_signal(2000, &signo, &sender) == 0,
+            "no SIGCHLD arrived");
+     EXPECT(signo == PROC_SIGCHLD, "wrong signo (want SIGCHLD)");
+     EXPECT(sender == child_pid,

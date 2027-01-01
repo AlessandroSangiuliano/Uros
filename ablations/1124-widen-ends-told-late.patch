@@ -1,0 +1,52 @@
+Kind: widen
+Issue: #1124
+Holds open: proc_server's one loop, 3000 ms, between the zombie of each of two bare children of sig_test's ("stopchild", "killchild") and the SIGCHLD it sends their parent -- the end that the test waits for, come past the 2 s it was given, as #1043 measured for another.  The SIGCHLD still comes within the wait, and both arms pass
+Run: --entry 14 600 -smp 4
+Premise: proc: \[widen\] holds the SIGCHLD of pid [0-9]+, stopchild, 3000 ms
+Premise: proc: \[widen\] holds the SIGCHLD of pid [0-9]+, killchild, 3000 ms
+
+diff --git a/uros/src/servers/proc_server/proc_main.c b/uros/src/servers/proc_server/proc_main.c
+index efa35942f..14983def8 100644
+--- a/uros/src/servers/proc_server/proc_main.c
++++ b/uros/src/servers/proc_server/proc_main.c
+@@ -32,6 +32,7 @@
+ #include <mach/host_reboot.h>
+ #include <mach/mach_host.h>    /* host_reboot user stub */
+ #include <mach/task_rights.h>  /* #927 */
++#include <mach/thread_switch.h>  /* the widen (#1124) */
+ #include <sa_mach.h>
+ #include <pthread.h>
+ #include <servers/netname.h>
+@@ -2677,6 +2678,7 @@ process_ended(proc_pid_t ended)
+     proc_pid_t pid = 0;
+     proc_pid_t ppid = 0;
+     int32_t code = 0;
++    const char *w_held = NULL;          /* the widen (#1124) */
+ 
+     pthread_mutex_lock(&pid_lock);
+     e = find_by_pid_locked(ended);
+@@ -2706,6 +2708,10 @@ process_ended(proc_pid_t ended)
+         pid           = e->pid;
+         ppid          = e->ppid;
+         code          = e->exit_code;
++        if (strcmp(e->cmdline, "stopchild") == 0)
++            w_held = "stopchild";
++        if (strcmp(e->cmdline, "killchild") == 0)
++            w_held = "killchild";
+         /* It takes no more signals: its bell, a dead name now, goes. */
+         bell          = e->sig_bell;
+         e->sig_bell   = MACH_PORT_NULL;
+@@ -2758,6 +2764,13 @@ process_ended(proc_pid_t ended)
+     if (pid != 0)
+         wait_drop_parent(pid);
+ 
++    /* The widen (#1124): that death's SIGCHLD held 3000 ms. */
++    if (w_held != NULL) {
++        printf("proc: [widen] holds the SIGCHLD of pid %u, %s, 3000 ms "
++               "(#1124)\n", pid, w_held);
++        (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 3000);
++    }
++
+     /* Its parent's SIGCHLD, as any signal: one that blocks it has it
+      * pending, in its execve() too, when it has no port (#1201). */
+     if (ppid != PROC_PID_NONE && ppid != PROC_PID_INIT)

@@ -283,7 +283,7 @@ arm_three_nothing_was_delivered(void)
 	rcv = mach_msg(&msg, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
 		       0, sizeof(msg), port, 200, MACH_PORT_NULL);
 
-	(void) device_intr_unregister(master_device, TEST_IRQ);
+	kr = device_intr_unregister(master_device, TEST_IRQ);
 	release(port);
 
 	printf("irq_claim_test: [4] holding irq %u for 200 ms, the receive"
@@ -292,8 +292,11 @@ arm_three_nothing_was_delivered(void)
 	       rcv == MACH_RCV_TIMED_OUT
 	       ? "nothing drives this line, so the arms above are about it alone"
 	       : "WRONG, something is on this line and the arms above are noisy");
+	if (kr != KERN_SUCCESS)				/* #1124 */
+		printf("irq_claim_test: [4] WRONG — irq %u, held for that, "
+		       "could not be given back (kr=%d)\n", TEST_IRQ, (int)kr);
 
-	return rcv == MACH_RCV_TIMED_OUT;
+	return rcv == MACH_RCV_TIMED_OUT && kr == KERN_SUCCESS;
 }
 
 /*
@@ -325,6 +328,10 @@ arm_four_what_is_refused(void)
 	if (claim(TEST_IRQ, &first, &kr_first) < 0)
 		return passed;
 	if (kr_first != KERN_SUCCESS) {
+		/* It said nothing, and the count alone was short (#1124). */
+		printf("irq_claim_test: [6] WRONG — irq %u was refused the "
+		       "first time (kr=%d), so there was no owner to ask a "
+		       "second one beside\n", TEST_IRQ, (int)kr_first);
 		release(first);
 		return passed;
 	}
@@ -498,6 +505,50 @@ own_the_network_card(natural_t *bdf_out)
 }
 
 /*
+ * #1124: where the card says that it has a message-signalled interrupt, in the
+ * list of its capabilities, which its owner may read: the offset of the first
+ * of MSI's and MSI-X's, 0 with neither, -1 with a word that the kernel would
+ * not read.  [7] takes KERN_NOT_SUPPORTED for a card that has none, and it was
+ * the kernel alone that said so: one that lost the list, or stopped before the
+ * end of it, had "a board that cannot pose the question".
+ *
+ * PCI Local Bus Specification, Rev. 3.0, 6.7: bit 4 of the status register at
+ * 06h, the pointer at 34h, and in each capability the identity and the offset
+ * of the next, whose two low bits are not part of it.  6.8.1 and 6.8.2: 05h is
+ * MSI's and 11h MSI-X's.
+ */
+#define	IQ_CAP_MSI	0x05u
+#define	IQ_CAP_MSIX	0x11u
+#define	IQ_CAPS_MOST	48	/* what the 192 bytes after 40h have room for */
+
+static int
+card_says_msi(natural_t bdf)
+{
+	unsigned int	bus = bdf >> 8, dev = (bdf >> 3) & 0x1F, fn = bdf & 0x7;
+	unsigned int	v = 0, at;
+	int		i;
+
+	if (device_pci_config_read(master_device, bus, dev, fn, 0x04, &v)
+	    != KERN_SUCCESS)
+		return -1;
+	if ((v & (1u << 20)) == 0)
+		return 0;
+	if (device_pci_config_read(master_device, bus, dev, fn, 0x34, &v)
+	    != KERN_SUCCESS)
+		return -1;
+	at = v & 0xFCu;
+	for (i = 0; at >= 0x40u && i < IQ_CAPS_MOST; i++) {
+		if (device_pci_config_read(master_device, bus, dev, fn, at, &v)
+		    != KERN_SUCCESS)
+			return -1;
+		if ((v & 0xFFu) == IQ_CAP_MSI || (v & 0xFFu) == IQ_CAP_MSIX)
+			return (int)at;
+		at = (v >> 8) & 0xFCu;
+	}
+	return 0;
+}
+
+/*
  * ⚠️ THIS USED TO SWEEP ALL THIRTY-TWO SLOTS, asking each for a
  * message-signalled interrupt, and the comment above it explained that
  * naming a device would have made this a test of QEMU's defaults.  That was
@@ -517,7 +568,7 @@ arm_five_an_interrupt_with_no_wire(void)
 	kern_return_t	kr;
 	unsigned int	slot = 0;
 	natural_t	bdf = 0;
-	int		released_ok = 1;
+	int		released_ok = 1, listed = 0;
 
 	if (own_the_network_card(&bdf)) {
 		nic_bdf = bdf;
@@ -553,11 +604,31 @@ arm_five_an_interrupt_with_no_wire(void)
 	 * refusal as "what a board with no MSI-X table should say", and a
 	 * kernel that had spent its slots, or could not remap, passed the same.
 	 */
+	if (kr == KERN_NOT_SUPPORTED)
+		listed = card_says_msi(bdf);
+	if (listed != 0) {
+		printf("irq_claim_test: [7] WRONG — the kernel answered "
+		       "KERN_NOT_SUPPORTED for %u:%u.%u, which this task owns, "
+		       "and ", (unsigned)(bdf >> 8),
+		       (unsigned)((bdf >> 3) & 0x1F), (unsigned)(bdf & 0x7));
+		if (listed < 0)
+			printf("would not let it read the card's list of "
+			       "capabilities (#1124)\n");
+		else
+			printf("the card lists a message-signalled interrupt "
+			       "at 0x%x (#1124)\n", (unsigned)listed);
+		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "
+		       "so there is nothing to give back\n");
+		release(port);
+		iq_set_aside += 1;	/* [8]: nothing was taken */
+		return 0;
+	}
 	if (kr == KERN_NOT_SUPPORTED) {
 		printf("irq_claim_test: [7] NOT ASKED — %u:%u.%u, which this task "
 		       "owns, has no message-signalled interrupt to give, "
 		       "neither an MSI-X table nor MSI's capability: the kernel "
-		       "answered KERN_NOT_SUPPORTED (#590)\n",
+		       "answered KERN_NOT_SUPPORTED (#590), and the card lists "
+		       "none (#1124)\n",
 		       (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1F),
 		       (unsigned)(bdf & 0x7));
 		printf("irq_claim_test: [8] NOT ASKED — nothing was taken, "

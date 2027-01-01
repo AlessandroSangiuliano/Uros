@@ -295,11 +295,16 @@ die(void)
  * it: an arm written against a hardcoded sixteen would start failing for the
  * wrong reason the day the table is resized.  What is compared is what came
  * back against what was taken, which is a fact about this boot.
+ *
+ * And whether it held the bridge, as the HAL recorded it: a device that nobody
+ * ever bound is unclaimed too, and [4] and [5] passed over a holder that had
+ * died without it (#1124).
  */
 struct reclaim_msg {
 	mach_msg_header_t	head;
 	NDR_record_t		ndr;
 	natural_t		held;
+	natural_t		bound;
 };
 
 /*
@@ -316,7 +321,7 @@ struct reclaim_rcv {
 #define RECLAIM_MSG_ID	530
 
 static void
-tell_the_checker(mach_port_t peer, unsigned n)
+tell_the_checker(mach_port_t peer, unsigned n, int bound)
 {
 	struct reclaim_msg m;
 
@@ -328,6 +333,7 @@ tell_the_checker(mach_port_t peer, unsigned n)
 	m.head.msgh_id = RECLAIM_MSG_ID;
 	m.ndr = NDR_record;
 	m.held = (natural_t) n;
+	m.bound = (natural_t) bound;
 
 	/*
 	 * ⚠️ Reported and not fatal.  This program's job here is to die holding
@@ -343,7 +349,7 @@ tell_the_checker(mach_port_t peer, unsigned n)
 
 /* Answers zero if the number never arrived, and the arms then say so. */
 static int
-hear_from_the_holder(mach_port_t mine, unsigned *held)
+hear_from_the_holder(mach_port_t mine, unsigned *held, int *bound)
 {
 	struct reclaim_rcv r;
 
@@ -362,6 +368,7 @@ hear_from_the_holder(mach_port_t mine, unsigned *held)
 			return 0;
 	} while (r.msg.head.msgh_id != RECLAIM_MSG_ID);
 
+	*bound = r.msg.bound != 0;
 	if (r.msg.held == 0)
 		return 0;
 
@@ -664,8 +671,11 @@ bridge_confined(void)
  * device_dma_map_foreign_op, count the devices the buffer is mapped for,
  * revoke the CLAIM's capability, count again: 0.  The grants made for a
  * device outlived its claim, so a restarted driver found stale addresses and
- * the slots leaked until the buffer went.  Where no device mapping exists
- * (a machine that confines nothing) the arm says NOT ASKED.
+ * the slots leaked until the buffer went.  Where nothing confines the bridge
+ * the page is mapped for no device, and the arm says NOT ASKED: the kernel says
+ * so of the bridge (device_dma_faults), and a count of 0 beside a bridge in a
+ * domain is a FAIL.  It was the count that said it, which is what the arm asks
+ * about (#1124).
  *
  * #610: and so it does where the kernel could not take the bridge out of its
  * domain, if the buffer is still counted as mapped for it: what the device may
@@ -688,7 +698,7 @@ a_claim_takes_its_grants(void)
 	struct uros_cap	t;
 	kern_return_t	kr, kr_map = KERN_FAILURE, kr_rev = KERN_FAILURE;
 	natural_t	u0 = 0, u1 = 0;
-	int		in;
+	int		in, reaches;
 
 	kr = device_dma_alloc_sg(device_port, DEVICE_DMA_NO_BDF, 1,
 				 mach_task_self(), &kva, &uva, &pa_list,
@@ -718,6 +728,7 @@ a_claim_takes_its_grants(void)
 						   CAP_OP_DMA_DEVICE_WRITE,
 						   (char *)&t, sizeof(t), &dma);
 	(void) device_dma_region_users(device_port, rid, &u0);
+	reaches = bridge_reaches();
 	if (kr == KERN_SUCCESS && kr_map != KERN_SUCCESS && u0 == 1) {
 		(void) vm_deallocate(mach_task_self(), (vm_address_t)pa_list,
 				     pa_cnt * sizeof(vm_address_t));
@@ -739,14 +750,21 @@ a_claim_takes_its_grants(void)
 			     pa_cnt * sizeof(vm_address_t));
 	(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva, 4096);
 
-	printf("dma_reclaim: [7] a page mapped for 0:0.0 (kr=%d): users %u; "
-	       "the claim revoked (kr=%d): users %u, and 0:0.0 is in %s\n",
-	       (int)kr_map, (unsigned)u0, (int)kr_rev, (unsigned)u1,
+	printf("dma_reclaim: [7] a page mapped for 0:0.0 (kr=%d), which "
+	       "reaches %s: users %u; the claim revoked (kr=%d): users %u, and "
+	       "0:0.0 is in %s\n", (int)kr_map,
+	       reaches == DEVICE_DMA_UNCONFINED ? "all of memory"
+	       : reaches == DEVICE_DMA_IN_DOMAIN ? "what a domain has in it"
+	       : reaches == DEVICE_DMA_CLOSED ? "nothing"
+	       : "what the kernel would not say",
+	       (unsigned)u0, (int)kr_rev, (unsigned)u1,
 	       in < 0 ? "a state the kernel would not say"
 	       : in ? "a domain" : "no domain");
-	if (kr_map == KERN_SUCCESS && kr_rev == KERN_SUCCESS && u0 == 0)
+	if (kr_map == KERN_SUCCESS && kr_rev == KERN_SUCCESS && u0 == 0
+	    && u1 == 0 && reaches == DEVICE_DMA_UNCONFINED)
 		printf("dma_reclaim: [7] a claim takes its grants — NOT "
-		       "ASKED, no device mapping exists here\n");
+		       "ASKED, nothing confines 0:0.0 here, so the page was "
+		       "mapped for no device\n");
 	else if (kr_map == KERN_SUCCESS && kr_rev == KERN_SUCCESS && u0 == 1
 		 && in > 0 && u1 == 1)
 		printf("dma_reclaim: [7] a claim takes its grants — NOT "
@@ -2037,6 +2055,7 @@ main(int argc, char **argv)
 	unsigned	n, n2, waited;
 	unsigned	held = 0, total = 0, in_use = 0, free_then = 0;
 	unsigned	reclaimed = 0, freed = 0;
+	int		was_bound = 0;		/* by the holder (#1124) */
 	const char	*role;
 	kern_return_t	kr;
 	mach_port_t	host_port, wired, paged, security;
@@ -2054,7 +2073,7 @@ main(int argc, char **argv)
 
 	if (strcmp(role, "check") != 0) {
 		mach_port_t	peer = MACH_PORT_NULL;
-		int		claimed;
+		int		claimed, bound = 0;
 
 		/*
 		 * 🔴 THE NAME GOES UP FIRST, AND THEN IT WAITS.  Registering
@@ -2138,8 +2157,6 @@ main(int argc, char **argv)
 		 * and thirteen of sixteen reads as a pass.
 		 */
 		n = fill_table(kva, id, MAX_TRIES);
-		tell_the_checker(peer, n);
-		(void) mach_port_deallocate(mach_task_self(), peer);
 
 		printf("\n=== DMA reclaim (#513): the task that dies ===\n");
 
@@ -2150,16 +2167,25 @@ main(int argc, char **argv)
 		 */
 		claimed = become_a_driver() && claim_the_bridge();
 		if (claimed) {
-			kern_return_t rkr;
+			unsigned int	state = (unsigned int)-1;
+			kern_return_t	rkr;
 
 			printf("dma_reclaim: reporting the bind to the HAL\n");
 
 			rkr = hal_report_probe(hal_port, 0, 0, 0, driver_port,
 					       HAL_DEV_BOUND);
+			/* As [4] reads it, once this task has gone. */
+			bound = rkr == KERN_SUCCESS
+			    && hal_get_device_state(hal_port, 0, 0, 0, &state)
+			       == KERN_SUCCESS && state == HAL_DEV_BOUND;
 			printf("dma_reclaim: the holder holds 0:0.0 and told the "
-			       "HAL so (kr=%d) — it is about to die still "
-			       "holding it\n", (int)rkr);
+			       "HAL so (kr=%d), which has it as %s — it is "
+			       "about to die still holding it\n", (int)rkr,
+			       bound ? "bound" : "not bound");
 		}
+
+		tell_the_checker(peer, n, bound);
+		(void) mach_port_deallocate(mach_task_self(), peer);
 
 		/* not judged here (#839) */
 		printf("dma_reclaim: the holder took %u region%s (ids %llu..%llu) "
@@ -2280,7 +2306,7 @@ main(int argc, char **argv)
 
 	n = fill_table(kva, id, MAX_TRIES);
 
-	if (!hear_from_the_holder(from_holder, &held))
+	if (!hear_from_the_holder(from_holder, &held, &was_bound))
 		printf("dma_reclaim:     the holder never said how many it "
 		       "took, so this run can report room and nothing more\n");
 
@@ -2411,18 +2437,19 @@ main(int argc, char **argv)
 	/*
 	 * ── The device half, which is the other thing a dead driver held ──
 	 *
-	 * 🔴 ARM [5] IS THE PRESENCE AND ARM [4] LEANS ON IT.  "The HAL says
-	 * 0:0.0 is unclaimed" is also what it says about a device nobody ever
-	 * bound, so on its own that reading proves nothing -- what makes it
-	 * evidence is that the HAL printed `0:0.0 is bound to a driver' earlier
-	 * in this same boot, when the holder reported it.  A field that read BOUND
-	 * and now reads UNCLAIMED has been released.
-	 *
-	 * Arm [5] needs no such argument: claiming a device is refused while
-	 * anybody else holds it, so succeeding here is only possible because
-	 * the kernel let go of a claim whose owner died.  That is the box this
-	 * issue could not tick from the buffer arms alone.
+	 * 🔴 THE HOLDER SAYS THAT IT HELD IT, AND BOTH ARMS LEAN ON THAT.  "The
+	 * HAL says 0:0.0 is unclaimed" is also what it says about a device
+	 * nobody ever bound, and the kernel gives a device that nobody holds to
+	 * whoever asks: on their own the two readings prove nothing.  What
+	 * makes them evidence is that the holder read BOUND before it died, by
+	 * the call [4] makes, and sent it down the rendezvous with the number
+	 * of its buffers.  It was a line of the HAL's in the log, which nothing
+	 * read: a holder that had died without the bridge passed both (#1124).
 	 */
+	if (!was_bound)
+		printf("dma_reclaim:     the holder did not say that it had "
+		       "0:0.0 bound as it died, so [4] and [5] cannot say that "
+		       "it was let go (#1124)\n");
 	if (become_a_driver()) {
 		unsigned int state = (unsigned int)-1;
 		struct reclaim_wait w;
@@ -2443,7 +2470,7 @@ main(int argc, char **argv)
 		}
 
 		arm(4, "the HAL released the dead driver's device",
-		    state == HAL_DEV_UNCLAIMED);
+		    was_bound && state == HAL_DEV_UNCLAIMED);
 
 		/*
 		 * 🔴 [5] IS THREE OBSERVATIONS AND THE FIRST ONE IS THE POINT.
@@ -2519,7 +2546,7 @@ main(int argc, char **argv)
 		else
 			arm(5, "the kernel let go, and this task had not "
 			       "inherited it",
-			    kr_before == KERN_NO_ACCESS && claimed
+			    was_bound && kr_before == KERN_NO_ACCESS && claimed
 			    && kr_after == KERN_SUCCESS);
 
 		/* #599 [7]: while the claim is held. */

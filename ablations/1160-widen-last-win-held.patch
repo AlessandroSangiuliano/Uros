@@ -5,37 +5,37 @@ Run: --entry 14 600 -smp 2
 Premise: io_claim_race b: \[widen\] won the last round, and held the range a second more
 
 diff --git a/uros/src/tests/io_claim_race/io_claim_race.c b/uros/src/tests/io_claim_race/io_claim_race.c
-index 00e99c541..fb79da1fd 100644
+index 6ca3ccedc..ef925d51c 100644
 --- a/uros/src/tests/io_claim_race/io_claim_race.c
 +++ b/uros/src/tests/io_claim_race/io_claim_race.c
-@@ -1412,6 +1412,7 @@ main(int argc, char **argv)
- 	for (round = 0; ; round++) {
- 		unsigned	got, peer_kr, last;
+@@ -1466,6 +1466,7 @@ main(int argc, char **argv)
+ 		uint64_t	at, in, out, no_later;
  		natural_t	released = 0, klog_from = 0;
+ 		kern_return_t	peer_kr;
 +		int		first = 0;	/* 1160-widen-last-win-held */
  
- 		elapsed = seconds_now() - t0;
+ 		elapsed = race_window_ms(&played) / 1000;
  		last = round == ROUNDS || elapsed >= BUDGET_S;
-@@ -1430,6 +1431,9 @@ main(int argc, char **argv)
- 			printf("io_claim_race: %u rounds in %u s\n", round,
- 			       elapsed);
+@@ -1498,6 +1499,9 @@ main(int argc, char **argv)
+ 			while ((in = race_tsc()) < at && in < no_later)
+ 				__builtin_ia32_pause();
  
 +		/* 1160-widen-last-win-held: `b' has claimed by then */
 +		if (judge && round == ROUNDS - 1)
-+			first = hear(mine, MSG_RESULT, round, &peer_kr);
++			first = hear(mine, MSG_RESULT, round, &his);
+ 		in = race_tsc();
  		kr = device_io_port_claim(device, RACE_PORT, RACE_COUNT,
  					  &released, &klog_from);
- 		if (kr == KERN_SUCCESS)
-@@ -1437,7 +1441,7 @@ main(int argc, char **argv)
+@@ -1507,7 +1511,7 @@ main(int argc, char **argv)
  
  		/* Exchange while still holding: see the header. */
- 		if (!tell(peer, MSG_RESULT, round, (unsigned)kr)
--		    || !hear(mine, MSG_RESULT, round, &peer_kr)) {
-+		    || (!first && !hear(mine, MSG_RESULT, round, &peer_kr))) {
+ 		if (!tell(peer, MSG_RESULT, round, (unsigned)kr, in, out)
+-		    || !hear(mine, MSG_RESULT, round, &his)) {
++		    || (!first && !hear(mine, MSG_RESULT, round, &his))) {
  			if (kr == KERN_SUCCESS)
  				(void) device_io_port_unclaim(device, RACE_PORT);
  			peer_gone = 1;
-@@ -1446,6 +1450,12 @@ main(int argc, char **argv)
+@@ -1517,6 +1521,12 @@ main(int argc, char **argv)
  
  		/* The next round's READY from this side is sent after this
  		 * release, and the peer claims only after hearing it. */

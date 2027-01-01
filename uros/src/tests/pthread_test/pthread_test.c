@@ -209,40 +209,33 @@ thread_cond_waiter(void *arg)
 	return (void *)42;
 }
 
-static void
-test_cond_signal(void)
+/*
+ * #667: until `cond' counts `n' waiters, and how many it counted: a wakeup
+ * waits for this.  [2] gave its waiter a depress of 10 ms, which is not a wait
+ * for anything (#584), and a waiter that had not reached pthread_cond_wait() by
+ * then found cond_flag set and never waited: the wakeup the case is for was
+ * needed only when the waiter happened to be asleep first, and
+ * ablations/667-signal-wakes-nobody was caught only then.  So did [3] with its
+ * three, until #1124.  A waiter is counted under the variable's lock, before it
+ * lets the mutex go, so once it is counted it is in the wait or on its way
+ * into it.
+ *
+ * #1009: the thirty seconds by the clock.  They were counted as 30000 waits of
+ * 1 ms, which a tick made 300 s, and since 963ca2cc's tick more 600 s: a waiter
+ * that never came held the boot ten minutes, the harness's whole silence.  A
+ * clock refused counts the waits, as before.
+ */
+static int
+cond_counts(pthread_cond_t *cond, int n)
 {
-	pthread_t th;
-	void *retval;
-	int seq_before = -1, seq_after = -1, waiters_seen = -1, unused;
-	int waiters_now = -1;
 	struct timespec t0, t;
-	int clocked;
+	int clocked = getclock(TIMEOFDAY, &t0) == 0;
+	int unused, waiters_now = -1;
 	long waited_ms = 0;
 
-	cond_flag = 0;
-	pthread_create(&th, NULL, thread_cond_waiter, NULL);
-
-	/*
-	 * #667: the signal waits until the variable counts the waiter.  This
-	 * gave the waiter a depress of 10 ms, which is not a wait for anything
-	 * (#584), and a waiter that had not reached pthread_cond_wait() by then
-	 * found cond_flag set and never waited: the wakeup the case is for was
-	 * needed only when the waiter happened to be asleep first, and
-	 * ablations/667-signal-wakes-nobody was caught only then.  The waiter
-	 * is counted under the variable's lock, before it lets the mutex go, so
-	 * once it is counted it is in the wait or on its way into it.
-	 */
-	/*
-	 * #1009: the thirty seconds by the clock.  They were counted as 30000
-	 * waits of 1 ms, which a tick made 300 s, and since 963ca2cc's tick
-	 * more 600 s: a waiter that never came held the boot ten minutes, the
-	 * harness's whole silence.  A clock refused counts the waits, as before.
-	 */
-	clocked = getclock(TIMEOFDAY, &t0) == 0;
 	for (;;) {
-		if (pthread_cond_state_np(&cond_var, &unused, &waiters_now) == 0
-		    && waiters_now > 0)
+		if (pthread_cond_state_np(cond, &unused, &waiters_now) == 0
+		    && waiters_now >= n)
 			break;
 		if (clocked && getclock(TIMEOFDAY, &t) == 0)
 			waited_ms = (long) (t.tv_sec - t0.tv_sec) * 1000 +
@@ -253,7 +246,20 @@ test_cond_signal(void)
 			break;
 		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
 	}
-	if (waiters_now <= 0) {
+	return waiters_now;
+}
+
+static void
+test_cond_signal(void)
+{
+	pthread_t th;
+	void *retval;
+	int seq_before = -1, seq_after = -1, waiters_seen = -1, unused;
+
+	cond_flag = 0;
+	pthread_create(&th, NULL, thread_cond_waiter, NULL);
+
+	if (cond_counts(&cond_var, 1) <= 0) {
 		test_fail("cond_signal", "the waiter was not waiting after "
 			  "thirty seconds, so the signal would ask nothing");
 		pthread_mutex_lock(&cond_mutex);
@@ -314,7 +320,22 @@ test_cond_broadcast(void)
 	for (i = 0; i < NBCAST; i++)
 		pthread_create(&threads[i], NULL, thread_bcast_waiter, NULL);
 
-	thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, 10);
+	/* All of them asleep, or the wakeup of all asks less (#1124). */
+	i = cond_counts(&bcast_cond, NBCAST);
+	if (i < NBCAST) {
+		char buf[96];
+
+		snprintf(buf, sizeof(buf), "%d of %d waiters were waiting "
+			 "after thirty seconds", i < 0 ? 0 : i, NBCAST);
+		test_fail("cond_broadcast", buf);
+		pthread_mutex_lock(&bcast_mutex);
+		bcast_go = 1;
+		pthread_cond_broadcast(&bcast_cond);
+		pthread_mutex_unlock(&bcast_mutex);
+		for (i = 0; i < NBCAST; i++)
+			(void) pthread_join(threads[i], NULL);
+		return;
+	}
 
 	pthread_mutex_lock(&bcast_mutex);
 	bcast_go = 1;
@@ -555,23 +576,49 @@ test_stacksize_attr(void)
 
 /* ----------------------------------------------------------------
  * Test 8: read-write lock
+ *
+ * #1124: one writer added one to a number 500 times and three readers looked
+ * at it, so that a lock which kept nobody out counted 500 as well.  Now two
+ * writers add to two numbers, and yield between the one and the other now and
+ * then, where whoever the lock lets in finds them apart; and what a held lock
+ * answers -- a reader lets another in and no writer, a writer nobody -- is
+ * asked by a thread that does not hold it.
  * ---------------------------------------------------------------- */
 
-#define NRW_READERS 3
-#define NRW_ITERS   500
+#define NRW_READERS	3
+#define NRW_WRITERS	2
+#define NRW_ITERS	500
+#define NRW_YIELD	16	/* a yield with the lock held, one in so many */
 
 static pthread_rwlock_t test_rwlock;
-static int rwlock_shared_val;
+static volatile int rwlock_a, rwlock_b;
+static volatile int rwlock_readers_in, rwlock_writers_in;
+static volatile int rwlock_beside;	/* holders that found one too many */
+static volatile int rwlock_refused;	/* calls that did not answer 0 */
+
+static void
+rwlock_yield(int i)
+{
+	if (i % NRW_YIELD == 0)
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+}
 
 static void *
 thread_rwlock_reader(void *arg)
 {
-	int i;
+	int i, a;
+
 	for (i = 0; i < NRW_ITERS; i++) {
-		pthread_rwlock_rdlock(&test_rwlock);
-		/* Just read — no modification */
-		(void)rwlock_shared_val;
-		pthread_rwlock_unlock(&test_rwlock);
+		if (pthread_rwlock_rdlock(&test_rwlock) != 0)
+			(void) __sync_add_and_fetch(&rwlock_refused, 1);
+		(void) __sync_add_and_fetch(&rwlock_readers_in, 1);
+		a = rwlock_a;
+		rwlock_yield(i);
+		if (rwlock_writers_in != 0 || a != rwlock_b)
+			(void) __sync_add_and_fetch(&rwlock_beside, 1);
+		(void) __sync_sub_and_fetch(&rwlock_readers_in, 1);
+		if (pthread_rwlock_unlock(&test_rwlock) != 0)
+			(void) __sync_add_and_fetch(&rwlock_refused, 1);
 	}
 	return NULL;
 }
@@ -580,37 +627,94 @@ static void *
 thread_rwlock_writer(void *arg)
 {
 	int i;
+
 	for (i = 0; i < NRW_ITERS; i++) {
-		pthread_rwlock_wrlock(&test_rwlock);
-		rwlock_shared_val++;
-		pthread_rwlock_unlock(&test_rwlock);
+		if (pthread_rwlock_wrlock(&test_rwlock) != 0)
+			(void) __sync_add_and_fetch(&rwlock_refused, 1);
+		if (__sync_add_and_fetch(&rwlock_writers_in, 1) != 1 ||
+		    rwlock_readers_in != 0)
+			(void) __sync_add_and_fetch(&rwlock_beside, 1);
+		rwlock_a++;
+		rwlock_yield(i);
+		rwlock_b++;
+		(void) __sync_sub_and_fetch(&rwlock_writers_in, 1);
+		if (pthread_rwlock_unlock(&test_rwlock) != 0)
+			(void) __sync_add_and_fetch(&rwlock_refused, 1);
 	}
 	return NULL;
+}
+
+/* What the lock answers to one that would read, and to one that would write. */
+static void *
+thread_rwlock_try(void *arg)
+{
+	int *rc = arg;
+
+	rc[0] = pthread_rwlock_tryrdlock(&test_rwlock);
+	if (rc[0] == 0)
+		(void) pthread_rwlock_unlock(&test_rwlock);
+	rc[1] = pthread_rwlock_trywrlock(&test_rwlock);
+	if (rc[1] == 0)
+		(void) pthread_rwlock_unlock(&test_rwlock);
+	return NULL;
+}
+
+static int
+rwlock_answers(int rd, int wr, const char *held)
+{
+	pthread_t th;
+	int rc[2] = { -1, -1 };
+	char buf[96];
+
+	if (pthread_create(&th, NULL, thread_rwlock_try, rc) != 0) {
+		test_fail("rwlock", "pthread_create failed");
+		return 0;
+	}
+	(void) pthread_join(th, NULL);
+	if (rc[0] == rd && rc[1] == wr)
+		return 1;
+	snprintf(buf, sizeof(buf), "%s, a try to read answered %d and one to "
+		 "write %d, not %d and %d", held, rc[0], rc[1], rd, wr);
+	test_fail("rwlock", buf);
+	return 0;
 }
 
 static void
 test_rwlock_func(void)
 {
-	pthread_t readers[NRW_READERS], writer;
-	int i;
+	pthread_t readers[NRW_READERS], writers[NRW_WRITERS];
+	int i, ok;
 
-	rwlock_shared_val = 0;
 	pthread_rwlock_init(&test_rwlock, NULL);
 
-	pthread_create(&writer, NULL, thread_rwlock_writer, NULL);
+	(void) pthread_rwlock_rdlock(&test_rwlock);
+	ok = rwlock_answers(0, EBUSY, "held to read");
+	(void) pthread_rwlock_unlock(&test_rwlock);
+	(void) pthread_rwlock_wrlock(&test_rwlock);
+	ok = ok && rwlock_answers(EBUSY, EBUSY, "held to write");
+	(void) pthread_rwlock_unlock(&test_rwlock);
+	if (!ok || !rwlock_answers(0, 0, "held by nobody"))
+		return;
+
+	for (i = 0; i < NRW_WRITERS; i++)
+		pthread_create(&writers[i], NULL, thread_rwlock_writer, NULL);
 	for (i = 0; i < NRW_READERS; i++)
 		pthread_create(&readers[i], NULL, thread_rwlock_reader, NULL);
 
-	pthread_join(writer, NULL);
+	for (i = 0; i < NRW_WRITERS; i++)
+		pthread_join(writers[i], NULL);
 	for (i = 0; i < NRW_READERS; i++)
 		pthread_join(readers[i], NULL);
 
-	if (rwlock_shared_val == NRW_ITERS) {
-		test_ok("rwlock (readers+writer)");
+	if (rwlock_a == NRW_WRITERS * NRW_ITERS && rwlock_b == rwlock_a &&
+	    rwlock_beside == 0 && rwlock_refused == 0) {
+		test_ok("rwlock (readers+writers)");
 	} else {
-		char buf[80];
-		snprintf(buf, sizeof(buf), "val=%d expected=%d",
-			 rwlock_shared_val, NRW_ITERS);
+		char buf[128];
+		snprintf(buf, sizeof(buf), "counted %d and %d of %d; %d times "
+			 "a holder found one that the lock keeps out; %d calls "
+			 "refused", rwlock_a, rwlock_b, NRW_WRITERS * NRW_ITERS,
+			 rwlock_beside, rwlock_refused);
 		test_fail("rwlock", buf);
 	}
 	pthread_rwlock_destroy(&test_rwlock);
@@ -618,19 +722,36 @@ test_rwlock_func(void)
 
 /* ----------------------------------------------------------------
  * Test 9: barrier
+ *
+ * #1124: only the PTHREAD_BARRIER_SERIAL_THREAD answers were counted, and one
+ * that let everybody through as they came gave one as well.  So each thread
+ * says that it has arrived before it waits, and none may be let go before all
+ * have, a hundred turns one after another.
  * ---------------------------------------------------------------- */
 
-#define NBARRIER 4
+#define NBARRIER	4
+#define NBARRIER_TURNS	100
 
 static pthread_barrier_t test_barrier;
-static int barrier_serial_count;
+static volatile int barrier_arrived[NBARRIER_TURNS];
+static volatile int barrier_serial[NBARRIER_TURNS];
+static volatile int barrier_early, barrier_refused;
 
 static void *
 thread_barrier(void *arg)
 {
-	int rc = pthread_barrier_wait(&test_barrier);
-	if (rc == PTHREAD_BARRIER_SERIAL_THREAD)
-		__sync_fetch_and_add(&barrier_serial_count, 1);
+	int turn, rc;
+
+	for (turn = 0; turn < NBARRIER_TURNS; turn++) {
+		(void) __sync_add_and_fetch(&barrier_arrived[turn], 1);
+		rc = pthread_barrier_wait(&test_barrier);
+		if (barrier_arrived[turn] != NBARRIER)
+			(void) __sync_add_and_fetch(&barrier_early, 1);
+		if (rc == PTHREAD_BARRIER_SERIAL_THREAD)
+			(void) __sync_add_and_fetch(&barrier_serial[turn], 1);
+		else if (rc != 0)
+			(void) __sync_add_and_fetch(&barrier_refused, 1);
+	}
 	return NULL;
 }
 
@@ -638,9 +759,8 @@ static void
 test_barrier_func(void)
 {
 	pthread_t threads[NBARRIER];
-	int i;
+	int i, serial = 0;
 
-	barrier_serial_count = 0;
 	pthread_barrier_init(&test_barrier, NULL, NBARRIER);
 
 	for (i = 0; i < NBARRIER; i++)
@@ -649,13 +769,18 @@ test_barrier_func(void)
 	for (i = 0; i < NBARRIER; i++)
 		pthread_join(threads[i], NULL);
 
-	/* Exactly one thread should get SERIAL_THREAD */
-	if (barrier_serial_count == 1)
+	/* Exactly one thread of each turn should get SERIAL_THREAD */
+	for (i = 0; i < NBARRIER_TURNS; i++)
+		serial += barrier_serial[i] == 1;
+	if (serial == NBARRIER_TURNS && barrier_early == 0 &&
+	    barrier_refused == 0)
 		test_ok("barrier");
 	else {
-		char buf[80];
-		snprintf(buf, sizeof(buf), "serial_count=%d (expected 1)",
-			 barrier_serial_count);
+		char buf[128];
+		snprintf(buf, sizeof(buf), "%d of %d turns had one serial "
+			 "thread; %d times a thread was let go before all had "
+			 "come; %d calls refused", serial, NBARRIER_TURNS,
+			 barrier_early, barrier_refused);
 		test_fail("barrier", buf);
 	}
 	pthread_barrier_destroy(&test_barrier);
