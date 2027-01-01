@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #1119
+Takes out: the wire of a Screen: boot from what its premise is looked for in -- only what fbcons-readback.py printed is read, which has the texts that it was asked for whatever the boot did, and no line of the kernel's or of a test's
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm screen: fixed=NO PREMISE;ablated=CAUGHT, exit 4, .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..74c965e15 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1323,8 +1323,7 @@ for i in $(seq 1 "$BOOTS"); do
+ 						# took the fixed tree for the defect, or for its
+ 						# base's, and fails whatever its premise.
+ 						[ $hit = 1 ] ||
+-							lacks=$(premise_missing "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out" \
+-								"$RUNDIR/$arm-$acc-$b/fbcons-readback.log")
++							lacks=$(premise_missing "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out")
+ 						[ -z "$lacks" ] || pair_premise=missing
+ 						# #1119: the arm has an ablation in it that the
+ 						# patch goes over, and the harness fails the boot

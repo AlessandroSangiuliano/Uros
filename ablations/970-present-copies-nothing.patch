@@ -6,7 +6,7 @@ Screen: --wait-for=display_test: 10 of 10 arms passed
 Screen: --expect=display_test: drawn through bootfb@00:02.0's session on its 1280x800x32 display (#970)
 Screen: --budget=300
 Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
-Premise: display_test: drawn through bootfb@[0-9a-f:.]+'s session on its [0-9]+x[0-9]+x32 display
+Premise: ^display_test: drawn through bootfb@[0-9a-f:.]+'s session on its [0-9]+x[0-9]+x32 display
 
 diff --git a/uros/src/servers/chora/bootfb/bootfb.c b/uros/src/servers/chora/bootfb/bootfb.c
 index ada645a5a..a0dc1fc37 100644

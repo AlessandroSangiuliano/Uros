@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: the base's own Expect: from what is read of a fixed boot that the harness failed -- the boot shows the defect that the base is there to put back, and reads FAILED: no patch that goes over another ablation can pass its fixed arm
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm base: fixed=FAILED;ablated=CAUGHT, exit 1, .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..c34bd0dac 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1330,7 +1330,7 @@ for i in $(seq 1 "$BOOTS"); do
+ 						# patch goes over, and the harness fails the boot
+ 						# for that: by a line that its own Expect: names.
+ 						[ $hit = 1 ] || [ $rc = 0 ] || [ $rc = 4 ] || [ ! -s "$RUNDIR/base-expect" ] ||
+-							its_base=$(line_of "$RUNDIR/base-expect" "$arm-$acc-$b") || true
++							its_base=""
+ 						broke=""
+ 						[ $rc = 0 ] || [ $rc = 4 ] || [ -n "$its_base" ] || broke=1
+ 						if [ -n "$lacks" ] && [ -z "$broke" ]; then

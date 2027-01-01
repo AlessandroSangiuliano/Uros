@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1119
+Takes out: the refusal of --accel '' -- a run of no boot at all, which ends with 0, the answer of one that caught
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm accel: .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..74eb39d12 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -224,7 +224,6 @@ case "$BOOTS" in
+ esac
+ IFS=, read -r -a ACCELS <<< "$ACCEL"
+ # #1119: none at all made no boot, and ended with 0.
+-[ ${#ACCELS[@]} -gt 0 ] || die 2 "--accel takes tcg and kvm, not '$ACCEL'"
+ for acc in "${ACCELS[@]}"; do
+ 	case "$acc" in
+ 	tcg|kvm) ;;

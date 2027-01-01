@@ -23,16 +23,27 @@
 # CAUGHT on every boot when given alone (#659) -- a probe it extends, or a patch
 # its diff is written over.  Only the patches given are read for Expect: lines:
 # a base that is itself an ablation would otherwise catch the run on its own.
+# And such a base is in the fixed arm, as the widens are, so that the patch
+# asked about is the one difference between the two (#1119): the fixed boot
+# shows the base's defect, and passes if what failed it is what the base's own
+# Expect: names.  Without it 558-pvlock read CAUGHT in each sweep from 22/11
+# on by the panic that its base stops every boot with, and nothing had asked
+# what it takes out.  So it brings the fixed arm in without --ab.  A patch
+# whose base ends the boot before anything else can be asked says so, `Fixed
+# without: BASE.patch -- WHY', and the fixed arm is without it.
 #
 # A patch may say with `Premise: ERE' what each fixed boot must show for the
 # ablated arm to be asked at all: what a widen holds open, or what the catch
 # stands on, such as a window of time the test must still have.  It is read
 # from every patch of the run, the bases too, and it brings the fixed arm in
 # without --ab.  A fixed boot no line of whose log or output matches every
-# premise is said to be without its premise and not passed, whatever its
-# harness said, and an ablated boot beside it that is not caught is said not
-# askable, not uncaught (#1010: 922-wait-whole-arm read NOT CAUGHT for 700
-# commits after a sleep of 10 ms came to last 20, its window with it, #1009).
+# premise is said to be without its premise and not passed, and an ablated boot
+# beside it that is not caught is said not askable, not uncaught (#1010:
+# 922-wait-whole-arm read NOT CAUGHT for 700 commits after a sleep of 10 ms
+# came to last 20, its window with it, #1009).  One that its harness failed is
+# FAILED, and the premise that it lacks is said beside that (#1119): a tree
+# that fell inside the window a widen holds, before the widen's line, read as
+# one that could not be asked.
 # A patch that needs none says why, `Premise: none -- WHY', and nothing is
 # read off a boot for it.
 #
@@ -90,7 +101,8 @@
 #                to a patch's Tries: (#986)
 #   --accel L    accelerators, comma-separated, of tcg and kvm (default tcg)
 #   --ab         alternate every ablated boot with a boot of the fixed tree:
-#                the widen patches, without the ablations
+#                the widen patches, and an ablation that the patches given go
+#                over (#1119), without the patches given
 #   --whole      let an ablated boot run to its end past the line that caught
 #                it (#980)
 #   --keep       keep the worktrees and their builds afterwards
@@ -211,6 +223,8 @@ case "$BOOTS" in
 ''|*[!0-9]*|0)	die 2 "--boots takes a number of boots, not '$BOOTS'" ;;
 esac
 IFS=, read -r -a ACCELS <<< "$ACCEL"
+# #1119: none at all made no boot, and ended with 0.
+[ ${#ACCELS[@]} -gt 0 ] || die 2 "--accel takes tcg and kvm, not '$ACCEL'"
 for acc in "${ACCELS[@]}"; do
 	case "$acc" in
 	tcg|kvm) ;;
@@ -294,7 +308,7 @@ with_bases() {
 	# of four boots, each stopped by a signature on such a line.  What nothing
 	# would read is refused, not dropped.
 	stray=$(sed -n -E -e '/^diff --git /q' -e '/^$/d' \
-		-e '/^(Kind|Issue|Takes out|Holds open|Over|Run|Expect|Premise|Measure|Accel|Script|Screen|Option|Note|Machine|Host|Tries):/d' \
+		-e '/^(Kind|Issue|Takes out|Holds open|Over|Fixed without|Run|Expect|Premise|Measure|Accel|Script|Screen|Option|Note|Machine|Host|Tries):/d' \
 		-e p "$p" | head -n 1)
 	[ -z "$stray" ] ||
 		die 2 "$(basename "$p") has a header line with no key, which nothing reads: '$stray' -- one Expect: per line"
@@ -345,12 +359,77 @@ one_command() {
 		done
 	done
 }
+# #1119: a Fixed without: line names an ablation that its patch goes over, and
+# says why the fixed arm is not to have it.
+without_said() {
+	local q p v b
+
+	for q in "${EXPANDED[@]}"; do
+		while IFS= read -r v; do
+			b=${v%% *}
+			[[ $v == "$b -- "[^\ ]* ]] ||
+				die 2 "$(basename "$q")'s Fixed without: names a base and gives its reason: Fixed without: BASE.patch -- WHY"
+			for p in "${EXPANDED[@]}"; do
+				[ "$p" != "$q" ] && [ "$(basename "$p")" = "$b" ] || continue
+				[ "$(header "$p" Kind | head -n 1)" != ablation ] || continue 2
+			done
+			die 2 "$(basename "$q")'s Fixed without: names $b, which is no ablation that it goes over"
+		done < <(header "$q" 'Fixed without')
+	done
+}
+# #1119: what fbcons-readback.py prints quotes each text that it was asked for,
+# there or not, so a premise that is one of them would hold whatever the boot
+# did.  With a ^ before it, it is read on the boot's wire, where the text came
+# from; or it has the report's own words for what was found.
+premise_quoted() {
+	local p s pr
+
+	while IFS= read -r s; do
+		[[ $s == --@(expect|absent|wait-for)=* ]] || continue
+		while IFS= read -r pr; do
+			[[ $pr != 'none -- '* ]] &&
+				LC_ALL=C.UTF-8 grep -qE -e "$pr" <<< "fbcons-readback: | ${s#*=}" || continue
+			die 2 "a Screen: boot's report quotes what it is asked for, there or not, and the premise is no more than that: $pr -- begin it with ^, for the boot's wire (#1119)"
+		done < <(for p in "${EXPANDED[@]}"; do header "$p" Premise; done)
+	done < <(for p in "${EXPANDED[@]}"; do header "$p" Screen; done)
+}
+# #1119: a patch over one that shows something only under some accelerators has
+# an Accel: line too, with none that the base's has not.  Who picks a patch's
+# accelerators reads them in the patch (sweep_accel() in scripts/ci/job.sh), so
+# one that left them to its base was refused by the run, and asked by nobody.
+accel_said() {
+	local p=${EXPANDED[-1]} q own allow a
+
+	own=$(header "$p" Accel | tr ',\n' '  ')
+	for q in "${EXPANDED[@]}"; do
+		allow=$(header "$q" Accel | tr ',\n' '  ')
+		[ -n "${allow// /}" ] || continue
+		for a in ${own:-tcg kvm}; do
+			[[ " $allow " == *" $a "* ]] ||
+				die 2 "$(basename "$p") goes over $(basename "$q"), which shows something only under ${allow% } (its Accel:), and does not say so itself"
+		done
+	done
+}
+# #1119: whether the fixed arm has a patch: a widen, and an ablation that is
+# only a base of those asked about, ASKED, unless one of them says without it.
+in_fixed() {	# PATCH
+	local q
+
+	[ "$(header "$1" Kind | head -n 1)" != widen ] || return 0
+	for q in "${ASKED[@]}"; do
+		[ "$q" != "$1" ] || return 1
+	done
+	for q in "${EXPANDED[@]}"; do
+		! header "$q" 'Fixed without' | grep -qF -e "$(basename "$1") -- " || return 1
+	done
+}
 EXPANDED=()
 VISITING=()
+ASKED=("${PATCHES[@]}")
 for p in "${PATCHES[@]}"; do
 	with_bases "$p"
 done
-[ $CHECK = 1 ] || one_command
+[ $CHECK = 1 ] || { one_command; without_said; premise_quoted; }
 
 # A patch's Accel: line names the accelerators it can show anything under,
 # and the run takes only those (#659): under KVM's full irqchip QEMU's plain
@@ -378,16 +457,22 @@ if [ $CHECK = 0 ]; then
 	done
 fi
 
-# Every patch says what it is, and the fixed arm takes only the widen ones.
-WIDENS=()
+# Every patch says what it is.  FIXED is the fixed arm's, and BASES those of
+# it that are ablations themselves (#1119).
+FIXED=()
+BASES=()
 ABLATIONS=0
 for p in "${EXPANDED[@]}"; do
 	kind=$(header "$p" Kind | head -n 1)
 	case "$kind" in
 	ablation)	ABLATIONS=$((ABLATIONS + 1)) ;;
-	widen)		WIDENS+=("$p") ;;
+	widen)		;;
 	*)		die 2 "$p: its header has no 'Kind: ablation' or 'Kind: widen' line" ;;
 	esac
+	# Under --check each patch is asked on its own, below.
+	[ $CHECK = 0 ] && in_fixed "$p" || continue
+	FIXED+=("$p")
+	[ "$kind" = widen ] || BASES+=("$p")
 done
 
 mkdir -p "$DIR"
@@ -423,8 +508,8 @@ check_applies() {
 # would take the one it was not written for as an argument of its own: it is
 # refused here, under --check too, so that ci/job.sh and the merge test say it
 # before anything is built.  The script is read as each arm has it, on a
-# scratch index: REV with the widens for the fixed arm, with every patch for
-# the ablated one -- a widen may add the script, an ablation change it.  A run
+# scratch index: REV with the fixed arm's patches for that one, with every patch
+# for the ablated one -- a widen may add the script, an ablation change it.  A run
 # asks it of the arms it runs, ARMS, each of which must have it: without --ab
 # the ablated arm alone runs, and harness-lifecycle-check.sh's tries makes a
 # probe whose script its ablation adds, which the fixed arm has not.  --check,
@@ -451,7 +536,7 @@ script_flags_named() {	# [ARM...] -- the arms that run; none: --check's
 	for arm in "${arms[@]}"; do
 		pats=()
 		for q in "${EXPANDED[@]}"; do
-			if [ $arm = ablated ] || [ "$(header "$q" Kind | head -n 1)" = widen ]; then
+			if [ $arm = ablated ] || in_fixed "$q"; then
 				pats+=("$q")
 			fi
 		done
@@ -490,8 +575,12 @@ if [ $CHECK = 1 ]; then
 	for p in "${PATCHES[@]}"; do
 		EXPANDED=()
 		VISITING=()
+		ASKED=("$p")
 		with_bases "$p"
 		one_command
+		without_said
+		premise_quoted
+		accel_said
 		if check_applies "${EXPANDED[@]}"; then
 			script_flags_named
 		else
@@ -636,10 +725,16 @@ done
 # that says it needs none says so to its reader, and nothing is read off a
 # boot for it.
 PREMISE=$(for p in "${EXPANDED[@]}"; do header "$p" Premise; done | grep -v '^none -- ' | awk '!seen[$0]++')
-PREMISE_AB=0
-if [ -n "$PREMISE" ] && [ $AB = 0 ]; then
-	AB=1
-	PREMISE_AB=1
+# #1119: and what a base that is an ablation is caught by, on its own: a boot of
+# the fixed arm that shows it is one that the harness fails for that.
+BASE_EXPECT=$(for p in "${BASES[@]}"; do header "$p" Expect; done)
+base_names=$(for p in "${BASES[@]}"; do basename "$p"; done | paste -sd' ' -)
+# What brought the fixed arm in, where --ab did not.
+AB_FOR=""
+if [ $AB = 0 ]; then
+	[ -z "$PREMISE" ] || AB_FOR="the premise (#1010)"
+	[ -z "$base_names" ] || AB_FOR="${AB_FOR:+$AB_FOR and for }$base_names, which the patches go over (#1119)"
+	[ -z "$AB_FOR" ] || AB=1
 fi
 
 if [ $AB = 1 ]; then
@@ -759,15 +854,15 @@ if [ $PLAN = 1 ]; then
 		while IFS= read -r e; do
 			echo "ablate: plan: asked only beside a fixed boot that shows, in its log or what its run printed: $e (Premise:)"
 		done <<< "$PREMISE"
-		[ $PREMISE_AB = 0 ] || echo "ablate: plan: the fixed arm is booted for the premise, though --ab was not given"
 	fi
+	[ -z "$AB_FOR" ] || echo "ablate: plan: the fixed arm is booted for $AB_FOR, though --ab was not given"
 	if [ -z "$RUNS_ON" ]; then
 		echo "ablate: plan: an ablated boot is stopped at the first line that matches, and caught there (#980)"
 	else
 		echo "ablate: plan: an ablated boot runs to its end once caught too: $RUNS_ON (#980)"
 	fi
 	if [ $AB = 1 ]; then
-		echo "ablate: plan: the fixed arm is $SHORT with the ${#WIDENS[@]} widen patch(es), the ablated arm with all ${#EXPANDED[@]}"
+		echo "ablate: plan: the fixed arm is $SHORT with the $((${#FIXED[@]} - ${#BASES[@]})) widen patch(es)${base_names:+ and with $base_names, which the patches go over (#1119)}, the ablated arm with all ${#EXPANDED[@]}"
 	else
 		echo "ablate: plan: one arm, $SHORT with all ${#EXPANDED[@]} patch(es)"
 	fi
@@ -805,10 +900,9 @@ until mkdir "$RUNDIR" 2>/dev/null; do
 	RUNDIR="$DIR/runs/$(date +%Y%m%d-%H%M%S)-$SHORT-$n"
 done
 printf '%s\n' "$EXPECT" > "$RUNDIR/expect"
-if [ -n "$PREMISE" ]; then
-	printf '%s\n' "$PREMISE" > "$RUNDIR/premise"
-	[ $PREMISE_AB = 0 ] || echo "ablate: the fixed arm is booted for the premise, though --ab was not given (#1010)"
-fi
+[ -z "$PREMISE" ] || printf '%s\n' "$PREMISE" > "$RUNDIR/premise"
+[ -z "$BASE_EXPECT" ] || printf '%s\n' "$BASE_EXPECT" > "$RUNDIR/base-expect"
+[ -z "$AB_FOR" ] || echo "ablate: the fixed arm is booted for $AB_FOR, though --ab was not given"
 
 # #1010: the first premise no line of the boot's files matches, or nothing.
 # Its files are the serial log and what the run printed: a Script: run's
@@ -816,7 +910,10 @@ fi
 # widen says its window was open, are in the log beside it.  Read off the
 # output alone, 889-widen-a48-round-robin's line was in none of its fixed
 # boots, which said it 4 times of 4 in their logs.  Each is read as an
-# Expect is, with its cut lines rejoined (#943).
+# Expect is, with its cut lines rejoined (#943).  A Screen: boot's log is in
+# its own directory, and what the kernel or a test printed is read there
+# (#1119), which a ^ before the text sees to: what the script printed quotes
+# each text that it was asked for.
 premise_missing() {	# FILE...
 	local pr f
 	[ -s "$RUNDIR/premise" ] || return 0
@@ -935,8 +1032,18 @@ configure() {
 	waited cmake -S "$wt/uros" -B "$wt/uros/build-x86_64" -G "$gen" -DCMAKE_BUILD_TYPE="$bt" "${opts[@]}" "${OPTION[@]}"
 }
 
-# One worktree per arm: the ablated one takes every patch, the fixed one only
-# the widen patches.
+# The first line of a boot's files that an ERE of FILE matches: its serial log,
+# then what its run printed.
+line_of() {	# FILE BOOT
+	local f
+	for f in "$RUNDIR/$2.log" "$RUNDIR/$2.out"; do
+		[ -f "$f" ] && "$REPO/scripts/ablate-match.sh" --line "$f" "$1" && return 0
+	done
+	return 1
+}
+
+# One worktree per arm: the ablated one takes every patch, the fixed one those
+# that are not asked about.
 for arm in "${ARMS[@]}"; do
 	wt="$RUNDIR/$arm"
 	# #1130: one worktree add at a time in the repository, which runs side by
@@ -945,7 +1052,7 @@ for arm in "${ARMS[@]}"; do
 	if [ "$arm" = ablated ]; then
 		apply=("${EXPANDED[@]}")
 	else
-		apply=("${WIDENS[@]}")
+		apply=("${FIXED[@]}")
 	fi
 	for p in "${apply[@]}"; do
 		git -C "$wt" apply "$p" || die 2 "$(basename "$p") does not apply to $SHORT"
@@ -1169,7 +1276,7 @@ for i in $(seq 1 "$BOOTS"); do
 						[ -n "$at_line" ] ||
 							die 3 "$arm, $acc, $bsaid: the harness could not run it (status $rc), see $RUNDIR/$arm-$acc-$b.out" ;;
 					esac
-					hit=0
+					hit=0 by=""
 					# In UTF-8 wherever this runs: over ssh a machine can have
 					# no LANG at all, and in the C locale the . that a patch
 					# writes for an em dash is one byte of three.  And with the
@@ -1182,10 +1289,7 @@ for i in $(seq 1 "$BOOTS"); do
 					# Expect naming it was NOT CAUGHT whatever the tree did:
 					# 526-idle-restores could never be caught, and
 					# 970-lent-port-unchecked read 0 of 4.
-					for f in "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out"; do
-						[ -f "$f" ] || continue
-						"$REPO/scripts/ablate-match.sh" "$f" "$RUNDIR/expect" && { hit=1; break; }
-					done
+					by=$(line_of "$RUNDIR/expect" "$arm-$acc-$b") && hit=1
 					# #980: the stop and the verdict read the same files the
 					# same way: apart, they would be this script's fault, and
 					# no answer on the tree.
@@ -1195,7 +1299,7 @@ for i in $(seq 1 "$BOOTS"); do
 						status="stopped at its line"
 						ended="stopped at its line, $at_line s into the boot"
 					fi
-					lacks=""
+					lacks="" its_base=""
 					# #1018: whether the boot was seen whole.  run-x86_64.sh
 					# says NOT SEEN WHOLE of a boot that would have passed and
 					# lost bytes of the kernel's log, and exits 4; beside a
@@ -1240,21 +1344,33 @@ for i in $(seq 1 "$BOOTS"); do
 							verdict="NOT CAUGHT"
 						fi
 					else
-						# #1010: the premise before the harness's
-						# status.  A harness that asks for what a widen
-						# holds open fails the boot where the widen did
-						# not open it: in the rotation's first batch a
-						# fixed boot of 762-refusal-unsaid read FAILED,
-						# its flood having never overrun the ring.  A
-						# fixed boot whose Expect matched says the test
-						# took the fixed tree for the defect, and fails
-						# whatever its premise.
+						# #1119: a boot that the harness failed is
+						# FAILED, its premise there or not.  The premise
+						# was read first, for a harness that asks for what
+						# a widen holds open and fails the boot where the
+						# widen did not open it (762-refusal-unsaid, once),
+						# and so a tree that fell inside the window, and a
+						# script's check that said WRONG where the premise
+						# was its PASS, read as not asked.  Which of the
+						# two it was is in the boot's log, and the premise
+						# that it lacks is said beside the verdict.
+						# A fixed boot whose Expect matched says the test
+						# took the fixed tree for the defect, or for its
+						# base's, and fails whatever its premise.
 						[ $hit = 1 ] ||
-							lacks=$(premise_missing "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out")
-						if [ -n "$lacks" ]; then
+							lacks=$(premise_missing "$RUNDIR/$arm-$acc-$b.log" "$RUNDIR/$arm-$acc-$b.out" \
+								"$RUNDIR/$arm-$acc-$b/fbcons-readback.log")
+						[ -z "$lacks" ] || pair_premise=missing
+						# #1119: the arm has an ablation in it that the
+						# patch goes over, and the harness fails the boot
+						# for that: by a line that its own Expect: names.
+						[ $hit = 1 ] || [ $rc = 0 ] || [ $rc = 4 ] || [ ! -s "$RUNDIR/base-expect" ] ||
+							its_base=$(line_of "$RUNDIR/base-expect" "$arm-$acc-$b") || true
+						broke=""
+						[ $rc = 0 ] || [ $rc = 4 ] || [ -n "$its_base" ] || broke=1
+						if [ -n "$lacks" ] && [ -z "$broke" ]; then
 							verdict="NO PREMISE"
 							unpremised=$((unpremised + 1))
-							pair_premise=missing
 						# #1010: a check of its script's NOT ASKED, and no
 						# premise that names the one the catch stands on.
 						elif [ $hit = 0 ] && [ -n "$unasked" ] && [ -z "$PREMISE" ]; then
@@ -1272,7 +1388,7 @@ for i in $(seq 1 "$BOOTS"); do
 							verdict="NOT SEEN WHOLE"
 							unseen_fixed=$((unseen_fixed + 1))
 							pair_premise=shown
-						elif [ $hit = 0 ] && { [ $rc = 0 ] || [ -n "$unasked" ]; }; then
+						elif [ $hit = 0 ] && { [ $rc = 0 ] || [ -n "$unasked" ] || [ -n "$its_base" ]; }; then
 							verdict=PASSED
 							passed=$((passed + 1))
 							pair_premise=shown
@@ -1300,6 +1416,17 @@ for i in $(seq 1 "$BOOTS"); do
 					break 4
 				fi
 				echo "ablate: $arm, $acc, $bsaid: $verdict ($ended, ${clock:-?} MHz, power ${power:-?})"
+				# #1119: the line that the verdict stands on.  A catch
+				# in a boot that the harness passed is the Expect's word
+				# alone, and one that has gone stale reads so.
+				if [ -n "$by" ] && [ "$arm" = fixed ]; then
+					echo "ablate:   the Expect matches the fixed tree: ${by:0:300}"
+				elif [ -n "$by" ] && [ $rc = 0 ]; then
+					echo "ablate:   by a line of a boot that the harness passed: ${by:0:300}"
+				elif [ -n "$by" ]; then
+					echo "ablate:   by: ${by:0:300}"
+				fi
+				[ -z "$its_base" ] || echo "ablate:   the harness failed it for the defect of its base, $base_names: ${its_base:0:300}"
 				[ -z "$lacks" ] || echo "ablate:   no line of it matches the premise: $lacks"
 				[ -z "$unasked" ] || echo "ablate:   a check of it was not asked: $unasked"
 			done
@@ -1407,6 +1534,7 @@ elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
 	set -e
 	sed 's/^/    /' "$RUNDIR/before.out"
 	read -r bcaught basked < <(sed -n 's/^ablate: ablated tree caught \([0-9]*\) of \([0-9]*\)$/\1 \2/p' "$RUNDIR/before.out" | tail -n 1) || true
+	bfailed=$(grep -c '^ablate: fixed, .*: FAILED (' "$RUNDIR/before.out") || true
 	if [ -n "$STOP" ]; then
 		:
 	elif [ $brc = 2 ]; then
@@ -1421,6 +1549,9 @@ elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
 		echo "ablate: over $BSHORT ${why4:-the run answered 4}: not askable there in full${basked:+, the ablated tree caught $bcaught of $basked} (--before)"
 	elif [ -z "${basked:-}" ] || [ "$basked" = 0 ] || { [ $brc != 0 ] && [ $brc != 1 ]; }; then
 		echo "ablate: over $BSHORT the run was not made (status $brc), so whether $SHORT lost the catch is not asked (--before)"
+	elif [ "$bfailed" != 0 ] && [ "$bcaught" != 0 ]; then
+		# #1119: that catch may be of a line that the fixed tree there has too.
+		echo "ablate: over $BSHORT the ablated tree caught $bcaught of $basked beside a fixed tree that FAILED: whether $SHORT lost the catch is not told (--before)"
 	elif [ "$bcaught" = "$basked" ]; then
 		echo "ablate: over $BSHORT the ablated tree caught $bcaught of $basked: the catch was LOST by $SHORT (--before)"
 	elif [ "$bcaught" = 0 ]; then
@@ -1428,6 +1559,8 @@ elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
 	else
 		echo "ablate: over $BSHORT the ablated tree caught $bcaught of $basked: caught there in part, so $SHORT alone does not tell (--before)"
 	fi
+	[ $((failed + bfailed)) = 0 ] ||
+		echo "ablate: the fixed tree FAILED in $failed boot(s) over $SHORT and in $bfailed over $BSHORT (--before)"
 fi
 # And it ends by the signal, its worktrees removed first, with the signals
 # that could cut the removal short ignored, as stopped_by() does.
