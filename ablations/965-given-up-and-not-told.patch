@@ -5,24 +5,22 @@ Expect: blkq_test: (AHCI|virtio) \[12\] .* -- WRONG
 Run: --queue-disks --entry 87 200 -smp 4
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
-index 667c73f62..cfa68ea44 100644
+index b62079d54..4b48f9206 100644
 --- a/uros/src/lib/libdriver/disk.c
 +++ b/uros/src/lib/libdriver/disk.c
-@@ -603,7 +603,8 @@ serve_queue(void *arg)
+@@ -612,7 +612,6 @@ serve_queue(void *arg)
  				   "that a client writes (%d): it is served no more",
- 				   q->w->disk->name[0], came);
+ 				   called(q->w->disk), came);
  			broken = 1;
--			give_up(q);
-+			if (0)
-+				give_up(q);
+-			tell_control(q->w, GIVEN_UP_ID);
  			continue;
  		}
  		for (n = 0; n < q->depth &&
-@@ -617,7 +618,7 @@ serve_queue(void *arg)
- 					   "served no more", q->w->disk->name[0],
+@@ -626,7 +625,7 @@ serve_queue(void *arg)
+ 					   "served no more", called(q->w->disk),
  					   q->depth);
  				broken = 1;
--				give_up(q);
+-				tell_control(q->w, GIVEN_UP_ID);
 +				/* ablations/965-given-up-and-not-told.patch */
  			}
  	}

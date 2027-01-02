@@ -77,29 +77,37 @@ blk_open_cap(mach_port_t name_server_port, mach_port_t device_port, const char *
 	     int wait)
 {
 	mach_port_t	port = blk_find(name_server_port, name, wait);
+	uint32_t	type = RESOURCE_BLK_DEVICE;
+	uint64_t	ops = CAP_OP_BLK_READ | CAP_OP_BLK_WRITE;
 	struct blk_dev	*dev;
 	struct uros_cap	cap;
 	kern_return_t	kr;
+	int		queued;
 
 	if (!MACH_PORT_VALID(port))
 		return NULL;
-	kr = cap_request(RESOURCE_BLK_DEVICE, cap_name_hash(name),
-			 CAP_OP_BLK_READ | CAP_OP_BLK_WRITE, 0 /* no expiry */, &cap);
+	queued = blk_is_queued(port, &type, &ops);
+	kr = cap_request(type, cap_name_hash(name), ops, 0 /* no expiry */, &cap);
+	/* Another system's partition, which this task's manifest does not say that it may
+	 * write (#967): it is read. */
+	if (kr != KERN_SUCCESS && type == RESOURCE_VOLUME && (ops & CAP_OP_VOLUME_OTHERS))
+		kr = cap_request(type, cap_name_hash(name), CAP_OP_VOLUME_READ, 0, &cap);
 	if (kr != KERN_SUCCESS) {
 		printf("blk: no capability for '%s' (kr=%d)\n", name, kr);
 		(void)mach_port_deallocate(mach_task_self(), port);
 		return NULL;
 	}
-	if (blk_is_queued(port))
+	if (queued)
 		dev = blk_open_queued(name, port, &cap, device_port);
 	else
 		dev = open_by_messages(name, port, &cap);
 	if (dev != NULL) {
 		until_closed(dev, cap.cap_id);
-		printf("blk: '%s' is open by capability %llu, %u blocks of %u bytes, %s\n",
+		printf("blk: '%s' is open by capability %llu, %u blocks of %u bytes, %s%s\n",
 		       name, (unsigned long long)cap.cap_id, dev->bd_capacity,
 		       dev->bd_rec_size, dev->bd_way != NULL ? "by its queue (#965)"
-		       : "by messages");
+		       : "by messages", dev->bd_read_only ? ", to be read alone: it is "
+		       "another system's (#967)" : "");
 	} else
 		give_back(cap.cap_id);
 	memset(&cap, 0, sizeof cap);

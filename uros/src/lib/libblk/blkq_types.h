@@ -72,9 +72,16 @@ struct blkq_about {
 	uint32_t	depth;		/* requests at a time, at the most */
 	uint32_t	ops;		/* CAP_OP_BLK_READ, CAP_OP_BLK_WRITE */
 	uint32_t	keeps_writes;	/* in a cache of its own until a flush */
-	uint32_t	pad;
+	uint32_t	is;		/* BLKQ_A_DISK, or one of the two after it */
 	char		serial[24];	/* the disk's */
 };
+
+/*
+ * What it is on, which is what the capability is asked for (#967): the whole of a disk,
+ * RESOURCE_BLK_DEVICE; or a partition, RESOURCE_VOLUME, that the disk's table says is
+ * Uros's, or somebody else's, and that is only read without CAP_OP_VOLUME_OTHERS.
+ */
+enum { BLKQ_A_DISK, BLKQ_UROS_VOLUME, BLKQ_ANOTHERS_VOLUME };
 _Static_assert(sizeof(struct blkq_about) == 56,
 	       "blkq.defs carries it as seven words of 64 bits");
 

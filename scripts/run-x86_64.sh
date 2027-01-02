@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|volume_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1304,6 +1304,9 @@ must_report 'flipc_test: started' 'flipc_test: [0-9]* of [0-9]* arms passed' \
 must_report 'blkq_test: started' 'blkq_test: [0-9]* of [0-9]* arms passed' \
 	'It asks chora'"'"'s disks by their queues, and a disk that does not answer is given up on after thirty seconds, so silence is a request that nobody answered, or an answer that woke nobody (#965).'
 
+must_report 'volume_test: started' 'volume_test: [0-9]* of [0-9]* arms passed' \
+	'It asks for partitions by name, and a name that does not come is given up on after ten seconds, so silence is a driver that does not answer who opens a volume, or a request that nobody answered (#967).'
+
 must_report 'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 	'It writes a file and reads it by FLIPC'"'"'s fast path and by Mach, and its wait for the root has a deadline of two minutes, so silence is a request that ext_server never answered, or a ring that woke nobody (#430).' \
 	flipc_bench
@@ -2130,15 +2133,27 @@ while :; do
 		# by physical addresses, and has no indirect descriptors.
 		QUEUE_DISKS=1
 		shift ;;
+	--volume-disks)
+		# #967: six disks with the tables that sfdisk gives them, three of an
+		# AHCI controller's and three of virtio's, for volume_test (entry 89),
+		# which finds their partitions by name.  scripts/volume_disks.py makes
+		# them, says what is on each, and after the boot compares what the test
+		# was not to write with what it was.  The controller and the disk whose
+		# driver the test stops are where it knows them to be.
+		VOLUME_DISKS=1
+		shift ;;
 	--queue-root)
-		# #965: three disks that are a file system each, whole and with no
-		# partition table, for ext_server to mount off chora's drivers by
-		# their serial numbers (entry 88).  UROS-ROOT holds what the boot's
-		# AHCI disk has in its first partition, and is where this option
-		# says: `ahci', on a controller of its own, or `virtio'.  The other
-		# two are by the other: UROS-DISK2, which xfile_test writes on and
-		# the host reads back, and UROS-DISK3, which refuses to write out
-		# its own cache.
+		# #965: disks for ext_server to mount off chora's drivers (entry 88).
+		# UROS-ROOT holds what the boot's AHCI disk has in its first partition,
+		# and is where this option says: `ahci', on a controller of its own, or
+		# `virtio'.  The others are by the other: UROS-DISK2, which xfile_test
+		# writes on and the host reads back, and UROS-DISK3, which refuses to
+		# write out its own cache.  The first and the last are a file system
+		# each, whole and with no table, found by their serial numbers; the
+		# second's is in a partition, found by its name (#967).  And in one of a
+		# fourth there is what ext_server is not to mount: with `ahci' a file
+		# system of 5 GiB, more than it reaches (#725), and with `virtio' one
+		# whose partition is of Linux's type.
 		QUEUE_ROOT=${2:-}
 		case $QUEUE_ROOT in
 		ahci|virtio)	shift 2 ;;
@@ -2922,6 +2937,28 @@ if [ -n "${QUEUE_DISKS:-}" ]; then
 	done
 fi
 
+# #967: --volume-disks.  Made again every run, for the test writes on them.
+if [ -n "${VOLUME_DISKS:-}" ]; then
+	python3 "$REPO/scripts/volume_disks.py" make "$DISKDIR" || {
+		echo "run-x86_64.sh: the disks with partitions could not be made in $DISKDIR (#967)" >&2
+		exit 2
+	}
+	PROBE_ARGS="$PROBE_ARGS
+	-device ich9-ahci,id=volumes,addr=0x18"
+	n=0
+	for disk in a b c d e f; do
+		case $disk in
+		[abc])	dev=ide-hd,bus=volumes.$n ;;
+		e)	dev=virtio-blk-pci,disable-legacy=on,iommu_platform=on,addr=0x1a ;;
+		*)	dev=virtio-blk-pci,disable-legacy=on,iommu_platform=on ;;
+		esac
+		PROBE_ARGS="$PROBE_ARGS
+	-drive file=$DISKDIR/vol-$disk.img,if=none,id=vol$disk,format=raw
+	-device $dev,drive=vol$disk,serial=UROS-V$(echo $disk | tr a-z A-Z)"
+		n=$((n + 1))
+	done
+fi
+
 # #965: --queue-root.  Made from the images above every run, for this one writes on them.
 XFILE_DISK=$AHCI_DISK2
 if [ -n "${QUEUE_ROOT:-}" ]; then
@@ -2931,19 +2968,29 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	python3 "$REPO/scripts/disk_image.py" first-partition \
 		"$DISKDIR/disk-x86_64-ahci.img" "$DISKDIR/queue-root.img" &&
 	python3 "$REPO/scripts/disk_image.py" first-partition \
-		"$AHCI_DISK2" "$DISKDIR/queue-disk2.img" &&
-	cp "$DISKDIR/queue-disk2.img" "$DISKDIR/queue-disk3.img" || {
+		"$AHCI_DISK2" "$DISKDIR/queue-disk3.img" &&
+	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros disk2 &&
+	case $QUEUE_ROOT in
+	ahci)	rm -f "$DISKDIR/queue-fourth.fs" && truncate -s 5G "$DISKDIR/queue-fourth.fs" &&
+		mke2fs -q -F -t ext2 -b 4096 -N 4096 "$DISKDIR/queue-fourth.fs" &&
+		python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+			"$DISKDIR/queue-fourth.fs" "$DISKDIR/queue-fourth.img" uros fourth &&
+		rm -f "$DISKDIR/queue-fourth.fs" ;;
+	*)	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+			"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-fourth.img" linux fourth ;;
+	esac || {
 		echo "run-x86_64.sh: the file systems' disks could not be made in $DISKDIR (#965)" >&2
 		exit 2
 	}
 	PROBE_ARGS="$PROBE_ARGS
 	-device ich9-ahci,id=queue1"
 	n=0
-	for disk in root disk2 disk3; do
+	for disk in root disk2 disk3 fourth; do
 		img=$DISKDIR/queue-$disk.img
 		[ $disk = disk3 ] && img=blkdebug:$DISKDIR/queue-unkept.conf:$img
 		case $QUEUE_ROOT$n in
-		ahci0|virtio[12])	dev=ide-hd,bus=queue1.$n ;;
+		ahci0|virtio[123])	dev=ide-hd,bus=queue1.$n ;;
 		*)			dev=virtio-blk-pci,disable-legacy=on,iommu_platform=on ;;
 		esac
 		PROBE_ARGS="$PROBE_ARGS
@@ -3345,6 +3392,7 @@ expected_reports() {
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
 		'blkq_test: started'    'blkq_test: [0-9]* of [0-9]* arms passed' \
+		'volume_test: started'  'volume_test: [0-9]* of [0-9]* arms passed' \
 		'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
@@ -3604,6 +3652,13 @@ if [ -n "$XFILE_PATH" ]; then
 		     "back" | tee -a "$LOG"
 		;;
 	esac
+fi
+
+# #967: what volume_test was not to write is on its disks as it was, and what it says that it
+# wrote is where the table has it.  By the same rule as the file above: only once it has said so,
+# and its own word is not asked.
+if [ -n "${VOLUME_DISKS:-}" ] && grep -aq '^volume_test: [0-9]* of [0-9]* arms passed' "$LOG"; then
+	python3 "$REPO/scripts/volume_disks.py" check "$DISKDIR" 2>&1 | tee -a "$LOG" || true
 fi
 
 # ⚠️ Appended, not prepended, and that is not a preference: the verdict tests

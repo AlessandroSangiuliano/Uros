@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #967
+Takes out: the look at what two partitions of a table have in common (#711): of two that lie over each other both are served, and a capability for the one is one for blocks of the other
+Expect: partitions-check: (32|64) bits, .*: WRONG -- .*partitions_test: \[[46]\] 
+Accel: tcg
+Script: scripts/partitions-check.py
+Note: it boots nothing, so one accelerator says all of it.
+
+diff --git a/uros/src/lib/libdriver/partitions.c b/uros/src/lib/libdriver/partitions.c
+index 7256f10d7..fd0cbc200 100644
+--- a/uros/src/lib/libdriver/partitions.c
++++ b/uros/src/lib/libdriver/partitions.c
+@@ -154,7 +154,8 @@ refuse_what_overlaps(struct partitions *t)
+ 
+ 			/* The blocks that both have.  One that ends before it starts
+ 			 * has none. */
+-			if (first > last)
++			/* ablations/967-overlapping-are-served.patch */
++			if (first > last || t->n != 0)
+ 				continue;
+ 			if (a->refused == NULL)
+ 				a->refused = "it lies over another one";

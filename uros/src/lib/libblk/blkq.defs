@@ -8,9 +8,11 @@
  *
  * A module of chora that drives disks publishes a port for each, by two names: its
  * task's and the disk's number, MODULE@BB:DD.F/N, and "serial:" and the disk's serial
- * number.  blkq_open() on that port answers a window: a port of the driver's by which the
- * whole disk may be used, for what the capability shown allows.  Whoever holds a window
- * holds that, and it is all that is asked for.
+ * number.  And one for each partition that the disk's table gives it (#967), by the same
+ * with "/" and its entry's number after them, and by what the table says of it: "partuuid:"
+ * and its identifier, "part:" and its name.  blkq_open() on such a port answers a window: a
+ * port of the driver's by which those blocks may be used, for what the capability shown
+ * allows.  Whoever holds a window holds that, and it is all that is asked for.
  *
  * 🔑 A WINDOW IS NARROWED BY ITS DRIVER.  blkq_narrow() answers another, no larger than
  * the one it is asked of and for no more: the port is what is handed to a client, which
@@ -18,7 +20,8 @@
  * further, and lives on when that one is let go of.  It ends when its last holder lets it
  * go, and when blkq_withdraw() is asked for by the number that it was given, on the window
  * it was made from: with it whatever was made from it.  And with all the others, when the
- * capability that the disk was opened with is revoked.
+ * capability that it was opened with is revoked, or the disk's table is written again and
+ * its partition is not there any more.
  *
  * What moves goes by the window's queue, two rings, in buffers that were lent to it:
  * <blkq_types.h>.
@@ -41,12 +44,15 @@ type blkq_u64_t = unsigned64 ctype: uint64_t;
 type blkq_about_t = struct[7] of unsigned64;	/* struct blkq_about */
 
 /*
- * The whole of a disk, asked on the disk's port, for `ops': CAP_OP_BLK_READ,
- * CAP_OP_BLK_WRITE or both.  `cap' is the sender's, of the type RESOURCE_BLK_DEVICE,
- * for cap_name_hash() of one of the disk's two names.  KERN_NO_ACCESS for any other;
- * KERN_INVALID_ARGUMENT for ops that are none or no such; D_READ_ONLY to write a disk
- * that is only read; KERN_RESOURCE_SHORTAGE where the driver has as many windows as it
- * keeps.
+ * The whole of a disk or a partition, asked on its port, for `ops': CAP_OP_BLK_READ,
+ * CAP_OP_BLK_WRITE or both.  `cap' is the sender's, for cap_name_hash() of one of its
+ * names, and of the type RESOURCE_BLK_DEVICE for a disk, RESOURCE_VOLUME for a partition.
+ * KERN_NO_ACCESS for any other; KERN_INVALID_ARGUMENT for ops that are none or no such;
+ * KERN_RESOURCE_SHORTAGE where the driver has as many windows as it keeps.  To write:
+ * D_READ_ONLY, a disk that is only read, or another system's partition without
+ * CAP_OP_VOLUME_OTHERS in the capability; and D_ALREADY_OPEN where somebody has opened any
+ * of those blocks to write.  Where whoever had them has let go of them, the answer comes
+ * when its last write is over.
  */
 routine open(
 		disk		: mach_port_t;
@@ -54,7 +60,7 @@ routine open(
 		cap		: blkq_cap_t;
 	out	window		: mach_port_make_send_t);
 
-/* What a window is; or a disk's whole, on the disk's port, with ops 0. */
+/* What a window is; or what may be opened at a port, a disk or a partition, with ops 0. */
 routine about(
 		window		: mach_port_t;
 	out	what		: blkq_about_t);

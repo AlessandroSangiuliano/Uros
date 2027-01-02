@@ -129,6 +129,17 @@ typedef enum {
      */
     RESOURCE_GPU           = 14,
 
+    /*
+     * A volume (#967): a partition of a disk that a driver of chora serves, or
+     * what a server makes of several.  The id is cap_name_hash() of one of its
+     * names, "part:uros" or "partuuid:" and its identifier.
+     *
+     * 🔑 A TYPE OF ITS OWN, so that a manifest can say any volume and give no
+     * disk: a disk is all the volumes on it, and their table, and opening one
+     * is RESOURCE_BLK_DEVICE's.
+     */
+    RESOURCE_VOLUME        = 15,
+
     RESOURCE_TYPE_MAX
 } cap_resource_type_t;
 
@@ -142,6 +153,15 @@ typedef enum {
 #define CAP_OP_BLK_READ      0x0000000000000001ULL
 #define CAP_OP_BLK_WRITE     0x0000000000000002ULL
 #define CAP_OP_BLK_IOCTL     0x0000000000000004ULL
+
+/*
+ * RESOURCE_VOLUME (#967).  To write a volume that is not Uros's, by the type that
+ * the table of its disk gives it, takes OTHERS beside WRITE: without it another
+ * system's partition is only read, whatever volumes a manifest names.
+ */
+#define CAP_OP_VOLUME_READ   0x0000000000000001ULL
+#define CAP_OP_VOLUME_WRITE  0x0000000000000002ULL
+#define CAP_OP_VOLUME_OTHERS 0x0000000000000004ULL
 
 /*
  * RESOURCE_PCI_DEVICE (#432).

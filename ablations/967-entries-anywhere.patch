@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #967
+Takes out: the question whether a GPT's entries are on the disk: they are read from where the table says, and past the end
+Expect: partitions-check: (32|64) bits, .*: WRONG -- .*partitions_test: \[[23]\] 
+Accel: tcg
+Script: scripts/partitions-check.py
+Note: it boots nothing, so one accelerator says all of it.
+
+diff --git a/uros/src/lib/libdriver/partitions.c b/uros/src/lib/libdriver/partitions.c
+index 7256f10d7..05a2dd0d8 100644
+--- a/uros/src/lib/libdriver/partitions.c
++++ b/uros/src/lib/libdriver/partitions.c
+@@ -237,8 +237,7 @@ gpt_copy(const struct partitions_disk *d, struct partitions *t, uint64_t at)
+ 		return "it has no entries, or more than are read";
+ 	array_bytes = entries * entry_bytes;
+ 	array_blocks = (array_bytes + d->block_bytes - 1) / d->block_bytes;
+-	if (array >= d->blocks || array_blocks > d->blocks - array)
+-		return "its entries are past the end of the disk";
++	/* ablations/967-entries-anywhere.patch */
+ 	if (array == 0 || (array <= at && at < array + array_blocks) ||
+ 	    (array <= last_usable && first_usable < array + array_blocks))
+ 		return "its entries lie over something else";

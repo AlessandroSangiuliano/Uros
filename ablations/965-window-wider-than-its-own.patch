@@ -5,10 +5,10 @@ Expect: blkq_test: (AHCI|virtio) \[4\] of a window a larger one .* -- WRONG
 Run: --queue-disks --entry 87 200 -smp 4
 
 diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
-index 715136c2f..8b7a85e94 100644
+index b62079d54..9b0add4fc 100644
 --- a/uros/src/lib/libdriver/disk.c
 +++ b/uros/src/lib/libdriver/disk.c
-@@ -771,8 +771,8 @@ blkq_S_narrow(mach_port_t port, uint64_t first, uint64_t blocks, unsigned int op
+@@ -931,8 +931,8 @@ blkq_S_narrow(mach_port_t port, uint64_t first, uint64_t blocks, unsigned int op
  	struct window	*w = window_of(port), *n;
  	kern_return_t	kr;
  
@@ -17,5 +17,5 @@ index 715136c2f..8b7a85e94 100644
 +	/* ablations/965-window-wider-than-its-own.patch */
 +	if (w == NULL || no_such_ops(ops) || (ops & ~w->ops) != 0 || blocks == 0)
  		return KERN_INVALID_ARGUMENT;
- 	kr = window_make(w->disk, w->grant, w->first + first, blocks, ops, w->number,
+ 	kr = window_make(w->volume, w->grant, w->first + first, blocks, ops, w->number,
  			 &n);

@@ -6,7 +6,7 @@ Expect: chora_test: \[11\] WRONG -- refused without the capability: cap_server S
 Note: chora_test's manifest still names type 13, which no type is here and nothing asks for.
 
 diff --git a/uros/uapi/mach/cap_types.h b/uros/uapi/mach/cap_types.h
-index dac62ad71..43e7a42a3 100644
+index b33a975b3..a75aad214 100644
 --- a/uros/uapi/mach/cap_types.h
 +++ b/uros/uapi/mach/cap_types.h
 @@ -113,7 +113,6 @@ typedef enum {
@@ -17,14 +17,14 @@ index dac62ad71..43e7a42a3 100644
  
      /*
       * gpu_server's resources (#204): a device, a display, a text surface, a
-@@ -129,7 +128,9 @@ typedef enum {
+@@ -140,7 +139,9 @@ typedef enum {
       */
-     RESOURCE_GPU           = 14,
+     RESOURCE_VOLUME        = 15,
  
 -    RESOURCE_TYPE_MAX
 +    RESOURCE_TYPE_MAX,
 +
-+    RESOURCE_DRIVER_ADMIN  = 16
++    RESOURCE_DRIVER_ADMIN  = 17
  } cap_resource_type_t;
  
  /*

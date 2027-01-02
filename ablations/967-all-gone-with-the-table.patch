@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #967
+Takes out: the question whether a partition is what it was, when its disk's table has been written: each is made anew, and who reads one that nobody touched has lost it
+Expect: volume_test: \[9\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/volumes.c b/uros/src/lib/libdriver/volumes.c
+index ce131ee0a..c41b06d39 100644
+--- a/uros/src/lib/libdriver/volumes.c
++++ b/uros/src/lib/libdriver/volumes.c
+@@ -425,7 +425,8 @@ volumes_again(struct driver_disk *k)
+ 		next = v->next;
+ 		if (v->disk != k || v->number == 0)
+ 			continue;
+-		for (i = 0; i < n && !is_still(v, &t->p[i]); i++)
++		/* ablations/967-all-gone-with-the-table.patch */
++		for (i = 0; i < n && !(v->number == 0 && is_still(v, &t->p[i])); i++)
+ 			;
+ 		if (i < n) {
+ 			done[i] = 1;

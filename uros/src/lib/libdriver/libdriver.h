@@ -114,6 +114,10 @@ int64_t		driver_now_ms(void);
 void		driver_log(const struct driver *d, const char *fmt, ...)
 			__attribute__((format(printf, 2, 3)));
 
+/* What a device says of itself, `s', made fit for a line of the log and for a name: a
+ * character that no terminal prints is a '?'. */
+void		driver_text(char *s);
+
 /* The claimed device's configuration space, a 32-bit register at `reg'. */
 kern_return_t	driver_config_read(const struct driver *d, unsigned int reg,
 				   uint32_t *value);

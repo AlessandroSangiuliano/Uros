@@ -8,11 +8,11 @@ Expect: merge-test: lists: entry 68's option -machine is not one of run-x86_64.s
 Note: -L boots nothing, so one accelerator says all of it.
 
 diff --git a/scripts/merge-test-x86_64.sh b/scripts/merge-test-x86_64.sh
-index 85817ae94..2ce743d94 100755
+index 40c09610a..1fc0d2780 100755
 --- a/scripts/merge-test-x86_64.sh
 +++ b/scripts/merge-test-x86_64.sh
-@@ -540,7 +540,7 @@ ENTRIES="
- 88 blkfs --queue-root_ahci_--iommu_amd
+@@ -551,7 +551,7 @@ ENTRIES="
+ 89 volumes --volume-disks_--iommu_amd
  68 chora --testdev_--iommu_intel_--edu
  68 chora --testdev_--iommu_intel_--edu 1
 -68 chora --testdev_--edu_--q35

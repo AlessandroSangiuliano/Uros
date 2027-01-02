@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #967
+Takes out: the second copy of a GPT: a disk whose first one is damaged has no partition
+Expect: partitions-check: (32|64) bits, .*: WRONG -- .*partitions_test: \[[27]\] 
+Accel: tcg
+Script: scripts/partitions-check.py
+Note: it boots nothing, so one accelerator says all of it.
+
+diff --git a/uros/src/lib/libdriver/partitions.c b/uros/src/lib/libdriver/partitions.c
+index 7256f10d7..347784143 100644
+--- a/uros/src/lib/libdriver/partitions.c
++++ b/uros/src/lib/libdriver/partitions.c
+@@ -271,8 +271,8 @@ static enum partitions_table
+ gpt(const struct partitions_disk *d, struct partitions *t)
+ {
+ 	t->wrong[0] = gpt_copy(d, t, 1);
+-	if (t->wrong[0] != NULL)
+-		t->wrong[1] = gpt_copy(d, t, d->blocks - 1);
++	/* ablations/967-second-copy-not-read.patch */
++	t->wrong[1] = t->wrong[0];
+ 	if (t->wrong[1] != NULL) {
+ 		t->n = 0;
+ 		return PARTITIONS_WRONG;

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #967
+Takes out: the question whether somebody has blocks to write already: two have the same partition, and a disk is written under its partitions
+Expect: volume_test: \[5\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..47588c6b4 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -778,8 +778,7 @@ nobody_writes(const struct volume *v)
+ 		if (w->disk == v->disk && grant_holds(w->grant) != KERN_SUCCESS)
+ 			window_end(w);
+ 	}
+-	if (one_writes(windows, v->disk, v->first, v->blocks))
+-		return D_ALREADY_OPEN;
++	/* ablations/967-two-writers.patch */
+ 	if (one_writes(ending, v->disk, v->first, v->blocks)) {
+ 		not_yet = v->disk;
+ 		return MIG_NO_REPLY;

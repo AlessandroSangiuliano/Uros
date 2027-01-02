@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #967
+Takes out: the question whether another partition has the same name: it is the last's that was found, and who asks for it cannot know which that is
+Expect: volume_test: \[8\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/volumes.c b/uros/src/lib/libdriver/volumes.c
+index ce131ee0a..c4ef8aa55 100644
+--- a/uros/src/lib/libdriver/volumes.c
++++ b/uros/src/lib/libdriver/volumes.c
+@@ -150,7 +150,8 @@ names_settle(void)
+ 
+ 			if (n->is[0] == '\0')
+ 				continue;
+-			if (is_shared(n)) {
++			/* ablations/967-name-of-two.patch */
++			if (is_shared(n) && i != BY_NAME) {
+ 				if (n->out)
+ 					(void)netname_check_out(name_server_port, n->is,
+ 								sig);

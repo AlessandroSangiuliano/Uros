@@ -226,9 +226,10 @@ identify(struct virtio_blk *b)
 		     / (b->sector_bytes / VIRTIO_BLK_SECTOR);
 	kr = virtio_blk_request(b, VIRTIO_BLK_T_GET_ID, 0, &at, GET_ID_BYTES,
 				GET_ID_MS);
-	if (kr == KERN_SUCCESS)
+	if (kr == KERN_SUCCESS) {
 		memcpy(b->serial, slot_of(b, b->commands.n), GET_ID_BYTES);
-	else if (kr == KERN_OPERATION_TIMED_OUT) {
+		driver_text(b->serial);
+	} else if (kr == KERN_OPERATION_TIMED_OUT) {
 		driver_log(d, "it was asked who it is, and did not answer in %u ms",
 			   GET_ID_MS);
 		return 0;

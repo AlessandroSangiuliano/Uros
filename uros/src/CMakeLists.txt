@@ -161,6 +161,10 @@ add_subdirectory(tests/pci_bar_test)
 # function too, compiled into hal_server and judged here.
 add_subdirectory(tests/chora_drives_test)
 
+# A disk's table of partitions, read on the build machine (#967): libdriver's reader, on
+# tables that somebody wrote to be believed.
+add_subdirectory(tests/partitions_test)
+
 # uart.so's interrupt handler against a model of the 16550 (#1034): not a pure
 # function, so uart.c is compiled against stand-ins for the calls it makes.
 add_subdirectory(tests/uart_irq_model)
@@ -603,6 +607,8 @@ endif()
 # becomes of a request (#965).
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/blkq_test)
+  # And the partitions of those disks: by what names, for whom, and until when (#967).
+  add_subdirectory(tests/volume_test)
 endif()
 
 # A capability for one PCI function claims it and no other of its class, and

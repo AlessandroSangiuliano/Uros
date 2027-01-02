@@ -74,6 +74,14 @@ driver_log(const struct driver *d, const char *fmt, ...)
 	printf("%s\n", line);
 }
 
+void
+driver_text(char *s)
+{
+	for (; *s != '\0'; s++)
+		if (*s < ' ' || *s > '~')
+			*s = '?';
+}
+
 /* ------------------------------------------------------------------ */
 /*  Opening the device: name, master port, the HAL, the capability, the */
 /*  claim                                                               */

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #967
+Takes out: a partition's place on its disk: whoever opens one is given as many blocks from the disk's first on, its table among them
+Expect: volume_test: \[1\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..fd069223f 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -879,7 +879,8 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 	if (kr == KERN_SUCCESS && (ops & CAP_OP_BLK_WRITE))
+ 		kr = nobody_writes(v);
+ 	if (kr == KERN_SUCCESS)
+-		kr = window_make(v, g, v->first, v->blocks, ops, 0, &w);
++		/* ablations/967-partition-from-the-disks-start.patch */
++		kr = window_make(v, g, 0, v->blocks, ops, 0, &w);
+ 	if (kr != KERN_SUCCESS) {
+ 		free(g);
+ 		return kr;

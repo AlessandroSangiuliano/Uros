@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #967
+Takes out: the reading of a disk's table again once it may have been written: its partitions are those that it had when its driver started
+Expect: volume_test: \[9\] .* -- WRONG
+Run: --volume-disks --entry 89 240 -smp 4
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 1bef924f3..32bdf73e3 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -800,8 +800,8 @@ window_over(struct window *w)
+ 
+ 	take_out(&ending, w);
+ 	window_free(w);
+-	if (table && !one_writes(windows, k, 0, 1) && !one_writes(ending, k, 0, 1))
+-		volumes_again(k);
++	/* ablations/967-table-read-once.patch */
++	(void)table;
+ 	parked_again(k);
+ }
+ 

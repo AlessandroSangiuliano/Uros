@@ -17,20 +17,22 @@
 
 #if defined(__x86_64__)
 
-/* Whether whoever serves `port' answers for a disk's queue. */
-int		blk_is_queued(mach_port_t port);
+/* Whether whoever serves `port' answers for a disk's queue; and *cap_type, the type of
+ * the capability that it is opened by, and *all_ops, what that says for all that a client
+ * may do with it. */
+int		blk_is_queued(mach_port_t port, uint32_t *cap_type, uint64_t *all_ops);
 
-/* The disk, or the volume, that `port' is known for, opened by `cap'.  The port's send
- * right is this call's to let go of. */
+/* The disk, or the partition, that `port' is known for, opened by `cap', for what that
+ * allows.  The port's send right is this call's to let go of. */
 struct blk_dev	*blk_open_queued(const char *name, mach_port_t port,
 				 const struct uros_cap *cap, mach_port_t device_port);
 
 #else
 
 static inline int
-blk_is_queued(mach_port_t port)
+blk_is_queued(mach_port_t port, uint32_t *cap_type, uint64_t *all_ops)
 {
-	(void)port;
+	(void)port; (void)cap_type; (void)all_ops;
 	return 0;
 }
 

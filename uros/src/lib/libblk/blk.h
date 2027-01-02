@@ -82,6 +82,13 @@ struct blk_dev *blk_open_cap(mach_port_t name_server_port, mach_port_t device_po
 			     const char *name, int wait);
 
 /*
+ * blk_read_only — whether what blk_open_cap() opened is not to be written: a partition that
+ * its disk's table says is another system's, and that this task's manifest does not let it
+ * write (CAP_OP_VOLUME_OTHERS, #967).
+ */
+int blk_read_only(const struct blk_dev *dev);
+
+/*
  * blk_lend — `bytes' at `va' are the disk's to reach by itself from now on: pages of
  * device_dma_alloc_sg()'s, `region' being the kernel's name for them and `pages' where
  * each lies, which is copied.  For a device that blk_open_cap() opened, and for as long

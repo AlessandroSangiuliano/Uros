@@ -5,7 +5,8 @@
 
 /*
  * A module's disks, served (#965): driver_disk.h says what a module gives, and
- * <blkq_types.h> and blkq.defs what a client is given.
+ * <blkq_types.h> and blkq.defs what a client is given.  What there is to open, volumes.c
+ * knows: a disk's whole, and its partitions (#967).
  *
  * Three kinds of thread meet here.  chora's control thread serves the ports: it makes the
  * windows and ends them, and nobody else does.  Each window with a queue has a thread of
@@ -22,7 +23,7 @@
  * rule there is, and its window ends: whoever waits at it learns so from its port.
  */
 
-#include "driver_disk.h"
+#include "volumes.h"
 
 #include <mach.h>
 #include <mach/cap_name_hash.h>
@@ -33,9 +34,6 @@
 #include <mach/urmach_futex.h>
 #include <mach/urmach_identity.h>	/* urmach_msg_sender() */
 #include <device/device_types.h>	/* D_IO_ERROR and the others */
-#include <mach_init.h>			/* name_server_port */
-#include <servers/netname.h>
-#include <servers/netname_defs.h>
 #include <flipc2.h>
 #include <libcap.h>			/* cap_self() */
 #include <pthread.h>
@@ -55,11 +53,12 @@
 					 * is worth nothing (docs/flipc2.md 6.0) */
 #define ALL_OPS		((uint32_t)(CAP_OP_BLK_READ | CAP_OP_BLK_WRITE))
 
-/* What a disk was opened with.  Every window that comes of it holds while it does. */
+/* What a volume was opened with.  Every window that comes of it holds while it does. */
 struct grant {
 	unsigned int		windows;	/* that rest on it */
 	struct uros_cap		cap;
 	uint64_t		presenter;
+	uint32_t		type;
 	uint32_t		op;
 	uint64_t		id;
 	uint32_t		epoch;		/* the revocations', when it last held */
@@ -109,8 +108,10 @@ struct queue {
 struct window {
 	struct window		*next;
 	struct driver_disk	*disk;
+	const struct volume	*volume;	/* that was opened; until this has ended */
 	uint64_t		first, blocks;	/* of the disk's */
 	uint32_t		ops;
+	int			whole;		/* of the disk's: its table is in reach */
 	unsigned int		number;		/* never used twice */
 	unsigned int		maker;		/* the one it was made from, or 0 */
 	struct grant		*grant;
@@ -126,11 +127,21 @@ static unsigned int		n_disks;
 
 /* The control thread's. */
 static struct window		*windows;
+static struct window		*ending;	/* their threads have not finished */
+static unsigned int		n_windows;	/* of both */
 static unsigned int		last_number;
 static uint64_t			sender;		/* of the message served */
 
-static volatile unsigned int	n_windows;	/* with those that are ending */
+static void	parked_again(struct driver_disk *k);
+
 static pthread_mutex_t		grants_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* For the log. */
+static const char *
+called(const struct driver_disk *k)
+{
+	return k->whole->name[BY_PLACE].is;
+}
 
 /* ---- what a disk was opened with ---- */
 
@@ -145,8 +156,8 @@ grant_holds(struct grant *g)
 		return KERN_SUCCESS;
 	pthread_mutex_lock(&grants_lock);
 	if (g->refused == KERN_SUCCESS)
-		g->refused = urmach_cap_verify(&g->cap, g->presenter,
-					       RESOURCE_BLK_DEVICE, g->op, g->id);
+		g->refused = urmach_cap_verify(&g->cap, g->presenter, g->type,
+					       g->op, g->id);
 	kr = g->refused;
 	if (kr == KERN_SUCCESS)
 		__atomic_store_n(&g->epoch, now, __ATOMIC_RELEASE);
@@ -494,8 +505,43 @@ look_at_the_clock(struct queue *q)
 }
 
 /*
+ * What a window's thread has the control thread know: that nothing is taken from its ring any
+ * more, and it is to end, or that it has ended and nothing of it is under way.  Told at the
+ * port of the disk's whole, for the window's may be another's by the time that this is read,
+ * and so by its number.
+ */
+struct told_control {
+	mach_msg_header_t	head;
+	unsigned int		number;
+};
+
+enum { OVER_ID = 9798, GIVEN_UP_ID };	/* of blkq.defs's hundred, none of its */
+
+static void
+tell_control(const struct window *w, int what)
+{
+	struct told_control	m;
+	const char		*disk = called(w->disk);
+	kern_return_t		kr;
+
+	memset(&m, 0, sizeof m);
+	m.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+	m.head.msgh_size = sizeof m;
+	m.head.msgh_remote_port = w->disk->whole->port;
+	m.head.msgh_id = what;
+	m.number = w->number;
+	/* `w' may be gone once it is sent. */
+	kr = mach_msg(&m.head, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
+		      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	if (kr != MACH_MSG_SUCCESS)
+		driver_log(the_driver, "WRONG -- %s: a window that is served no more is "
+			   "kept for good (0x%x)", disk, kr);
+}
+
+/*
  * The window has ended: what is under way is waited for, and what was asked and not
- * taken is answered, in case somebody waits for it.  Then all that it had goes.
+ * taken is answered, in case somebody waits for it.  Then the control thread is told, who
+ * has kept the window until now: what was written by it could still be on its way.
  */
 static void
 clear_away(struct queue *q)
@@ -524,48 +570,11 @@ clear_away(struct queue *q)
 		flipc2_consume_release(q->requests);
 		answer(q, cookie, opcode, KERN_TERMINATED, 0);
 	}
-	for (i = 0; i < BLKQ_BUFFERS; i++)
-		if (w->buffer[i] != NULL)
-			driver_lent_drop(the_driver, w->buffer[i]);
 	(void)flipc2_channel_destroy(q->requests);
 	(void)flipc2_channel_destroy(q->answers);
 	(void)pthread_mutex_destroy(&q->lock);
-	(void)pthread_mutex_destroy(&w->lock);
-	grant_let_go(w->grant);
 	free(q);
-	free(w);
-	(void)__atomic_sub_fetch(&n_windows, 1, __ATOMIC_SEQ_CST);
-}
-
-/*
- * Nothing is taken from this window's ring any more, and the control thread is to end the
- * window, which is on its list: told at the disk's port, for the window's may be another's
- * by the time that this is read, and so by its number.
- */
-struct given_up {
-	mach_msg_header_t	head;
-	unsigned int		number;
-};
-
-#define GIVEN_UP_ID	9799		/* of blkq.defs's hundred, none of its */
-
-static void
-give_up(struct queue *q)
-{
-	struct given_up	m;
-	kern_return_t	kr;
-
-	memset(&m, 0, sizeof m);
-	m.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-	m.head.msgh_size = sizeof m;
-	m.head.msgh_remote_port = q->w->disk->port;
-	m.head.msgh_id = GIVEN_UP_ID;
-	m.number = q->w->number;
-	kr = mach_msg(&m.head, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
-		      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
-	if (kr != MACH_MSG_SUCCESS)
-		driver_log(the_driver, "%s: a window that is served no more was not "
-			   "ended (0x%x)", q->w->disk->name[0], kr);
+	tell_control(w, OVER_ID);
 }
 
 static void *
@@ -601,9 +610,9 @@ serve_queue(void *arg)
 		if (came != FLIPC2_SUCCESS) {
 			driver_log(the_driver, "%s: a window's ring reads as nothing "
 				   "that a client writes (%d): it is served no more",
-				   q->w->disk->name[0], came);
+				   called(q->w->disk), came);
 			broken = 1;
-			give_up(q);
+			tell_control(q->w, GIVEN_UP_ID);
 			continue;
 		}
 		for (n = 0; n < q->depth &&
@@ -614,10 +623,10 @@ serve_queue(void *arg)
 			if (!take(q, &one[i])) {
 				driver_log(the_driver, "%s: a window has more than the "
 					   "%u requests at a time that it may: it is "
-					   "served no more", q->w->disk->name[0],
+					   "served no more", called(q->w->disk),
 					   q->depth);
 				broken = 1;
-				give_up(q);
+				tell_control(q->w, GIVEN_UP_ID);
 			}
 	}
 	clear_away(q);
@@ -636,25 +645,16 @@ window_of(mach_port_t port)
 	return w;
 }
 
-static struct driver_disk *
-disk_of(mach_port_t port)
-{
-	struct driver_disk	*k;
-
-	for (k = disks; k != NULL && k->port != port; k = k->next)
-		;
-	return k;
-}
-
-/* A window on `k', resting on `g'.  Its port has no sender yet. */
+/* A window on `v', from the disk's block `first' on, resting on `g'.  Its port has no
+ * sender yet. */
 static kern_return_t
-window_make(struct driver_disk *k, struct grant *g, uint64_t first, uint64_t blocks,
+window_make(const struct volume *v, struct grant *g, uint64_t first, uint64_t blocks,
 	    uint32_t ops, unsigned int maker, struct window **out)
 {
 	struct window	*w;
 	kern_return_t	kr;
 
-	if (__atomic_load_n(&n_windows, __ATOMIC_SEQ_CST) >= WINDOWS_MAX)
+	if (n_windows >= WINDOWS_MAX)
 		return KERN_RESOURCE_SHORTAGE;
 	w = malloc(sizeof *w);
 	if (w == NULL)
@@ -665,10 +665,12 @@ window_make(struct driver_disk *k, struct grant *g, uint64_t first, uint64_t blo
 		free(w);
 		return kr;
 	}
-	w->disk = k;
+	w->disk = v->disk;
+	w->volume = v;
 	w->first = first;
 	w->blocks = blocks;
 	w->ops = ops;
+	w->whole = v->number == 0;
 	w->number = ++last_number;
 	w->maker = maker;
 	w->grant = g;
@@ -678,38 +680,129 @@ window_make(struct driver_disk *k, struct grant *g, uint64_t first, uint64_t blo
 	pthread_mutex_unlock(&grants_lock);
 	w->next = windows;
 	windows = w;
-	(void)__atomic_add_fetch(&n_windows, 1, __ATOMIC_SEQ_CST);
+	n_windows++;
 	*out = w;
 	return KERN_SUCCESS;
 }
 
-/* It is no more: nobody finds it or asks it anything.  Its thread, if it has one, clears
- * away the rest in its own time. */
+/* Nothing of it is under way, and nobody has it: all that it had goes. */
 static void
-window_end(struct window *w)
+window_free(struct window *w)
 {
-	struct window	**p;
 	unsigned int	i;
 
-	for (p = &windows; *p != w; p = &(*p)->next)
-		;
-	*p = w->next;
-	driver_client_port_end(the_driver, w->port);
-	if (w->queue != NULL) {
-		struct queue	*q = w->queue;
-
-		enter(q);
-		tell(q, STOP);
-		leave(q);
-		return;		/* the window is its thread's by now */
-	}
 	for (i = 0; i < BLKQ_BUFFERS; i++)
 		if (w->buffer[i] != NULL)
 			driver_lent_drop(the_driver, w->buffer[i]);
 	(void)pthread_mutex_destroy(&w->lock);
 	grant_let_go(w->grant);
 	free(w);
-	(void)__atomic_sub_fetch(&n_windows, 1, __ATOMIC_SEQ_CST);
+	n_windows--;
+}
+
+static void
+take_out(struct window **list, struct window *w)
+{
+	while (*list != w)
+		list = &(*list)->next;
+	*list = w->next;
+}
+
+/* It is no more: nobody finds it or asks it anything.  Its thread, if it has one, has what
+ * is under way to wait for, and says when that is over. */
+static void
+window_end(struct window *w)
+{
+	take_out(&windows, w);
+	driver_client_port_end(the_driver, w->port);
+	w->volume = NULL;
+	if (w->queue != NULL) {
+		struct queue	*q = w->queue;
+
+		w->next = ending;
+		ending = w;
+		enter(q);
+		tell(q, STOP);
+		leave(q);
+	} else
+		window_free(w);
+}
+
+void
+windows_end_on(const struct volume *v)
+{
+	struct window	*w = windows;
+
+	while (w != NULL) {
+		struct window	*next = w->next;
+
+		if (w->volume == v)
+			window_end(w);
+		w = next;
+	}
+}
+
+/* Whether a window of this list may write any of those blocks of `k'. */
+static int
+one_writes(const struct window *w, const struct driver_disk *k, uint64_t first,
+	   uint64_t blocks)
+{
+	for (; w != NULL; w = w->next)
+		if (w->disk == k && (w->ops & CAP_OP_BLK_WRITE) &&
+		    w->first < first + blocks && first < w->first + w->blocks)
+			return 1;
+	return 0;
+}
+
+/*
+ * 🔴 ONE WRITER (#967).  Two that write the same blocks each undo what the other did, and
+ * neither can know.  So blocks that somebody has opened to write are opened to be written
+ * by nobody else, by a partition or by the disk that it is on: D_ALREADY_OPEN.  Whoever
+ * opened them may have more windows made of the one that it has, and hand them on.
+ *
+ * One that has ended has its writes until the last of them is over, and whoever opens the
+ * blocks after it has to wait for that: MIG_NO_REPLY, and `not_yet' says for which disk.
+ * That whoever had one has let go of it is known by then: the ports of this task are in one
+ * set, which has one queue, and the kernel's word of it goes in there before who let go is
+ * back from doing so.  One whose capability was withdrawn may be held still, for nothing.
+ */
+static struct driver_disk	*not_yet;
+
+static kern_return_t
+nobody_writes(const struct volume *v)
+{
+	struct window	*w, *next;
+
+	for (w = windows; w != NULL; w = next) {
+		next = w->next;
+		if (w->disk == v->disk && grant_holds(w->grant) != KERN_SUCCESS)
+			window_end(w);
+	}
+	if (one_writes(windows, v->disk, v->first, v->blocks))
+		return D_ALREADY_OPEN;
+	if (one_writes(ending, v->disk, v->first, v->blocks)) {
+		not_yet = v->disk;
+		return MIG_NO_REPLY;
+	}
+	return KERN_SUCCESS;
+}
+
+/*
+ * Its thread has seen the last of what was under way.  By a window on the whole of a disk
+ * its table may have been written: it is read again once there is none left (#967).  And
+ * who waited to open what it wrote may have it.
+ */
+static void
+window_over(struct window *w)
+{
+	struct driver_disk	*k = w->disk;
+	const int		table = w->whole && (w->ops & CAP_OP_BLK_WRITE);
+
+	take_out(&ending, w);
+	window_free(w);
+	if (table && !one_writes(windows, k, 0, 1) && !one_writes(ending, k, 0, 1))
+		volumes_again(k);
+	parked_again(k);
 }
 
 /* And what was made from it, and from that. */
@@ -737,18 +830,33 @@ no_such_ops(uint32_t ops)
 	return ops == 0 || (ops & ~ALL_OPS) != 0;
 }
 
-kern_return_t
-blkq_S_open(mach_port_t disk, unsigned int ops, blkq_cap_t cap, mach_port_t *window)
+/* The capability shown is the sender's, for one of the names that the volume is found by. */
+static kern_return_t
+shows(struct grant *g, const struct volume *v)
 {
-	struct driver_disk	*k = disk_of(disk);
+	kern_return_t	kr = KERN_NO_ACCESS;
+	int		i;
+
+	for (i = 0; i < VOLUME_NAMES && kr != KERN_SUCCESS; i++)
+		if (v->name[i].out) {
+			g->id = v->name[i].id;
+			kr = urmach_cap_verify(&g->cap, g->presenter, g->type, g->op,
+					       g->id);
+		}
+	return kr;
+}
+
+kern_return_t
+blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *window)
+{
+	const struct volume	*v = volume_of(volume);
 	struct grant		*g;
 	struct window		*w;
-	kern_return_t		kr = KERN_NO_ACCESS;
-	unsigned int		i;
+	kern_return_t		kr;
 
-	if (k == NULL || no_such_ops(ops))
+	if (v == NULL || no_such_ops(ops))
 		return KERN_INVALID_ARGUMENT;
-	if ((ops & CAP_OP_BLK_WRITE) && k->read_only)
+	if ((ops & CAP_OP_BLK_WRITE) && v->disk->read_only)
 		return D_READ_ONLY;
 	g = malloc(sizeof *g);
 	if (g == NULL)
@@ -756,19 +864,22 @@ blkq_S_open(mach_port_t disk, unsigned int ops, blkq_cap_t cap, mach_port_t *win
 	memset(g, 0, sizeof *g);
 	g->cap = cap;
 	g->presenter = sender;
+	g->type = v->number == 0 ? RESOURCE_BLK_DEVICE : RESOURCE_VOLUME;
 	g->op = ops;
 	/* Before it is verified: what is revoked after moves the epoch past this. */
 	g->epoch = (uint32_t)urmach_cap_epoch();
-	for (i = 0; i < 2 && kr != KERN_SUCCESS; i++)
-		if (k->name[i][0] != '\0') {
-			g->id = cap_name_hash(k->name[i]);
-			kr = urmach_cap_verify(&g->cap, g->presenter,
-					       RESOURCE_BLK_DEVICE, g->op, g->id);
-		}
+	kr = shows(g, v) == KERN_SUCCESS ? KERN_SUCCESS : KERN_NO_ACCESS;
+	/* 🔴 ANOTHER SYSTEM'S PARTITION IS ONLY READ (#967), but by whoever is allowed that
+	 * by name: no manifest that says any volume lets one be written by mistake. */
+	if (kr == KERN_SUCCESS && v->number != 0 && !v->ours && (ops & CAP_OP_BLK_WRITE)) {
+		g->op = ops | (uint32_t)CAP_OP_VOLUME_OTHERS;
+		if (shows(g, v) != KERN_SUCCESS)
+			kr = D_READ_ONLY;
+	}
+	if (kr == KERN_SUCCESS && (ops & CAP_OP_BLK_WRITE))
+		kr = nobody_writes(v);
 	if (kr == KERN_SUCCESS)
-		kr = window_make(k, g, 0, k->blocks, ops, 0, &w);
-	else
-		kr = KERN_NO_ACCESS;
+		kr = window_make(v, g, v->first, v->blocks, ops, 0, &w);
 	if (kr != KERN_SUCCESS) {
 		free(g);
 		return kr;
@@ -780,19 +891,23 @@ blkq_S_open(mach_port_t disk, unsigned int ops, blkq_cap_t cap, mach_port_t *win
 kern_return_t
 blkq_S_about(mach_port_t port, blkq_about_t *what)
 {
-	struct window		*w = window_of(port);
-	struct driver_disk	*k = w != NULL ? w->disk : disk_of(port);
+	const struct window		*w = window_of(port);
+	const struct volume		*v = w != NULL ? w->volume : volume_of(port);
+	const struct driver_disk	*k;
 
-	if (k == NULL)
+	if (v == NULL)
 		return KERN_INVALID_ARGUMENT;
+	k = v->disk;
 	memset(what, 0, sizeof *what);
-	what->blocks = w != NULL ? w->blocks : k->blocks;
+	what->blocks = w != NULL ? w->blocks : v->blocks;
 	what->block_bytes = k->block_bytes;
 	what->most_bytes = k->segments * PAGE;
 	what->depth = k->commands->n < BLKQ_DEPTH_MAX ? k->commands->n
 						      : BLKQ_DEPTH_MAX;
 	what->ops = w != NULL ? w->ops : 0;
 	what->keeps_writes = (uint32_t)k->keeps_writes;
+	what->is = v->number == 0 ? BLKQ_A_DISK :
+		   v->ours ? BLKQ_UROS_VOLUME : BLKQ_ANOTHERS_VOLUME;
 	memcpy(what->serial, k->serial, sizeof what->serial);
 	return KERN_SUCCESS;
 }
@@ -807,7 +922,7 @@ blkq_S_narrow(mach_port_t port, uint64_t first, uint64_t blocks, unsigned int op
 	if (w == NULL || no_such_ops(ops) || (ops & ~w->ops) != 0 || blocks == 0 ||
 	    first > w->blocks || blocks > w->blocks - first)
 		return KERN_INVALID_ARGUMENT;
-	kr = window_make(w->disk, w->grant, w->first + first, blocks, ops, w->number,
+	kr = window_make(w->volume, w->grant, w->first + first, blocks, ops, w->number,
 			 &n);
 	if (kr != KERN_SUCCESS)
 		return kr;
@@ -945,6 +1060,91 @@ blkq_S_take_back(mach_port_t port, unsigned int buffer)
 	return KERN_SUCCESS;
 }
 
+/* ---- what cannot be answered yet ---- */
+
+/*
+ * An opening that has to wait, as it came: it is asked again when a window of its disk is
+ * over, by its message, and answered then.  Nobody sleeps for it here.
+ */
+struct parked {
+	struct parked		*next;
+	struct driver_disk	*disk;
+	uint64_t		in[];		/* the message, and its trailer */
+};
+
+static struct parked	*parked;		/* the first that came is the first */
+static unsigned int	n_parked;
+
+static int
+park(const mach_msg_header_t *in, struct driver_disk *k)
+{
+	const size_t		size = round_msg(in->msgh_size);
+	const mach_msg_trailer_t *trailer = (const void *)((const char *)in + size);
+	const size_t		all = size + trailer->msgh_trailer_size;
+	struct parked		*p, **last;
+
+	p = n_parked < WINDOWS_MAX ? malloc(sizeof *p + all) : NULL;
+	if (p == NULL)
+		return 0;
+	p->next = NULL;
+	p->disk = k;
+	memcpy(p->in, in, all);
+	for (last = &parked; *last != NULL; last = &(*last)->next)
+		;
+	*last = p;
+	n_parked++;
+	return 1;
+}
+
+/* A client's request, answered in `out'; or parked, and MIG_NO_REPLY is there. */
+static boolean_t
+ask(mach_msg_header_t *in, mach_msg_header_t *out)
+{
+	boolean_t	is_ours;
+
+	sender = urmach_msg_sender(in);
+	not_yet = NULL;
+	is_ours = blkq_server(in, out);
+	if (not_yet != NULL && !park(in, not_yet))
+		((mig_reply_error_t *)out)->RetCode = KERN_RESOURCE_SHORTAGE;
+	return is_ours;
+}
+
+static void
+parked_again(struct driver_disk *k)
+{
+	union {
+		mach_msg_header_t	head;
+		mig_reply_error_t	error;
+		char			room[DRIVER_DISKS_SERVE_MAX];
+	}			out;
+	struct parked		*p, *its = NULL, **last = &its, **at = &parked;
+
+	/* The disk's own, taken out first: one that has to wait still is parked again. */
+	while ((p = *at) != NULL)
+		if (p->disk == k) {
+			*at = p->next;
+			p->next = NULL;
+			*last = p;
+			last = &p->next;
+			n_parked--;
+		} else
+			at = &p->next;
+	while ((p = its) != NULL) {
+		its = p->next;
+		memset(&out.error, 0, sizeof out.error);
+		(void)ask((mach_msg_header_t *)p->in, &out.head);
+		/* An answer with a window in it is of another shape than one without. */
+		if ((out.head.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
+		    out.error.RetCode != MIG_NO_REPLY)
+			if (mach_msg(&out.head, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+				     out.head.msgh_size, 0, MACH_PORT_NULL, 0,
+				     MACH_PORT_NULL) != MACH_MSG_SUCCESS)
+				mach_msg_destroy(&out.head);	/* who asked is gone */
+		free(p);
+	}
+}
+
 boolean_t
 driver_disks_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 {
@@ -957,20 +1157,22 @@ driver_disks_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 			window_end(w);
 		return TRUE;		/* and mach_msg_server() replies nothing */
 	}
-	sender = urmach_msg_sender(in);
 	/* A window's thread's word is this task's, and nobody else's. */
-	if (in->msgh_id == GIVEN_UP_ID && in->msgh_size == sizeof(struct given_up) &&
-	    sender == cap_self()) {
-		const unsigned int	number = ((struct given_up *)in)->number;
-		struct window		*w = windows;
+	if ((in->msgh_id == GIVEN_UP_ID || in->msgh_id == OVER_ID) &&
+	    in->msgh_size == sizeof(struct told_control) &&
+	    urmach_msg_sender(in) == cap_self()) {
+		const unsigned int	number = ((struct told_control *)in)->number;
+		struct window		*w = in->msgh_id == OVER_ID ? ending : windows;
 
 		while (w != NULL && w->number != number)
 			w = w->next;
-		if (w != NULL)
+		if (w != NULL && in->msgh_id == OVER_ID)
+			window_over(w);
+		else if (w != NULL)
 			window_end(w);
 		return TRUE;
 	}
-	return blkq_server(in, out);
+	return ask(in, out);
 }
 
 /* ---- the disks ---- */
@@ -980,7 +1182,7 @@ driver_disk_serve(struct driver *d, struct driver_disk *k)
 {
 	the_driver = d;
 	k->number = n_disks++;
-	k->port = MACH_PORT_NULL;
+	k->whole = NULL;
 	k->next = disks;
 	disks = k;
 }
@@ -988,51 +1190,6 @@ driver_disk_serve(struct driver *d, struct driver_disk *k)
 void
 driver_disks_publish(struct driver *d)
 {
-	struct driver_disk	*k;
-	mach_port_t		sig = MACH_PORT_NULL;
-	kern_return_t		kr;
-	unsigned int		i;
-
-	for (k = disks; k != NULL; k = k->next) {
-		(void)snprintf(k->name[0], sizeof k->name[0], "%s/%u", d->name,
-			       k->number);
-		if (k->serial[0] != '\0')
-			(void)snprintf(k->name[1], sizeof k->name[1], "serial:%s",
-				       k->serial);
-		kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
-					&k->port);
-		if (kr == KERN_SUCCESS)
-			kr = mach_port_insert_right(mach_task_self(), k->port, k->port,
-						    MACH_MSG_TYPE_MAKE_SEND);
-		if (kr == KERN_SUCCESS)
-			kr = mach_port_move_member(mach_task_self(), k->port,
-						   d->serve_set);
-		if (kr == KERN_SUCCESS)
-			kr = urmach_netname_signature(&sig);
-		for (i = 0; i < 2 && kr == KERN_SUCCESS; i++) {
-			if (k->name[i][0] == '\0')
-				continue;
-			kr = netname_check_in(name_server_port, k->name[i], sig,
-					      k->port);
-			if (kr == NETNAME_SUCCESS)
-				continue;
-			/* Two disks may say one serial number: the first has it. */
-			driver_log(d, "disk %u is not to be found as \"%s\" (0x%x)",
-				   k->number, k->name[i], kr);
-			k->name[i][0] = '\0';
-			kr = KERN_SUCCESS;
-		}
-		if (kr != KERN_SUCCESS) {
-			driver_log(d, "disk %u is served to nobody: no port for it "
-				   "(0x%x)", k->number, kr);
-			if (k->port != MACH_PORT_NULL)
-				(void)mach_port_destroy(mach_task_self(), k->port);
-			k->port = MACH_PORT_NULL;
-		} else
-			driver_log(d, "disk %u, %llu blocks of %u bytes, is served as "
-				   "\"%s\"%s%s%s (#965)", k->number,
-				   (unsigned long long)k->blocks, k->block_bytes,
-				   k->name[0], k->name[1][0] != '\0' ? " and \"" : "",
-				   k->name[1], k->name[1][0] != '\0' ? "\"" : "");
-	}
+	if (disks != NULL)
+		volumes_make(d, disks);
 }

@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
+# SPDX-License-Identifier: MIT
+#
+# volume_test (#967): any partition of the disks that chora serves, RESOURCE_VOLUME, 15, to be
+# read and written, 0x3; and one of another system's, by its identifier, to be written all the
+# same, 0x7, which is what makes the test's own line beside `any' one that says something.  The
+# whole disks, RESOURCE_BLK_DEVICE, 4, whose tables it writes; DMA buffers of its own to lend
+# them, 10; and to stop and start the driver of a disk of virtio's, 13, by its class.
+name volume_test
+required 15 any 0x3
+required 15 name:partuuid:96700000-0000-4000-8000-0000000000a8 0x7
+required 4 any 0x3
+required 10 any 0x3
+required 13 0x010000 0x3

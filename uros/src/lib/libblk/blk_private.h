@@ -51,6 +51,7 @@ struct blk_dev {
 	int			bd_has_batch;
 	int			bd_has_phys;
 	int			bd_has_overwrite;
+	int			bd_read_only;
 
 	struct blk_lent		bd_lent[BLK_LENT_MAX];
 	unsigned int		bd_n_lent;
