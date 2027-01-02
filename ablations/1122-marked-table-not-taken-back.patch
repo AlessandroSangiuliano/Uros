@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1122
+Takes out: what a descent does to a table that pmap_collect() has marked (#455): it goes into it and leaves the mark, so the collector unlinks the table with the new mapping in it
+Run: --entry 9 1200 -smp 4
+Expect: A MAPPING WENT INTO AN UNLINKED TABLE -- WRONG
+Expect: A MAPPING WAS LOST TO pmap_collect -- WRONG
+Note: collect_bench passed over it as long as its workers were done before the collector's second pass, which was in every boot
+
+diff --git a/uros/src/mach_kernel/x86_64/pmap/map.c b/uros/src/mach_kernel/x86_64/pmap/map.c
+index b6db283a7..41aa34ba5 100644
+--- a/uros/src/mach_kernel/x86_64/pmap/map.c
++++ b/uros/src/mach_kernel/x86_64/pmap/map.c
+@@ -68,7 +68,7 @@ static pt_entry_t *next_table(pt_entry_t *entry, uint64_t *spare, int *err)
+ 		 * again is the whole of the fix, and the loop is why this
+ 		 * function is shaped as one.
+ 		 */
+-		if (found & INTEL_PTE_COLLECT) {
++		if (0 && (found & INTEL_PTE_COLLECT)) {
+ 			if (atomic_cmpxchg64((volatile uint64_t *) entry,
+ 					     found,
+ 					     found & ~INTEL_PTE_COLLECT)
