@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #1115
+Takes out: the beginning of the census's periodic report, at a second of cpu 0's idle time and at each doubling -- the thread that made the kernel's checks sleeps for the first one 2000 times in vain, and says so
+Run: --entry 0 40 -smp 1
+Expect: startup: WRONG . in 2000 sleeps of 1 ms before ring 3, cpu 0's idle loop has not said the quiet census's first report \(#1115\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 1056ea474..43a163a1d 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -1647,7 +1647,6 @@ quiet_census_pass(int mycpu)
+ 	if (quiet_report_piece == QUIET_REPORT_PIECES &&
+ 	    quiet_all_us >= quiet_next_report) {
+ 		quiet_next_report *= 2;
+-		quiet_report_piece = 0;
+ 	}
+ 	if (quiet_report_piece < QUIET_REPORT_PIECES) {
+ 		quiet_report();

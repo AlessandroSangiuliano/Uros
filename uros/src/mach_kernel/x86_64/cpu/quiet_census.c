@@ -206,6 +206,45 @@ static thread_t	quiet_startup = THREAD_NULL;
 static int64_t	quiet_startup_ran;
 
 /*
+ * 🔴 AND THE COUNTS ARE SAID ONCE BEFORE RING 3 HAS THE PROCESSORS (#1115).
+ *
+ * The first report comes when cpu 0 has been idle for a second in all.  The
+ * kernel's own checks leave it that long, idle_tick_test by itself more, but
+ * not under -H: every processor keeps its tick there, that test has nothing to
+ * ask, and they leave a quarter of a second.  Then, on one processor, comes a
+ * program that need never sleep -- boot_probe calls the kernel for ever -- and
+ * cpu 0 is idle no more: in a quarter of an hour nobody said what the census
+ * had counted.
+ *
+ * So the thread that made the checks sleeps, before it goes on, until the first
+ * report has been said to its last line.  Its sleeping is what leaves cpu 0
+ * idle.
+ */
+#if	UROS_DEVELOPMENT
+#define	QUIET_FIRST_NAPS	2000
+
+static int	quiet_reported;
+
+static void
+quiet_first_report(void)
+{
+	int	naps;
+
+	for (naps = 0; naps < QUIET_FIRST_NAPS; naps++) {
+		if (__atomic_load_n(&quiet_reported, __ATOMIC_ACQUIRE) ||
+		    __atomic_load_n(&quiet_said, __ATOMIC_RELAXED))
+			return;
+		mutex_pause();
+	}
+	printf("startup: WRONG — in %d sleeps of 1 ms before ring 3, cpu 0's "
+	       "idle loop has not said the quiet census's first report "
+	       "(#1115)\n", QUIET_FIRST_NAPS);
+}
+#else
+#define	quiet_first_report()	((void) 0)
+#endif
+
+/*
  * 🔴 AND A CENSUS THAT SPOKE BEFORE CHECKS THAT CAME TO THEIR END WAS WRONG.
  * It is said, because nothing else says it: without -b the boot goes on, the
  * census's lines are ones the harness passes over, and in 80 boots of #610's
@@ -214,6 +253,8 @@ static int64_t	quiet_startup_ran;
 void
 quiet_census_startup(thread_t startup)
 {
+	if (startup == THREAD_NULL)
+		quiet_first_report();		/* #1115 */
 	__atomic_store_n(&quiet_startup, startup, __ATOMIC_RELEASE);
 	if (startup == THREAD_NULL &&
 	    __atomic_load_n(&quiet_said, __ATOMIC_RELAXED))
@@ -1298,6 +1339,9 @@ quiet_report(void)
 		break;
 	case 10:
 		quiet_backstop_so_far(1);
+#if	UROS_DEVELOPMENT
+		__atomic_store_n(&quiet_reported, 1, __ATOMIC_RELEASE);
+#endif
 		break;
 	}
 }

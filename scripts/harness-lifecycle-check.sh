@@ -106,6 +106,12 @@
 #              lines seconds later; run as entry 14, which loads bootstrap,
 #              the run goes on to cow_test's line, and as entry 6, which
 #              carries no bundle, it ends at the summary
+#   censussaid a boot is not over before the quiet census has said its counts
+#              once (#1115): a stand-in in front of the real qemu on PATH
+#              reports seconds after entry 14's end, and the run goes on to
+#              the report; without it that log is judged FAILED, and passes
+#              where a kernel test halted the machine; and a boot that such a
+#              test halts is not over before its console's last figures (#849)
 #   noentry    an entry grub.cfg does not have, one past its last, is refused,
 #              2, by run-x86_64.sh before anything is built and by
 #              make-disk-x86_64.sh before a disk is written, each naming how
@@ -364,7 +370,7 @@ BUILD=${UROS_BUILD_DIR:-$REPO/uros/build-x86_64}
 LOCK=/tmp/uros-x86_64-run.lock
 ENTRY=6
 KVM=()
-CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
+CHECKS=bystander,signals,lockover,refuse,tools,endstop,orphan,killed,unitstop,mtstop,abstop,jobstop,jobfail,jobnokvm,deafqemu,expectcut,splitname,runexpect,klogloss,longline,bundleend,censussaid,noentry,runend,judgeharness,toolsdisk,refstale,fixedexpect,tries,atline,atlineplan,checkall,suiteruns,i386judge,slots,slotsstop,onecommand,walkreads,stayend,deadline,bundlepairs,endwrong,flavourlog,i386flavour,keyedpairs,minors,alonecpus,flagtook,enginestate,judgecounts,gaveup,notstarted,acceltold,notasked,unaskedarm,hostkind,needsbuild,handrun,sweepjobs,sweepsays,noqemu,screensays
 ONLY=$CHECKS
 OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
 
@@ -1819,6 +1825,111 @@ BEEOF
 		else
 			say "bundleend 6" "entry 6 carries no bundle, and the run went on past the self-test's summary: $be_secs_6 s, cow_test's line ${end6:-0} time(s) in its log ($OUT/bundleend-6.log)" WRONG
 		fi
+	fi
+fi
+
+# ── censussaid ────────────────────────────────────────────────────────
+# #1115: a boot is not over before the quiet census has said its counts once.
+# On 06/12 entry 41 ended before the census's first report, and passed; the
+# ablation that is caught by that line was not.  A stand-in in front of the real
+# qemu on PATH prints callout_test's lines and cow_test's, entry 14's end, and
+# CENSUSSAID_S seconds later a report, and stays, as qemu does:
+#   waits   the run goes on to the report and ends there, well before its budget;
+# and that log, by --judge:
+#   unsaid  without the report: FAILED, naming it;
+#   halts   without it, and with a kernel test's halt: passed, since such a boot
+#           has no report to say.
+# And a boot that halts is not over before its console has said its last
+# figures, which come after the line that ends the run (#849).  The stand-in
+# halts as entry 6 does, and says them CENSUSSAID_S seconds later:
+#   halting the run goes on to them and ends there;
+#   cut     that log without them, by --judge: FAILED, naming them.
+# ⚠️ 25 s, for bundleend's reason: with fewer the first look finds it there.
+CENSUSSAID_S=25
+CS_HALT='fpu_stress: halting the machine — this boot was the test (#408)'
+CS_LAST='UrMach x86-64: console: over this boot the ring was handed over 1 times by the thread that printed, 0 by an idle processor, 0 on the way down; 0 writers paid for room, 0 bytes are still queued (#567)'
+if wanted censussaid; then
+	CS=$OUT/censussaid-bin
+	mkdir -p "$CS"
+	cat > "$CS/qemu-system-x86_64" <<CSEOF
+#!/bin/bash
+# A guest whose census reports after its tests have ended (#1115); and with
+# CS_GUEST=halts one that halts, and says its console's last figures after that.
+echo "UrMach x86-64: reached 32-bit multiboot entry"
+echo "UrMach x86-64: entering setup_main"
+echo "callout_test: starting"
+echo "callout_test: 8 of 8 arms passed"
+echo "startup: first thread"
+echo "state_test: NOT ASKED — no calibrated TSC on this machine, so the waits below cannot be bounded (#408, #318)"
+if [ "\$CS_GUEST" = halts ]; then
+	echo "$CS_HALT"
+	sleep $CENSUSSAID_S
+	echo "$CS_LAST"
+	while :; do sleep 1 & wait \$!; done
+fi
+echo "cow_test: started"
+echo "cow_test: 3 of 3 arms passed"
+sleep $CENSUSSAID_S
+echo "quiet_census: passes=1 in 0 ms, peak=22 ms, resets=4040 (after 4571 idle passes of cpu 0, 1000 ms)"
+while :; do sleep 1 & wait \$!; done
+CSEOF
+	chmod +x "$CS/qemu-system-x86_64"
+	KEPT_PATH=$PATH
+	PATH=$CS:$PATH
+	t0=$(date +%s)
+	UROS_X86_64_LOG="$OUT/censussaid.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry 14 120 > "$OUT/censussaid.out" 2>&1
+	csrc=$?
+	cssecs=$(( $(date +%s) - t0 ))
+	t0=$(date +%s)
+	CS_GUEST=halts UROS_X86_64_LOG="$OUT/censussaid-halting.log" "$REPO/scripts/run-x86_64.sh" "${KVM[@]}" \
+		--entry 6 120 > "$OUT/censussaid-halting.out" 2>&1
+	chrc=$?
+	chsecs=$(( $(date +%s) - t0 ))
+	PATH=$KEPT_PATH
+	cs_head() {	# FILE: the verdict's first line
+		grep -m1 -E '^  (passed|FAILED|NOT SEEN WHOLE)' "$1" || echo "no verdict"
+	}
+	if ! grep -aq '^cow_test: 3 of 3 arms passed' "$OUT/censussaid.log" 2>/dev/null; then
+		say censussaid "the stand-in's lines are not in the run's log ($OUT/censussaid.log): nothing was asked of it" "NOT ASKED"
+	else
+		if [ $csrc = 0 ] && [ $cssecs -lt 90 ] && grep -aq '^quiet_census: passes=' "$OUT/censussaid.log" &&
+		   grep -q '^  run end:      its end line$' "$OUT/censussaid.log"; then
+			say "censussaid waits" "a census that reports $CENSUSSAID_S s after entry 14's end: the run went on to the report and ended there, after $cssecs s" PASS
+		else
+			say "censussaid waits" "a census that reports $CENSUSSAID_S s after entry 14's end: exit $csrc after $cssecs s, $(grep -ac '^quiet_census: passes=' "$OUT/censussaid.log") report(s) in its log, $(cs_head "$OUT/censussaid.out") ($OUT/censussaid.out)" WRONG
+		fi
+		grep -av '^quiet_census: ' "$OUT/censussaid.log" > "$OUT/censussaid-unsaid.log"
+		sed "s/^callout_test: 8 of 8 arms passed\$/&\n$CS_HALT\n$CS_LAST/" \
+			"$OUT/censussaid-unsaid.log" > "$OUT/censussaid-halts.log"
+		grep -avF "$CS_LAST" "$OUT/censussaid-halts.log" > "$OUT/censussaid-cut.log"
+		for c in unsaid halts cut; do
+			"$REPO/scripts/run-x86_64.sh" --judge "$OUT/censussaid-$c.log" > "$OUT/censussaid-$c.judge" 2>&1
+			eval "cs_rc_$c=\$?"
+		done
+		if [ $cs_rc_unsaid = 1 ] && grep -q "^  FAILED: 'callout_test: starting' appeared and 'quiet_census: passes=.* never did" "$OUT/censussaid-unsaid.judge"; then
+			say "censussaid unsaid" "that log without the report, by --judge: FAILED, naming it" PASS
+		else
+			say "censussaid unsaid" "that log without the report, by --judge: exit $cs_rc_unsaid, $(cs_head "$OUT/censussaid-unsaid.judge") ($OUT/censussaid-unsaid.judge)" WRONG
+		fi
+		if [ $cs_rc_halts = 0 ]; then
+			say "censussaid halts" "that log without the report, and with a kernel test's halt, by --judge: passed" PASS
+		else
+			say "censussaid halts" "that log without the report, and with a kernel test's halt, by --judge: exit $cs_rc_halts, $(cs_head "$OUT/censussaid-halts.judge") ($OUT/censussaid-halts.judge)" WRONG
+		fi
+		if [ $cs_rc_cut = 1 ] && grep -q "^  FAILED: 'halting the machine' appeared and 'console: over this boot the ring was handed over' never did" "$OUT/censussaid-cut.judge"; then
+			say "censussaid cut" "and that one without the console's last figures: FAILED, naming them" PASS
+		else
+			say "censussaid cut" "and that one without the console's last figures: exit $cs_rc_cut, $(cs_head "$OUT/censussaid-cut.judge") ($OUT/censussaid-cut.judge)" WRONG
+		fi
+	fi
+	if ! grep -aqF "$CS_HALT" "$OUT/censussaid-halting.log" 2>/dev/null; then
+		say "censussaid halting" "the stand-in's lines are not in the run's log ($OUT/censussaid-halting.log): nothing was asked of it" "NOT ASKED"
+	elif [ $chrc = 0 ] && [ $chsecs -lt 90 ] && grep -aqF "$CS_LAST" "$OUT/censussaid-halting.log" &&
+	     grep -q '^  run end:      its end line$' "$OUT/censussaid-halting.log"; then
+		say "censussaid halting" "a machine that says its console's last figures $CENSUSSAID_S s after the line that ends entry 6: the run went on to them, and ended after $chsecs s" PASS
+	else
+		say "censussaid halting" "a machine that says its console's last figures $CENSUSSAID_S s after the line that ends entry 6: exit $chrc after $chsecs s, $(grep -acF "$CS_LAST" "$OUT/censussaid-halting.log") time(s) in its log, $(cs_head "$OUT/censussaid-halting.out") ($OUT/censussaid-halting.out)" WRONG
 	fi
 fi
 

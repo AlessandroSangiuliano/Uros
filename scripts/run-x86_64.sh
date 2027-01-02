@@ -357,6 +357,20 @@ RESTART_RE='reset: -b: the machine restarts|panic: -b: restarting the machine'
 # else -- one that went quiet after its stay is a reset that did not happen.
 STAY_RE='startup: staying up on request \(-S\)'
 
+# 🔑 A BOOT IS NOT OVER BEFORE THE CENSUS HAS SAID ITS COUNTS ONCE (#1115).  A
+# defect of what it counts -- a stack kept, a glyph drawn in an interrupt, a
+# thread that waited for the idle loop's printing -- is said in its report and
+# nowhere else, and the report comes when cpu 0 has been idle for a second in
+# all, before ring 3 whatever the kernel's own checks leave of it
+# (quiet_first_report()).  When it came after some passes of the idle loop, and
+# #738 made those fewer, entry 41 ended before the first: the boot passed, and an
+# ablation read from that line was not caught.  Every development boot says
+# callout_test's start (#1025), so each is waited for until the census has
+# spoken, and judged by it; a boot that stops the machine itself, or dies, says no
+# report and is asked for none.  Grep's own expressions, for the pairs below.
+CENSUS_OPENS='callout_test: starting'
+CENSUS_SAID='quiet_census: passes=\|halting the machine\|the machine restarts\|restarting the machine\|panic(cpu [0-9]'
+
 # #1018: where the kernel's log lost bytes on the way to the wire.  char_server's
 # klog forwarder says so where each gap is (#762), and scripts/klog-losses.awk
 # lists those lines, numbered as in the log the verdict names -- RAWLOG inside
@@ -1447,6 +1461,17 @@ must_report 'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms 
 must_report 'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
 	'cpm_test started and never said its count of arms: a request for pages that lie side by side did not end (#821).' \
 	cpm_test
+# #1115: and the quiet census, its counts once (CENSUS_SAID, above).
+must_report "$CENSUS_OPENS" "$CENSUS_SAID" \
+	'The boot ended before the quiet census had said its counts once: what it counts was asked by nobody (#1115).' \
+	'the census'"'"'s first report'
+# And a boot that a kernel test halts, its console's last figures.  They come
+# after the line that such a run ends at, and they are where two lines mixed as
+# the ring was turned off are said (#849); the run ended a second after that
+# line, whatever was still to come.
+must_report 'halting the machine' 'console: over this boot the ring was handed over' \
+	'The machine was to halt and its console never said its last figures: it did not get there, or the run ended first (#1115, #849).' \
+	'the halt'"'"'s last figures'
 must_report 'idle_queue_test: starting' 'idle_queue_test: \[requeue\] ' \
 	'idle_queue_test started and never said its [requeue]: a thread that it queued beside a processor going idle did not run (#1026).' \
 	idle_queue_test
@@ -3222,6 +3247,8 @@ expected_reports() {
 		'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
 		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
 		'cpm_test: starting' 'cpm_test: [0-9]* of [0-9]* arms passed' \
+		"$CENSUS_OPENS" "$CENSUS_SAID" \
+		'halting the machine' 'console: over this boot the ring was handed over' \
 		'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 		'boot_ports_test: asking bootstrap (none)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (none)' \
 		'boot_ports_test: asking bootstrap (device)' 'boot_ports_test: [0-9]* of [0-9]* arms passed (device)' \

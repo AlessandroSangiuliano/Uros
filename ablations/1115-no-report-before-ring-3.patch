@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1115
+Takes out: the sleep of the thread that made the kernel's checks, before ring 3, until the census's first report has been said -- under -H the checks leave cpu 0 idle for a quarter of a second, the report comes at a second, and at one processor boot_probe, which never sleeps, leaves cpu 0 no idle time to say it in
+Run: --entry 20 40 -smp 1
+Expect: still waiting for: quiet_census: passes=
+Note: the harness's own verdict, so it is in the boot's .out; the boot itself says nothing, which is the defect.  The run is over 40 s after the last line, the clock's window at 11 s (#593).
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+index 1056ea474..96b0de5f5 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
++++ b/uros/src/mach_kernel/x86_64/cpu/quiet_census.c
+@@ -253,8 +253,6 @@ quiet_first_report(void)
+ void
+ quiet_census_startup(thread_t startup)
+ {
+-	if (startup == THREAD_NULL)
+-		quiet_first_report();		/* #1115 */
+ 	__atomic_store_n(&quiet_startup, startup, __ATOMIC_RELEASE);
+ 	if (startup == THREAD_NULL &&
+ 	    __atomic_load_n(&quiet_said, __ATOMIC_RELAXED))
