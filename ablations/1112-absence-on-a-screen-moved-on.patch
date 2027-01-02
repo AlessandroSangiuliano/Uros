@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1112
+Takes out: fbcons-readback.py's asking what stands round a text that is not on the screen -- a screen that has moved on from it, or that is not the kernel's yet, says that it was not drawn: --absent and what must be kept off the screen pass, and --expect and --once say that the console lost it
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays gone-(expect|absent|once): .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 35419caf2..3e75605c5 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -1112,7 +1112,7 @@ def main():
+                         if on[t]:
+                             continue
+                         sides[t] = beside(fold(t), shown, of, look.said)
+-                        if sides[t] and (all(sides[t]) or there):
++                        if sides[t] is not None:
+                             missing.add(t)
+                     if (any(on[t] for t in a.absent)
+                             or any(on[t] > 1 for t in a.once)):

@@ -45,6 +45,16 @@
 # looked at again, LOOKS times in all.  What the last of them does not show was
 # not drawn.
 #
+# 🔑 AND IT MOVES ON (#1112).  Under KVM a boot can say more than the screen
+# holds in a few milliseconds.  So a machine to be stopped is stopped as the
+# last byte of --wait-for comes: the monitor is connected before that, and the
+# wire wakes the wait up.  And that a text is not on the screen says something
+# where it could have been: with a line there that the wire said before it, and
+# one from after it, it was not drawn; with none from before it the screen has
+# moved on from it, and nothing is judged.  A row that the wire does not have
+# can be one drawn half way over what stood in its place, whole glyph by whole
+# glyph: a look with no such row says that the screen and the wire agree.
+#
 # ⚠️ -vga std, explicitly.  QEMU's -nographic hides the display without
 # removing the device, so the ordinary dev loop already has a framebuffer; but
 # a test whose subject is the framebuffer must say which one it asked for.
@@ -65,7 +75,8 @@
 #        2  the experiment could not be run, or compared nothing: no qemu,
 #           no monitor, no boot, a monitor or a screendump that broke, an
 #           entry grub.cfg does not have, a --wait-for found before the
-#           screen existed, a run that was stopped and continued while it
+#           screen existed, a text asked for that the screen has moved on
+#           from (#1112), a run that was stopped and continued while it
 #           waited on its machine (a Ctrl-Z and fg; one during make-disk, or
 #           after the last look, leaves the verdict standing), a lock that
 #           was not this run's any more when it ended, a report that could
@@ -130,7 +141,8 @@
 # ⚠️ One run at a time, with the harness's own lock: two qemus on one machine
 # manufacture each other's failures (run-x86_64.sh says why).
 
-import argparse, ctypes, fcntl, glob, os, re, signal, socket, subprocess, sys, time
+import argparse, collections, ctypes, fcntl, glob, os, re, select, signal
+import socket, subprocess, sys, time
 
 REPO = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 LOCK = "/tmp/uros-x86_64-run.lock"
@@ -197,12 +209,51 @@ def rows_with(text, lines, cols):
     return len(on)
 
 
-# A kernel whose screen never opened says so, in one of these (#568, #567):
-# the loader gave no framebuffer, fbcons_open() refused it, or a census --
-# which runs only after fbcons_init() -- found none.  Not the halt's "no
-# framebuffer was drawn on this boot": a kernel that dies before the screen
-# exists says that too, and that is a boot that did not get there, not a
-# screen that failed (#661's review, five rounds).
+# As many characters, and a row says which line of the wire it is.
+TELLS = 20
+
+
+def tell(lines):
+    """The rows of a screen that say which line they are."""
+    return [l.strip() for l in lines if len(l.strip()) >= TELLS]
+
+
+def drawn_from(wire, cols):
+    """The wire as a screen `cols' wide has it: its rows, and of each that says
+    which line it is, the first and the last line of the wire that it is of."""
+    rows, of = [], {}
+    for n, line in enumerate(wire.split("\n")):
+        for row in as_drawn(line, cols):
+            rows.append(row)
+            if len(row.strip()) >= TELLS:
+                of.setdefault(row.strip(), [n, n])[1] = n
+    return "\n".join(rows), of
+
+
+def beside(text, shown, of, wire):
+    """What a screen without `text' has of the lines round it (#1112): whether
+    one that the wire said before it, and one that it said after it; None where
+    the wire has not said it.  A line said on both sides tells neither.  Of a
+    text said more than once, the last time that has both, or the last."""
+    sides, at = None, wire.find(text)
+    while at >= 0:
+        n = wire.count("\n", 0, at)
+        there = [of[l] for l in shown if l in of]
+        sides = (any(last < n for _, last in there),
+                 any(first > n for first, _ in there))
+        if all(sides):
+            break
+        at = wire.find(text, at + 1)
+    return sides
+
+
+# A look: the screen's rows, how many of its cells are no glyph, its size, and
+# the wire's half -- what it had said when the screen was taken, and what it has
+# said by the time that the screen is read.  A text said between the two is not
+# on that screen as a matter of course (#1112).
+Look = collections.namedtuple("Look", "lines unknown cols rows said wire")
+
+
 # How many looks at a screen that is not all drawn yet (#849): with --poll's
 # 0.05 s, seven tenths of a second of the machine's time.
 LOOKS = 20
@@ -217,6 +268,12 @@ def runs_on(look, poll):
     return min(poll, 0.001 * 2 ** (look - 2))
 
 
+# A kernel whose screen never opened says so, in one of these (#568, #567):
+# the loader gave no framebuffer, fbcons_open() refused it, or a census --
+# which runs only after fbcons_init() -- found none.  Not the halt's "no
+# framebuffer was drawn on this boot": a kernel that dies before the screen
+# exists says that too, and that is a boot that did not get there, not a
+# screen that failed (#661's review, five rounds).
 NEVER_OPENED = re.compile(r"[^\n]*(NO usable framebuffer from the loader|"
                           r"screen output is off|; no framebuffer \(#567\))"
                           r"[^\n]*")
@@ -536,17 +593,20 @@ def main():
                          "did (#538)")
     ap.add_argument("--out", default=None, help="where to leave the dump")
     ap.add_argument("--freeze", action="store_true",
-                    help="stop the machine as soon as --wait-for is seen, so "
-                         "the screen is dumped as it was then: a screen that "
-                         "goes on scrolling loses what it drew a moment ago "
-                         "(#666).  It is let go for --poll seconds at a time "
-                         "while a glyph is half drawn, or what is asked for "
-                         "is not on the screen yet (#849)")
+                    help="stop the machine as the last byte of --wait-for "
+                         "comes, so the screen is dumped as it was then: a "
+                         "screen that goes on scrolling loses what it drew a "
+                         "moment ago (#666, #1112).  It is let go for --poll "
+                         "seconds at a time, at the most, while a glyph is "
+                         "half drawn, or what is asked for is not on the "
+                         "screen yet (#849)")
     ap.add_argument("--expect", action="append", default=[],
                     help="text that must be ON THE SCREEN; may be given more "
                          "than once.  Matching the serial log says the panel "
                          "and the wire agree, not that the panel shows a "
-                         "given line (#666)")
+                         "given line (#666).  One that the screen has moved "
+                         "on from is not judged, 2, and so with --absent and "
+                         "--once (#1112)")
     ap.add_argument("--absent", action="append", default=[],
                     help="text that must be ON THE WIRE and NOT ON THE "
                          "SCREEN; may be given more than once.  A line the "
@@ -786,8 +846,8 @@ def main():
     rc = 2
     serial_raw = bytearray()
 
-    def pump(since=0):
-        """What the wire carried, from its byte `since'."""
+    def drain():
+        """What the wire carried since the last time, kept."""
         try:
             while True:
                 chunk = os.read(fd_out, 65536)
@@ -798,6 +858,10 @@ def main():
             pass
         except OSError:
             pass
+
+    def pump(since=0):
+        """What the wire carried, from its byte `since'."""
+        drain()
         return serial_raw[since:].decode(errors="replace")
 
     def keep_wire():
@@ -807,18 +871,24 @@ def main():
         open(log, "w").write(pump())
         return f"its log is {log}"
 
-    def wait_for(text, budget, step=0.25, since=0):
-        end = time.time() + budget
-        while time.time() < end:
-            if q.poll() is not None:
-                stop_if_asked()		# a qemu gone is the stop's doing
-                pump()
-                return text in pump(since)
-            if text in pump(since):
+    def wait_for(text, budget, since=0):
+        """Whether the wire says `text' after its byte `since', within `budget'
+        seconds: known as its last byte comes.  A look at the wire every 20 ms
+        knew it up to 20 ms later, and in that time a boot under KVM can say
+        more than the screen holds (#1112).  What was read is not looked at
+        again: the wire wakes this up some thousands of times in a boot."""
+        want, end, at = text.encode(), time.time() + budget, since
+        while True:
+            gone = q.poll() is not None
+            drain()
+            if serial_raw.find(want, max(since, at - len(want))) >= 0:
                 return True
-            time.sleep(step)
-            stop_if_asked()
-        return False
+            at = len(serial_raw)
+            stop_if_asked()		# a qemu gone is the stop's doing
+            left = end - time.time()
+            if gone or left <= 0:
+                return False
+            select.select([fd_out], [], [], min(left, 0.25))
 
     def hmp(m, cmd=None):
         """A monitor command, and its answer up to the next prompt: a
@@ -832,6 +902,25 @@ def main():
                 raise OSError("the monitor closed")
             buf += chunk
         return buf
+
+    def monitor(end):
+        """The monitor, at its first prompt; None if qemu, or the time, ended
+        before it was there."""
+        m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        m.settimeout(30.0)
+        while True:
+            try:
+                m.connect(mon)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.time() > end or q.poll() is not None:
+                    m.close()
+                    stop_if_asked()
+                    return None
+                time.sleep(0.05)
+                stop_if_asked()
+        hmp(m)				# the banner, up to the first prompt
+        return m
 
     def screen_wait_for(text, budget):
         """--no-uart: run, pause, read the screen; left paused where the
@@ -852,20 +941,10 @@ def main():
         first at once, so that a line of -f's replay is not scrolled away
         between the look that saw the console and the first pause."""
         end = time.time() + budget
-        m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        m.settimeout(30.0)
-        while True:
-            try:
-                m.connect(mon)
-                break
-            except (FileNotFoundError, ConnectionRefusedError):
-                if time.time() > end or q.poll() is not None:
-                    stop_if_asked()
-                    return False
-                time.sleep(0.05)
-                stop_if_asked()
+        m = monitor(end)
+        if m is None:
+            return False
         try:
-            hmp(m)				# the banner, up to the first prompt
             last = None
             console = False
             while time.time() < end and q.poll() is None and not console:
@@ -933,18 +1012,9 @@ def main():
         seen, stable, prev = {}, set(), set()
         looks, skipped, cols, late = 0, 0, None, None
         end = time.time() + budget
-        m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        m.settimeout(30.0)
-        while True:
-            try:
-                m.connect(mon)
-                break
-            except (FileNotFoundError, ConnectionRefusedError):
-                if time.time() > end or q.poll() is not None:
-                    stop_if_asked()
-                    return False, seen, stable, looks, skipped, cols, 0, late
-                time.sleep(0.05)
-                stop_if_asked()
+        m = monitor(end)
+        if m is None:
+            return False, seen, stable, looks, skipped, cols, 0, late
 
         def look():
             nonlocal prev, looks, cols
@@ -958,7 +1028,6 @@ def main():
             prev = now
             return rows_with(fold(text), lines, cols) > 0
         try:
-            hmp(m)				# the banner, up to the first prompt
             while time.time() < end and q.poll() is None:
                 time.sleep(a.poll)
                 stop_if_asked()
@@ -986,28 +1055,36 @@ def main():
         finally:
             m.close()
 
-    def says_enough(look):
-        """Whether a look at a stopped machine can be judged: what must be on
-        the screen is, or what must not be is.  With nothing but texts that
-        must not be there, their absence is said after the last look."""
-        on = lambda t: rows_with(fold(t), look[0], look[2])
-        if any(on(t) for t in a.absent) or any(on(t) > 1 for t in a.once):
-            return True
-        if a.expect:
-            return all(on(t) for t in a.expect)
-        return not a.absent and not a.once
+    def look_at(m):
+        said = len(pump())
+        hmp(m, f"screendump {ppm}")
+        lines, unknown, cols, rows = screen_lines(ppm, by_bitmap)
+        wire = fold(pump())
+        return Look(lines, unknown, cols, rows, wire[:said], wire)
 
-    def last_look():
-        """The look that is judged -- its rows, how many of its cells are no
-        glyph, its size -- how many were taken, and how many of those found a
-        glyph half drawn (#849, the header)."""
+    def looks_at(m):
+        """The looks at the screen, up to the one that says all that is asked
+        or the last of LOOKS, and what they say (#849, #1112; the header).
+
+        A look with a glyph half drawn says nothing.  Of the others:
+          - a row that the wire has not may be one drawn half way over what
+            stood there, so it is looked at again, and one look with no such
+            row says that the screen and the wire agree;
+          - a text is found on any look.  What is not found is `missing' if a
+            look could have shown it: one that has a line of the wire from
+            before the text and one from after it, or, for what must be
+            absent, one that has every --expect.  At a stopped machine that is
+            not the end of it, the painter being perhaps at its row: it is
+            looked for on the looks that are left;
+          - and `sides' is what the last look has of the lines round it."""
         paused = a.freeze or a.no_uart
-        whole, half = None, 0
-        m = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        m.settimeout(10.0)
-        m.connect(mon)
+        asked = a.expect + a.absent + a.once
+        found, missing, sides = dict.fromkeys(asked, 0), set(), {}
+        look, half, strays, enough = None, 0, None, False
+        m = m or monitor(time.time() + 10.0)
+        if m is None:
+            raise OSError("qemu is gone, and its monitor with it")
         try:
-            hmp(m)				# the banner, up to the first prompt
             for n in range(1, LOOKS + 1):
                 if n > 1:
                     if paused:
@@ -1016,17 +1093,42 @@ def main():
                     stop_if_asked()
                     if paused:
                         hmp(m, "stop")
-                hmp(m, f"screendump {ppm}")
-                look = screen_lines(ppm, by_bitmap)
-                if look[1] != 0:
+                last = look_at(m)
+                if last.unknown:
                     half += 1
                     continue
-                whole = look
-                if not paused or says_enough(look):
+                shown = tell(last.lines)
+                serial, of = drawn_from(last.wire, last.cols)
+                if strays != []:
+                    strays = [] if a.no_uart else [l for l in shown
+                                                   if l not in serial]
+                if not enough:
+                    look = last
+                    on = {t: rows_with(fold(t), look.lines, look.cols)
+                          for t in asked}
+                    there = bool(a.expect) and all(on[t] for t in a.expect)
+                    for t in asked:
+                        found[t] = max(found[t], on[t])
+                        if on[t]:
+                            continue
+                        sides[t] = beside(fold(t), shown, of, look.said)
+                        if sides[t] and (all(sides[t]) or there):
+                            missing.add(t)
+                    if (any(on[t] for t in a.absent)
+                            or any(on[t] > 1 for t in a.once)):
+                        break		# no later look takes that back
+                    enough = (all(found[t] for t in a.expect + a.once)
+                              and missing.issuperset(a.absent)
+                              and (there or not paused
+                                   or not (a.absent or a.once)))
+                if enough and not strays:
                     break
         finally:
             m.close()
-        return *(whole or look), n, half
+        # The last look had its time: what came before the text is there, and
+        # it is not.
+        missing.update(t for t in asked if sides.get(t) and sides[t][0])
+        return look or last, n, half, strays or [], found, missing, sides
 
     def every_line():
         """--all-lines' verdict: every row two looks agreed on is in the
@@ -1056,8 +1158,7 @@ def main():
                   f"screen — the boot did not get there", file=sys.stderr)
             return 2
         # As the screen draws it, on this side too (#661's review).
-        serial = "\n".join(r for l in fold(raw).split("\n")
-                           for r in as_drawn(l, cols))
+        serial, _ = drawn_from(fold(raw), cols)
         unknown = [l for l in stable if "\0" in l]
         only = [l for l in stable if "\0" not in l and l.strip() not in serial]
         # Each line the wire finished, as the screen draws it (as_drawn():
@@ -1148,10 +1249,25 @@ def main():
               f"two looks agreed on is in the log")
         return 0
 
+    def moved_on(texts, which):
+        """2, said: of the lines round a text the screen shows none that the
+        wire said before it, so that the text could not be there (#1112)."""
+        print(f"fbcons-readback: {which} were said before every line of the "
+              f"wire that the screen shows, or it shows none: it has moved "
+              f"on, or it is not the kernel's -- nothing was judged:",
+              file=sys.stderr)
+        for t in texts:
+            print(f"  gone by | {t}", file=sys.stderr)
+        return 2
+
     try:
         if a.all_lines:
             rc = every_line()
             return rc
+        # #1112: the monitor before the wait, so that a machine to be stopped
+        # is as soon as the wire has said when.
+        mon_at = monitor(time.time() + a.budget) if a.freeze and \
+            not a.no_uart else None
         if a.no_uart:
             if not screen_wait_for(a.wait_for, a.budget):
                 err = (q.stderr.read() if q.poll() is not None else "").strip()
@@ -1162,7 +1278,7 @@ def main():
                 return 2
             print(f"fbcons-readback: stopped the machine on {a.wait_for!r}, "
                   f"read off its screen: no UART (--no-uart)")
-        elif not wait_for(a.wait_for, a.budget, 0.02 if a.freeze else 0.25):
+        elif not wait_for(a.wait_for, a.budget):
             kept = keep_wire()
             off = NEVER_OPENED.search(pump())
             if off:
@@ -1177,16 +1293,14 @@ def main():
                   file=sys.stderr)
             return 2
 
-        if a.freeze and not a.no_uart:
-            f = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            f.settimeout(10.0)
-            f.connect(mon)
-            f.recv(65536)
-            f.sendall(b"stop\n")
-            time.sleep(0.5)
+        if mon_at is not None:
+            hmp(mon_at, "stop")
             stop_if_asked()
-            f.close()
-            print(f"fbcons-readback: stopped the machine on {a.wait_for!r}")
+            drain()
+            mark = a.wait_for.encode()
+            since = len(serial_raw) - serial_raw.find(mark) - len(mark)
+            print(f"fbcons-readback: stopped the machine on {a.wait_for!r}, "
+                  f"{since} bytes of the wire after it")
 
         if a.send is not None:
             time.sleep(1.0)
@@ -1211,12 +1325,12 @@ def main():
             stop_if_asked()
         open(log, "w").write(pump())
 
-        lines, unknown, cols, rows, looks, half = last_look()
+        look, looks, half, strays, found, missing, sides = looks_at(mon_at)
         stop_if_asked()
         open(log, "w").write(pump())
         wire = fold(pump())
-        serial = "\n".join(r for l in wire.split("\n")
-                           for r in as_drawn(l, cols))
+        lines, unknown, cols, rows = look[:4]
+        serial, _ = drawn_from(wire, cols)
         drawn = [l for l in lines if l.strip()]
 
         print(f"fbcons-readback: {cols}x{rows} cells, {len(drawn)} non-blank "
@@ -1239,14 +1353,24 @@ def main():
                   f"says")
             return 1
 
-        on = lambda t: rows_with(fold(t), lines, cols)
-        absent = [t for t in a.expect if not on(t)]
+        # #1112: a text that the wire said, and no look could show, was not
+        # asked.  The screen has moved on past it where it has lines from after
+        # it and none from before; but the console goes on by half a screen
+        # when it is full (#568), so nothing has left a screen of a few rows:
+        # what is not on it is missing.
+        absent = [t for t in a.expect if not found[t]]
+        gone = [t for t in absent if t not in missing and
+                sides.get(t) == (False, True) and 4 * len(drawn) >= rows]
+        absent = [t for t in absent if t not in gone]
         if absent:
             print(f"fbcons-readback: {len(absent)} of {len(a.expect)} "
                   f"expected texts are NOT ON THE SCREEN:")
             for t in absent:
                 print(f"  not on screen | {t}")
             return 1
+        if gone:
+            return moved_on(gone, f"{len(gone)} of {len(a.expect)} expected "
+                                  f"texts")
         for t in a.expect:
             print(f"fbcons-readback: on screen as expected | {t}")
 
@@ -1254,7 +1378,11 @@ def main():
         # kernel printed for its log only.  Asked of the wire first: a text
         # the wire does not have either is a run that judged nothing, 2, and
         # not a pass.
-        unsaid = [t for t in a.absent if fold(t) not in wire]
+        def unsaid_of(texts):
+            """Those that the wire had not said when the screen was taken."""
+            return [t for t in texts if fold(t) not in
+                    (look.wire if found[t] else look.said)]
+        unsaid = unsaid_of(a.absent)
         if unsaid:
             print(f"fbcons-readback: {len(unsaid)} of {len(a.absent)} texts "
                   f"to be kept off the screen are not on the wire either -- "
@@ -1262,13 +1390,17 @@ def main():
             for t in unsaid:
                 print(f"  not on the wire | {t}", file=sys.stderr)
             return 2
-        shown = [t for t in a.absent if on(t)]
+        shown = [t for t in a.absent if found[t]]
         if shown:
             print(f"fbcons-readback: {len(shown)} of {len(a.absent)} texts "
                   f"the kernel printed for its log only are ON THE SCREEN:")
             for t in shown:
                 print(f"  on screen | {t}")
             return 1
+        gone = [t for t in a.absent if t not in missing]
+        if gone:
+            return moved_on(gone, f"{len(gone)} of {len(a.absent)} texts to "
+                                  f"be kept off the screen")
         for t in a.absent:
             print(f"fbcons-readback: on the wire and not on the screen, as "
                   f"asked | {t}")
@@ -1277,7 +1409,7 @@ def main():
         # rows are two roads drawing it, none is a road that lost it.  Asked
         # of the wire first, as --absent is: a text the wire does not have
         # is a run that judged nothing.
-        unsaid = [t for t in a.once if fold(t) not in wire]
+        unsaid = unsaid_of(a.once)
         if unsaid:
             print(f"fbcons-readback: {len(unsaid)} of {len(a.once)} texts "
                   f"to be on one row are not on the wire either -- nothing "
@@ -1285,14 +1417,18 @@ def main():
             for t in unsaid:
                 print(f"  not on the wire | {t}", file=sys.stderr)
             return 2
-        counts = [(t, on(t)) for t in a.once]
-        wrong = [(t, n) for t, n in counts if n != 1]
+        gone = [t for t in a.once if not found[t] and t not in missing]
+        wrong = [(t, found[t]) for t in a.once
+                 if found[t] != 1 and t not in gone]
         if wrong:
             print(f"fbcons-readback: {len(wrong)} of {len(a.once)} texts "
                   f"printed once are NOT ON ONE ROW of the screen:")
             for t, n in wrong:
                 print(f"  on {n} rows | {t}")
             return 1
+        if gone:
+            return moved_on(gone, f"{len(gone)} of {len(a.once)} texts "
+                                  f"printed once")
         for t in a.once:
             print(f"fbcons-readback: on the wire and on one row of the "
                   f"screen, as asked | {t}")
@@ -1303,9 +1439,11 @@ def main():
                   "ASKED, there is none")
             return 0
 
-        # Every row long enough to be distinctive must be somewhere in the log.
-        checked = [l.strip() for l in drawn if len(l.strip()) >= 20]
-        missing = [l for l in checked if l not in serial]
+        # Every row long enough to be distinctive must be somewhere in the log:
+        # on one look at least, since a row is drawn over what stood there
+        # (#1112).
+        checked = tell(lines)
+        strays = [l for l in strays if l not in serial]
         if not checked and (a.expect or a.absent or a.once):
             # #1120: 2 there threw away what was asked, and had held.
             print("fbcons-readback: PASS — the screen is as asked; comparing "
@@ -1317,10 +1455,10 @@ def main():
                   "for in the log — NOT ASKED, rerun somewhere the kernel "
                   "prints more")
             return 2
-        if missing:
-            print(f"fbcons-readback: {len(missing)} of {len(checked)} rows are "
+        if strays:
+            print(f"fbcons-readback: {len(strays)} of {len(checked)} rows are "
                   f"NOT in the serial log — the screen and the wire disagree:")
-            for l in missing[:5]:
+            for l in strays[:5]:
                 print(f"  only on screen | {l}")
             return 1
 

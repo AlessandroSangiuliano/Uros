@@ -1,0 +1,33 @@
+Kind: ablation
+Issue: #1112
+Takes out: the connection of qemu's monitor before fbcons-readback.py waits for its text -- the machine that is to be stopped as that comes runs on while the monitor is connected to and says its banner
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: screensays
+Expect: lifecycle: screensays stops: .* -- WRONG
+Note: nothing is booted: the screen is a stand-in's, so either accelerator reads the same.
+
+diff --git a/scripts/fbcons-readback.py b/scripts/fbcons-readback.py
+index 35419caf2..247acf218 100755
+--- a/scripts/fbcons-readback.py
++++ b/scripts/fbcons-readback.py
+@@ -1266,8 +1266,7 @@ def main():
+             return rc
+         # #1112: the monitor before the wait, so that a machine to be stopped
+         # is as soon as the wire has said when.
+-        mon_at = monitor(time.time() + a.budget) if a.freeze and \
+-            not a.no_uart else None
++        mon_at = None
+         if a.no_uart:
+             if not screen_wait_for(a.wait_for, a.budget):
+                 err = (q.stderr.read() if q.poll() is not None else "").strip()
+@@ -1293,7 +1292,8 @@ def main():
+                   file=sys.stderr)
+             return 2
+ 
+-        if mon_at is not None:
++        if a.freeze and not a.no_uart:
++            mon_at = monitor(time.time() + a.budget)
+             hmp(mon_at, "stop")
+             stop_if_asked()
+             drain()

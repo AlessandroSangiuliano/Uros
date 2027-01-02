@@ -4679,6 +4679,21 @@ fi
 #             and nothing answers it: 2;
 #   answered  and with an answer, 0;
 #   dropped   options that the run would not look at: refused, 2.
+# And of a screen that is not the wire's last lines, or not yet (#1112):
+#   gone      it has lines from after a text and none from before it: nothing
+#             was judged, 2, whichever way the text is asked for;
+#   others    nor of what must be absent, where no line is the wire's;
+#   kept      lines from both sides of a text and not the text: --absent holds, 0;
+#   missing   and --expect does not, 1;
+#   few       nor on a screen of a row or two, which nothing has left;
+#   later     a text that the wire says once the screen is taken, one that has
+#             all that is expected, and that is on the next: --absent does not
+#             hold, 1;
+#   mixed     a row drawn half way over another, and whole on the next: 0;
+#   stray     and one that stays as it is, 1;
+#   stops     --freeze is at the monitor before the wait, and stops the machine
+#             within 2 ms of its text, in four runs of seven at least: the
+#             others are the host's to be late.
 if wanted screensays; then
 	SC=$OUT/screensays
 	mkdir -p "$SC/bin"
@@ -4690,11 +4705,27 @@ if wanted screensays; then
 	printf '%s\n' 'ok 1' 'ok 2' > "$SC/short"
 	echo 'here is the answer' > "$SC/answer"
 	sc_long='longer than its screen, and goes'
-	while IFS='|' read -r n screen answer status want opts; do
+	sc_said='a line that the wire has'
+	sc_lines() {	# FROM TO: that many lines of a log
+		local i
+		for ((i = $1; i <= $2; i++)); do printf 'line %02d of the log of this boot\n' "$i"; done
+	}
+	{ echo 'UrMach x86-64: a line on one row'; sc_lines 1 20; } > "$SC/log"
+	sed "/^line 10 /a $sc_said" "$SC/log" > "$SC/logsaid"
+	echo "$sc_said" > "$SC/said"
+	sc_lines 11 20 > "$SC/after"
+	sc_lines 6 15 > "$SC/round"
+	{ sc_lines 6 10; echo "$sc_said"; sc_lines 11 15; } > "$SC/drawn"
+	sc_lines 12 12 > "$SC/one"
+	for ((i = 1; i <= 10; i++)); do echo "row $i, which another task draws"; done > "$SC/another"
+	sed 's/^line 08 of the log/line 13 of the 08 of the/' "$SC/round" > "$SC/halfway"
+	while IFS='|' read -r n wire screen next dumped answer status want opts; do
 		opts=${opts//LONG/$sc_long}
+		opts=${opts//SAID/$sc_said}
 		IFS=, read -r -a sc_opts <<< "${opts//, /@}"
 		mkdir -p "$SC/$n"
-		PATH="$SC/bin:$PATH" STANDIN_WIRE="$SC/wire" STANDIN_SCREEN="$SC/$screen" \
+		PATH="$SC/bin:$PATH" STANDIN_WIRE="$SC/$wire" STANDIN_SCREEN="$SC/$screen" \
+			STANDIN_NEXT="${next:+$SC/$next}" STANDIN_DUMPED="${dumped:+$SC/$dumped}" \
 			STANDIN_ANSWER="${answer:+$SC/$answer}" \
 			"$REPO/scripts/fbcons-readback.py" --build "$BUILD" --cdrom "$SC/none.iso" --out "$SC/$n" \
 			--wait-for 'UrMach x86-64: a line' --budget 5 "${sc_opts[@]//@/, }" > "$SC/$n.out" 2>&1
@@ -4705,18 +4736,45 @@ if wanted screensays; then
 			say "screensays $n" "${sc_opts[*]//@/, }: exit $src, $(tail -n 1 "$SC/$n.out" | cut -c1-150), where $status and \"$want\" are asked ($SC/$n.out)" WRONG
 		fi
 	done <<-'EOF'
-	wraps|screen||0|on the wire and on one row of the screen, as asked|--expect,LONG,--once,LONG
-	hidden|screen||1|the kernel printed for its log only are ON THE SCREEN|--absent,LONG
-	held|short||0|PASS — the screen is as asked; comparing it with the serial log is NOT ASKED|--expect,ok 2
-	unheld|short||1|expected texts are NOT ON THE SCREEN|--expect,ok 3
-	nothing|short||2|nothing on screen is long enough to look for in the log — NOT ASKED|--settle,1
-	stale|screen||2|and never saw 'a line on one row'|--send,x,--then-wait-for,a line on one row
-	answered|screen|answer|0|distinctive rows read back off the panel appear verbatim|--send,x,--then-wait-for,the answer
-	dropped-wait|screen||2|error: --then-wait-for waits for the answer|--then-wait-for,a line on one row
-	dropped-expect|screen||2|error: --expect asks one look at the screen|--all-lines,--expect,LONG
-	dropped-settle|screen||2|error: --settle lets the machine run on|--freeze,--settle,1
-	dropped-send|screen||2|error: --send types at a machine that runs|--freeze,--send,x
+	wraps|wire|screen||||0|on the wire and on one row of the screen, as asked|--expect,LONG,--once,LONG
+	hidden|wire|screen||||1|the kernel printed for its log only are ON THE SCREEN|--absent,LONG
+	held|wire|short||||0|PASS — the screen is as asked; comparing it with the serial log is NOT ASKED|--expect,ok 2
+	unheld|wire|short||||1|expected texts are NOT ON THE SCREEN|--expect,ok 3
+	nothing|wire|short||||2|nothing on screen is long enough to look for in the log — NOT ASKED|--settle,1
+	stale|wire|screen||||2|and never saw 'a line on one row'|--send,x,--then-wait-for,a line on one row
+	answered|wire|screen|||answer|0|distinctive rows read back off the panel appear verbatim|--send,x,--then-wait-for,the answer
+	dropped-wait|wire|screen||||2|error: --then-wait-for waits for the answer|--then-wait-for,a line on one row
+	dropped-expect|wire|screen||||2|error: --expect asks one look at the screen|--all-lines,--expect,LONG
+	dropped-settle|wire|screen||||2|error: --settle lets the machine run on|--freeze,--settle,1
+	dropped-send|wire|screen||||2|error: --send types at a machine that runs|--freeze,--send,x
+	gone-expect|logsaid|after||||2|it has moved on|--settle,0.1,--expect,SAID
+	gone-absent|logsaid|after||||2|it has moved on|--settle,0.1,--absent,SAID
+	gone-once|logsaid|after||||2|it has moved on|--settle,0.1,--once,SAID
+	others|logsaid|another||||2|or it is not the kernel's|--settle,0.1,--absent,SAID
+	kept|logsaid|round||||0|on the wire and not on the screen, as asked|--settle,0.1,--absent,SAID
+	missing|logsaid|round||||1|expected texts are NOT ON THE SCREEN|--settle,0.1,--expect,SAID
+	few|logsaid|one||||1|expected texts are NOT ON THE SCREEN|--settle,0.1,--expect,SAID
+	later|log|round|drawn|said||1|the kernel printed for its log only are ON THE SCREEN|--settle,0.1,--expect,line 15 of the log,--absent,SAID
+	mixed|log|halfway|round|||0|distinctive rows read back off the panel appear verbatim|--settle,0.1
+	stray|log|halfway||||1|rows are NOT in the serial log|--settle,0.1
 	EOF
+	for ((i = 1; i <= 7; i++)); do
+		mkdir -p "$SC/stops$i"
+		PATH="$SC/bin:$PATH" STANDIN_WIRE="$SC/log" STANDIN_SCREEN="$SC/round" \
+			STANDIN_STOPPED="$SC/stops$i/stopped" \
+			"$REPO/scripts/fbcons-readback.py" --build "$BUILD" --cdrom "$SC/none.iso" --out "$SC/stops$i" \
+			--wait-for 'UrMach x86-64: a line' --budget 5 --freeze > "$SC/stops$i.out" 2>&1
+	done
+	cat "$SC"/stops?/stopped > "$SC/stops" 2>/dev/null
+	sc_n=$(wc -l < "$SC/stops") sc_first=$(grep -c '^first ' "$SC/stops")
+	sc_ms=$(awk '{ print $2 }' "$SC/stops" | sort -n | sed -n 4p)
+	if [ "$sc_n" != 7 ]; then
+		say "screensays stops" "$sc_n of 7 stand-ins were stopped ($SC/stops1.out)" "NOT ASKED"
+	elif [ "$sc_first" = 7 ] && awk "BEGIN { exit !($sc_ms <= 2) }"; then
+		say "screensays stops" "--freeze: at the monitor before the wait, and the stop $sc_ms ms after the text at the fourth of seven" PASS
+	else
+		say "screensays stops" "--freeze: at the monitor before the wait in $sc_first runs of 7, and the stop $sc_ms ms after the text at the fourth, where 2 are asked ($SC/stops)" WRONG
+	fi
 fi
 
 echo "lifecycle: $pass PASS, $wrong WRONG, $unasked NOT ASKED -- $OUT"
