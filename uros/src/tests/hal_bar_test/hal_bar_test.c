@@ -61,13 +61,14 @@
 #include <mach/cap_types.h>
 #include <sa_mach.h>
 #include <mach_init.h>			/* name_server_port */
-#include <servers/netname.h>
+#include <servers/netname_wait.h>
 #include <libcap.h>			/* cap_request() */
 #include "hal_server.h"			/* struct hal_device_info */
 #include "hal.h"			/* the user half of hal.defs */
 #include "device_master.h"		/* device_claim, device_mmio_map */
 
 #define MAX_DEVS	HAL_MAX_DEVICES
+#define HAL_THERE_MS	30000u		/* for the HAL to check in */
 
 /*
  * The card of run-x86_64.sh --high-bar: QEMU's ivshmem (1af4:1110), of two
@@ -692,10 +693,13 @@ main(void)
 	printf("hal_bar: started — what the HAL says about BARs, and whether "
 	       "one above four gigabytes can be reached\n");
 
-	kr = netname_look_up(name_server_port, "", "hal", &hal_port);
+	/* Waited for: bootstrap starts one program after another and waits for
+	 * none of them, and the HAL has a bus to scan before it checks in. */
+	kr = netname_wait_for(name_server_port, "hal", HAL_THERE_MS, &hal_port);
 	if (kr != KERN_SUCCESS) {
-		printf("hal_bar: WRONG — no \"hal\" in the name server (kr=%d) "
-		       "— 0 of 0 arms passed\n", kr);
+		printf("hal_bar: WRONG — no \"hal\" in the name server in %u s "
+		       "(0x%x)\n", HAL_THERE_MS / 1000, kr);
+		printf("hal_bar: 0 of 1 arms passed -- WRONG\n");
 		return 1;
 	}
 
