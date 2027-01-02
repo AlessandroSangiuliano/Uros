@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #975
+Takes out: harness-lifecycle-check.sh's directory beside its arm's log -- a patch that it runs for leaves its files in the home directory, and a sweep's job uploads none of them
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: scriptfiles
+Expect: lifecycle: scriptfiles harness-lifecycle-check\.sh: as a Script:, told its arm's log, it ended by [0-9]+; no directory of its own beside the arm's log; at home: \./lifecycle/.* -- WRONG
+Premise: lifecycle: scriptfiles harness-lifecycle-check\.sh: as a Script:, its files beside its arm's log, and none at home -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/harness-lifecycle-check.sh b/scripts/harness-lifecycle-check.sh
+index 92d2fa4fb..0a9dc44de 100755
+--- a/scripts/harness-lifecycle-check.sh
++++ b/scripts/harness-lifecycle-check.sh
+@@ -401,7 +401,6 @@ OUT=$HOME/uros-tests/lifecycle/$(date +%Y%m%d-%H%M%S)
+ # #975: run as a Script: of ablate.sh, which names the arm's own log in
+ # UROS_X86_64_LOG (#591), its files go beside that log, as the merge test's do:
+ # a sweep's job uploads what is there, and the runner's home goes with it.
+-[ -z "${UROS_X86_64_LOG:-}" ] || OUT=${UROS_X86_64_LOG%.log}-lifecycle
+ 
+ while [ $# -gt 0 ]; do
+ 	case $1 in

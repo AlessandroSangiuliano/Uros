@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #975
+Takes out: the attempt from job.txt's run: line -- the files of a job that was run twice do not say which they are of
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: jobfail
+Expect: lifecycle: jobfail: .*job\.txt does not say it was a second attempt, which GITHUB_RUN_ATTEMPT said: .* -- WRONG
+Premise: lifecycle: jobfail: .* that it was a nightly job's second attempt, .* -- PASS
+Note: nothing is booted, so either accelerator reads the same.
+
+diff --git a/scripts/ci/job.sh b/scripts/ci/job.sh
+index fdc06c42c..da9aab4cd 100755
+--- a/scripts/ci/job.sh
++++ b/scripts/ci/job.sh
+@@ -810,7 +810,7 @@ stoppable() {	# out print|quiet hook|"" command...
+ # the campaign is otherwise a change nobody can date.
+ {
+ 	echo "tree:     $TREE"
+-	echo "run:      $RUN_ID, job $JOB${ATTEMPT:+, attempt $ATTEMPT}"
++	echo "run:      $RUN_ID, job $JOB"
+ 	# #961: the nightly is a dispatch as one started by hand is, and only
+ 	# this line tells pull-results.sh which it was.
+ 	[ -z "$KIND" ] || echo "kind:     $KIND"
