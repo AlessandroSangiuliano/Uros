@@ -1371,6 +1371,24 @@ thread_create_in(task_t parent_task, void (*start_pos)(void), boolean_t start,
 }
 
 /*
+ * 🔴 A THREAD IS STARTED ONCE (#935).  One that runs, waits or has ended has
+ * been started already, and a second start puts it on a run queue all the
+ * same.  What that breaks shows later, at whatever meets it first: in four
+ * boots of one ablation three different checks stopped the kernel, and in
+ * others the machine reset without a word.  Asked here, with the thread's lock
+ * held, it is the start that is said.
+ */
+static __inline__ void
+thread_starts_once(thread_t thread)
+{
+#if	MACH_ASSERT
+	if (thread->state & (TH_RUN | TH_WAIT | TH_HALTED))
+		panic("thread 0x%lx is started a second time: its state is "
+		      "0x%x (#935)", (unsigned long) thread, thread->state);
+#endif
+}
+
+/*
  * ── Why creating and starting are two calls (#422) ────────────────────
  *
  * thread_create() below makes the thread RUNNABLE before it returns, with the
@@ -1410,6 +1428,7 @@ thread_start_running(thread_t thread)
 	s = splsched();
 	thread_ast_set(thread, AST_APC);
 	thread_lock(thread);
+	thread_starts_once(thread);
 	thread->state |= TH_RUN;
 #if     (THREAD_SWAPPER && ((NCPUS > 1) || MACH_RT))
 	if (thread->state & TH_SWAPPED_OUT)
@@ -1627,6 +1646,7 @@ kernel_thread_start(
 	}
 	if (processor != PROCESSOR_NULL)
 		thread_bind_locked(thread, processor);
+	thread_starts_once(thread);
 	thread->state |= TH_RUN;
 	thread_setrun(thread, TRUE, TAIL_Q);
 	thread_unlock(thread);

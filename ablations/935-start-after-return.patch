@@ -1,8 +1,9 @@
 Kind: ablation
 Issue: #935
 Over: 935-widen-create-start.patch
-Takes out: the start under the task lock -- thread_create() asks thread_create_in() for its thread unstarted and starts it itself after the lock is gone, as it did, so a task_terminate() that reaches the listed thread first starts it through thread_unstop() and thread_create() puts it on a run queue a second time: still queued (thread_setrun()'s runq assertion), ended (the zombie walks!), freed since (the check at the switch, or a fault off what it left), or running while it is still marked waiting (mutex_lock_assert_safe).  OMEGA 25/12, ablated, in [54]: the check at the switch twice, a fault and the zombie once each
+Takes out: the start under the task lock -- thread_create() asks thread_create_in() for its thread unstarted and starts it itself after the lock is gone, as it did, so a task_terminate() that reaches the listed thread first starts it through thread_unstop(), and thread_create() starts it a second time.  thread_starts_once() says so there and then (#975)
 Run: --entry 14 300 -smp 4
+Expect: panic\(cpu [0-9]+\): thread 0x[0-9a-f]+ is started a second time: its state is 0x[0-9a-f]+
 Expect: Assertion failed: .*th->runq == RUN_QUEUE_NULL
 Expect: a processor is switching to 0x[0-9a-f]+, which is no thread, or one that was freed: it says that it is .* -- .*\(#1073\)
 Expect: panic\(cpu [0-9]+\): the zombie walks!
@@ -10,7 +11,7 @@ Expect: mutex_lock_assert_safe: thread 0x[0-9a-f]+ takes a mutex with wait_event
 Expect: faulting address 0x0{13}[0-9a-f]{3}
 Expect: UrMach x86-64: no handler — halted
 Expect: run end: +qemu left on its own, before its end line
-Note: the last of them is a machine that reset: a processor that goes to a thread that has ended has loaded its address space before it finds its context gone, and where the page tables of that are somebody else's before the report is out, the kernel is mapped no more -- under TCG on 30/12, QEMU's "Triple fault" with CR3 naming that space, ten lines into the report; twice of four on OMEGA the same day, with nothing said
+Note: the other lines are where such a kernel stopped before it looked for that, at whatever met the thread first, and where it could still stop if the thread has ended by then and its memory is another's that nobody has started.  The last is a machine that reset: a processor that goes to a thread that has ended has loaded its address space before it finds its context gone, and where the page tables of that are somebody else's before the report is out, the kernel is mapped no more (#1232)
 
 diff --git a/uros/src/mach_kernel/kern/thread.c b/uros/src/mach_kernel/kern/thread.c
 --- a/uros/src/mach_kernel/kern/thread.c

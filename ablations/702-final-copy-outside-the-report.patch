@@ -1,6 +1,8 @@
 Kind: ablation
 Issue: #702
+Over: 702-widen-two-past-the-word.patch
 Takes out: the console's final copy said inside the console's report (56d76be8) -- in an orderly halt every processor that passes cons_ring_report()'s plain word says its copy at the same time, report_printf() taking no lock, and the copies come out a byte of each in turn; entry 21 ends in preempt_test's halt, and on OMEGA under TCG at four processors no line of the copies was whole in 6 boots of 6 and final-copy-check.sh said WRONG in each, where the harness's GARBLED check had seen 2 of the 6, and the fixed tree's 4, 4, 2, 4, 4 and 4 copies were all whole
+Premise: console: \[widen\] [2-9] processors found the word not set
 Script: scripts/final-copy-boot.sh
 Script: --entry
 Script: 21
@@ -8,12 +10,13 @@ Script: 600
 Script: -smp
 Script: 4
 Expect: final-copy-check: WRONG
+Note: how many processors find the word not set is chance: under TCG on OMEGA 10 boots of 16 were caught, and under KVM none of 16, where they come to it further apart.  The widen has two find it so in each.
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/cons_cost.c b/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
-index 4999d4e3..28955dd6 100644
+index aa1a20ef3..92136770d 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/cons_cost.c
-@@ -173,11 +173,7 @@ cons_cost_report(void)
+@@ -188,11 +188,7 @@ cons_cost_report(void)
   * ⚠️ A plain word and no atomic, so two processors halting together can both
   * print it.  That is the right way round for a report: a line said twice is a
   * reader's mild confusion, a line lost to a failed exchange is a boot with no
@@ -26,8 +29,8 @@ index 4999d4e3..28955dd6 100644
   */
  static int	cons_ring_said;
  
-@@ -250,14 +246,6 @@ cons_ring_report(void)
- 		return;
+@@ -283,14 +279,6 @@ cons_ring_report(void)
+ 	cons_ring_two_past();
  	cons_ring_said = 1;
  
 -	/*
@@ -38,10 +41,10 @@ index 4999d4e3..28955dd6 100644
 -	 */
 -	cons_report_begin();
 -
- 	/*
- 	 * And the other output, beside the wire's figures rather than
- 	 * anywhere else (#568).  Two outputs with one cost recorded is how a
-@@ -320,7 +308,6 @@ cons_ring_report(void)
+ 	report_printf("UrMach x86-64: console: [widen] %u processors found the "
+ 		      "word not set\n", cons_ring_past);
+ 
+@@ -356,7 +344,6 @@ cons_ring_report(void)
  		      cons_drains(CONS_DRAIN_DEFERRED),
  		      cons_drains(CONS_DRAIN_DOWN), cons_backpressure(),
  		      cons_queued());

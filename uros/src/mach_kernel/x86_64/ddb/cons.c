@@ -1219,17 +1219,33 @@ int cons_idle(int mycpu)
 	return !stuck && CONS_RING_SIZE - cons_queued() < CONS_IDLE_ROOM;
 }
 
+#if	UROS_DEVELOPMENT
+static volatile uint32_t	cons_idle_alone[NCPUS];
+#endif
+
 int cons_idle_leave(int mycpu)
 {
+	int	nobody;
+
 	if (cons_idle_drainer == (uint32_t) mycpu + 1)
 		(void) atomic_swap32(&cons_idle_drainer, 0);
-	return cons_idle_drainer == 0 && cons_writers == 0 && cons_idle_owes();
+	nobody = cons_idle_drainer == 0 && cons_writers == 0 &&
+		 cons_idle_owes();
+#if	UROS_DEVELOPMENT
+	cons_idle_alone[mycpu] += nobody;
+#endif
+	return nobody;
 }
 
 #if	UROS_DEVELOPMENT
 int cons_idle_who(void)
 {
 	return (int) cons_idle_drainer - 1;
+}
+
+uint32_t cons_idle_left_alone(int cpu)
+{
+	return cons_idle_alone[cpu];
 }
 #endif
 
