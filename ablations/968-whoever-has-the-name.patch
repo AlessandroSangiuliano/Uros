@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #968
+Takes out: libblk's look at whether what it opens again by a name, a driver having died, is what it had: another disk's partition that has the name by then is written in its place
+Run: --volume-disks --entry 89 240 -smp 4
+Expect: volume_test: \[11\] .* -- WRONG
+
+diff --git a/uros/src/lib/libblk/blk_by_queue.c b/uros/src/lib/libblk/blk_by_queue.c
+index 6b45e1277..a8b891451 100644
+--- a/uros/src/lib/libblk/blk_by_queue.c
++++ b/uros/src/lib/libblk/blk_by_queue.c
+@@ -169,10 +169,8 @@ queue_on(struct by_queue *w, mach_port_t port, kern_return_t *why)
+ static int
+ is_the_same(const struct blkq_about *was, const struct blkq_about *is)
+ {
+-	return is->blocks == was->blocks && is->block_bytes == was->block_bytes &&
+-	       is->most_bytes >= was->most_bytes && is->is == was->is &&
+-	       is->identity == was->identity &&
+-	       memcmp(is->serial, was->serial, sizeof is->serial) == 0;
++	/* ablations/968-whoever-has-the-name.patch */
++	return is->most_bytes >= was->most_bytes;
+ }
+ 
+ /*

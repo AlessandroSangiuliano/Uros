@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #968
+Over: 968-widen-death-not-noticed.patch
+Takes out: the name server's look at whether whoever has a name or a mount has died: until the kernel's notice comes it is theirs, whoever looks it up is given a dead port, and a server started again is refused it
+Run: --entry 14 600 -smp 4
+Expect: mount_test: \[22\] WRONG — after its server's death a look-up under /mount_test_dead
+Note: [23] says the same of the name.
+
+diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index fcb2543a1..10df79ed8 100644
+--- a/uros/src/servers/name_server/nprocs.c
++++ b/uros/src/servers/name_server/nprocs.c
+@@ -305,8 +305,9 @@ has_died(mach_port_t port)
+ {
+     mach_port_type_t type = 0;
+ 
++    /* ablations/968-dead-name-kept.patch */
+     return mach_port_type(mach_task_self(), port, &type) == KERN_SUCCESS &&
+-	   (type & MACH_PORT_TYPE_DEAD_NAME) != 0;
++	   (type & MACH_PORT_TYPE_DEAD_NAME) != 0 && FALSE;
+ }
+ 
+ static boolean_t
