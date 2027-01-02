@@ -809,17 +809,26 @@ kern_return_t
 do_netname_look_up_mount(mach_port_t server, netname_path_in_t path,
 			 mach_port_t *out_port, netname_name_t out_matched)
 {
-    mount_record_t this, best = NULL;
-    size_t best_len = 0;
+    mount_record_t this, best;
+    size_t best_len;
 
     /* Longest-prefix wins; first hit on equal length is fine since we
-     * reject duplicates at check_in time. */
-    for (this = mounts; this != NULL; this = this->next) {
-	size_t mlen = mount_prefix_match(path, this->prefix);
-	if (mlen > best_len) {
-	    best     = this;
-	    best_len = mlen;
+     * reject duplicates at check_in time.  One whose server has died is none,
+     * as in mount_at(), and the path is then another's: of the mount that it
+     * was made over (#968). */
+    for (;;) {
+	best = NULL;
+	best_len = 0;
+	for (this = mounts; this != NULL; this = this->next) {
+	    size_t mlen = mount_prefix_match(path, this->prefix);
+	    if (mlen > best_len) {
+		best     = this;
+		best_len = mlen;
+	    }
 	}
+	if (best == NULL || (!has_died(best->port) && !has_died(best->sig)))
+	    break;
+	mount_remove(has_died(best->port) ? best->port : best->sig);
     }
 
     if (best == NULL) {
