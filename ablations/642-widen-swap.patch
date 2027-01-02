@@ -5,11 +5,11 @@ Run: --entry 25 600 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/mach_kernel/kern/thread_swap.c b/uros/src/mach_kernel/kern/thread_swap.c
-index d9aa40236..2b6444ed2 100644
+index 640a91dad..68a19e5dd 100644
 --- a/uros/src/mach_kernel/kern/thread_swap.c
 +++ b/uros/src/mach_kernel/kern/thread_swap.c
-@@ -237,6 +237,19 @@ int	maxslp = MAXSLP;
- unsigned int	thread_swapouts;
+@@ -238,6 +238,19 @@ unsigned int	thread_swapouts;
+ unsigned int	thread_swapouts_recalled;	/* wanted in again meanwhile */
  unsigned int	thread_swapins;
  
 +/*
@@ -28,7 +28,7 @@ index d9aa40236..2b6444ed2 100644
  #ifndef MAX_SWAP_RATE
  #define MAX_SWAP_RATE	60
  #endif
-@@ -353,6 +366,7 @@ void thread_doswapin(
+@@ -354,6 +367,7 @@ void thread_doswapin(
  		assert(thread->kernel_stack_swapped_in == FALSE);
  		thread->kernel_stack_swapped_in = TRUE;
  #endif	/* MACH_ASSERT */
@@ -36,7 +36,7 @@ index d9aa40236..2b6444ed2 100644
  		for (;;) {
  			kr = vm_map_wire(kernel_map, trunc_page(addr),
  					 round_page(addr + KERNEL_STACK_SIZE),
-@@ -454,6 +468,7 @@ void thread_swapout(
+@@ -455,6 +469,7 @@ void thread_swapout(
  	if (thread_swap_unwire_stack) {
  		assert(KERNEL_STACK_SIZE % page_size == 0);
  		addr = thread->kernel_stack;
@@ -45,20 +45,18 @@ index d9aa40236..2b6444ed2 100644
  		if (thread_swap_debug) {
  			printf("thread_swapout(%p):unwiring stack %lx\n",
 diff --git a/uros/src/mach_kernel/x86_64/trap/swap_disable_test.c b/uros/src/mach_kernel/x86_64/trap/swap_disable_test.c
-index 533147d8c..08a735aef 100644
+index 4197da74d..e82f56027 100644
 --- a/uros/src/mach_kernel/x86_64/trap/swap_disable_test.c
 +++ b/uros/src/mach_kernel/x86_64/trap/swap_disable_test.c
-@@ -49,7 +49,9 @@
- #include <kern/thread_swap.h>
- #include <kern/time_out.h>		/* hz */
- 
-+#include <cpu/regs.h>			/* cpu_pause() */
+@@ -60,6 +60,7 @@
+ #include <cpu/bound_thread.h>
+ #include <cpu/regs.h>			/* cpu_pause */
  #include <cpu/spl.h>
 +#include <time/tsc.h>			/* the widened windows' clock */
  #include <trap/handoff_test.h>		/* swap_state_name() */
  #include <trap/swap_disable_test.h>
  
-@@ -103,10 +105,26 @@ sd_park(void)
+@@ -103,10 +104,26 @@ sd_waiter(void)
   * Where ablations/642-widen-swap.patch tells the swapper which thread to
   * hold open.  Nothing, without it.
   */
@@ -71,7 +69,7 @@ index 533147d8c..08a735aef 100644
 +	swap_widen_thread = thread;
 +}
 +
-+/* 100 ms, preemptible: ten ticks and more for a thread that looks once a tick. */
++/* 100 ms, preemptible: the second thread comes in as long as it lasts. */
 +void
 +swap_widen_spin(void)
 +{

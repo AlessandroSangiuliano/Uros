@@ -37,6 +37,7 @@
 #include <kern/thread_swap.h>
 #include <mach/machine.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/ioapic.h>
 #include <cpu/ioapic_race_test.h>
 #include <cpu/regs.h>
@@ -72,6 +73,7 @@ static uint32_t			race_low[2];	/* what each pin held */
 static volatile uint32_t	race_state;
 static volatile int		race_stop;	/* the first side's word to quit */
 static volatile int		race_done[2];
+static volatile unsigned int	race_at;	/* the second side's round */
 static volatile uint32_t	race_inside[2];
 static volatile uint64_t	race_overlap[2];
 static volatile uint64_t	race_wrong[2];
@@ -89,6 +91,9 @@ race_side(int side)
 	for (uint32_t n = 0; n < RACE_ROUNDS && !race_stop; n++) {
 		uint32_t want = mine + n % RACE_SPAN;
 		uint32_t got;
+
+		if (side)
+			race_at = n;
 
 		/*
 		 * Inside, then a look at the other: the store must be visible
@@ -210,9 +215,9 @@ ioapic_window_race_test_body(int me)
 		cpu_pause();
 	if (atomic_cmpxchg32(&race_state, RACE_WAITING, RACE_GIVEN_UP) ==
 	    RACE_WAITING) {
-		printf("ioapic_race: WRONG — the second side never ran on "
-		       "processor %d; if it runs now it parks without touching "
-		       "its pin (#599)\n", target->slot_num);
+		/* If it runs now it parks without touching its pin. */
+		bound_thread_never_ran("ioapic_race", "the second side",
+				       target->slot_num);
 		return;
 	}
 
@@ -221,22 +226,21 @@ ioapic_window_race_test_body(int me)
 	race_done[0] = 1;
 
 	/*
-	 * Told to stop if it has not finished in time, and waited for again:
-	 * the pins are put back only once neither side can touch them, as far
-	 * as that can be known.
+	 * Waited for while it goes on (#1122), told to stop once it does not,
+	 * and waited for again: the pins are put back only once neither side
+	 * can touch them, as far as that can be known.
 	 */
-	for (spins = 0; spins < CPU_SPIN_BUDGET && !race_done[1]; spins++)
-		cpu_pause();
-	if (!race_done[1]) {
+	if (!bound_thread_done(&race_done[1], &race_at)) {
 		race_stop = 1;
 		for (spins = 0; spins < CPU_SPIN_BUDGET && !race_done[1]; spins++)
 			cpu_pause();
 		ioapic_set_low_half(race_gsi[0], race_low[0]);
 		ioapic_set_low_half(race_gsi[1], race_low[1]);
 		printf("ioapic_race: WRONG — the second side did not finish its "
-		       "%u rounds in time on processor %d%s (#599)\n",
-		       RACE_ROUNDS, target->slot_num, race_done[1] ? "" :
-		       ", nor stop when told: its pin may change once more");
+		       "%u rounds on processor %d: it stayed at round %u%s "
+		       "(#599)\n", RACE_ROUNDS, target->slot_num, race_at,
+		       race_done[1] ? "" :
+		       ", nor stopped when told: its pin may change once more");
 		return;
 	}
 

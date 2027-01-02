@@ -1,0 +1,18 @@
+Kind: widen
+Issue: #1122
+Holds open: a thread that has something to do for 400 ms of the second in which the boot counts an idle processor's ticks -- the thread that opened the window goes on for that long before it sleeps, as something did on OMEGA beside a processor that the host held for 424 ms
+Run: --entry 0 40 -smp 1
+Premise: time: cpu 0, the window by host_processor_info\(\): [0-9]+ ticks idle and (3[5-9]|4[0-9]) not
+
+diff --git a/uros/src/mach_kernel/x86_64/time/time_baseline.c b/uros/src/mach_kernel/x86_64/time/time_baseline.c
+index 330740ff2..405517cd1 100644
+--- a/uros/src/mach_kernel/x86_64/time/time_baseline.c
++++ b/uros/src/mach_kernel/x86_64/time/time_baseline.c
+@@ -263,6 +263,7 @@ tb_idle_window(uint64_t rate)
+ 			tb_count(cpu);
+ 	quiet_census_hold();		/* a wait on purpose, not a stop */
+ 	t0 = rdtsc_ordered();
++	delay(400 * 1000);	/* 1122-widen-a-thread-in-the-idle-window */
+ 	tb_sleep((int) secs * hz);
+ 	t1 = rdtsc_ordered();
+ 	for (cpu = 0; cpu < NCPUS; cpu++)

@@ -48,15 +48,16 @@
 #include <vm/vm_fault.h>		/* vm_fault, to make the pages resident */
 #include <vm/vm_map.h>			/* vm_map_pmap */
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* read_cr4, cpu_pause */
 #include <pmap/layout.h>		/* phys_to_direct */
 #include <pmap/pmap.h>			/* pmap_smap_on, pmap_extract */
-#include <time/tsc.h>			/* rdtsc_ordered, tsc_hz */
 #include <trap/trap.h>			/* trap_expect, trap_probe_write, T_PAGE_FAULT */
 
 kern_return_t vm_allocate(vm_map_t, vm_offset_t *, vm_size_t, boolean_t);
 
 #define REFUSED_FAULT_WAIT_S	10	/* a probe that spins longer is looping */
+#define REFUSED_FAULT_WAIT	(REFUSED_FAULT_WAIT_S * 100)	/* in ticks */
 
 /* xor %eax, %eax ; ret -- a call that is allowed returns 0. */
 static const uint8_t refused_fault_code[3] = { 0x31, 0xc0, 0xc3 };
@@ -64,6 +65,7 @@ static const uint8_t refused_fault_code[3] = { 0x31, 0xc0, 0xc3 };
 static volatile vm_offset_t	rf_data_va;	/* the task's data page */
 static volatile vm_offset_t	rf_code_va;	/* and its code page */
 static volatile int		rf_cpu;		/* which processor probes now */
+static volatile int		rf_there;	/* it runs there */
 static volatile int		rf_go;		/* it may start */
 static volatile int		rf_done;	/* it has answered */
 static volatile int		rf_store_faulted;
@@ -76,6 +78,7 @@ refused_fault_probe(void)
 
 	thread_bind(current_thread(), cpu_to_processor(rf_cpu));
 	thread_block();	/* runs next where it is bound */
+	rf_there = 1;
 	while (!rf_go)
 		cpu_pause();
 
@@ -156,13 +159,12 @@ refused_fault_test(void)
 			refused_fault_code[i];
 
 	for (i = 0; i < (unsigned) NCPUS; i++) {
-		uint64_t	start;
-		uint64_t	budget = tsc_hz() * REFUSED_FAULT_WAIT_S;
+		unsigned	ticks;
 
 		if (!machine_slot[i].is_cpu || !machine_slot[i].running)
 			continue;
 
-		rf_store_faulted = rf_fetch_faulted = rf_done = 0;
+		rf_store_faulted = rf_fetch_faulted = rf_done = rf_there = 0;
 		rf_cpu = (int) i;
 		if (kernel_thread(probe_task, refused_fault_probe, (char *) 0)
 		    == THREAD_NULL) {
@@ -170,19 +172,26 @@ refused_fault_test(void)
 			       "for cpu %u\n", i);
 			continue;
 		}
+		if (!bound_thread_ran("refused_fault_test", "the probe",
+				      (int) i, &rf_there)) {
+			rf_go = 1;	/* late, it finds nothing to wait for */
+			return;
+		}
 		rf_go = 1;
 
 		/*
-		 * ⚠️ mutex_pause(), which yields for a tick, not cpu_pause().
+		 * ⚠️ tick_pause(), which sleeps for a tick, not cpu_pause().
 		 * On one processor the probe is bound to this same one, and a
 		 * busy spin here would never let it run; and a probe spinning
 		 * on the retried fault is preempted at the tick, so the
 		 * observer wakes to find the deadline passed.  Uniprocessor is
-		 * first class, and this is the defect's home ground.
+		 * first class, and this is the defect's home ground.  Ticks,
+		 * and not the TSC's time: where that has no rate the wait was
+		 * of none, and the verdict WRONG before the probe had run
+		 * (#1122).
 		 */
-		start = rdtsc_ordered();
-		while (!rf_done && rdtsc_ordered() - start < budget)
-			mutex_pause();
+		for (ticks = 0; !rf_done && ticks < REFUSED_FAULT_WAIT; ticks++)
+			tick_pause();
 		rf_go = 0;
 
 		if (!rf_done) {

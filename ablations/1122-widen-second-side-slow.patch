@@ -1,0 +1,49 @@
+Kind: widen
+Issue: #1122, #599
+Holds open: the second side of ioapic_race, at work long after the first has ended -- 50000 pauses more in each of its 20000 rounds, 1000 million in all, where the budget that one round has is 400 million: the test waits for it while its rounds go on
+Accel: kvm
+Run: --entry 23 1200 -smp 4
+Premise: 1122-widen-second-side-slow: the second side went on for [0-9]+ million pauses once the first had ended, more than the 400 of the budget
+Note: a pause under TCG ends the block that it is in, and the thousand million of them would take minutes: KVM alone.
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/ioapic_race_test.c b/uros/src/mach_kernel/x86_64/cpu/ioapic_race_test.c
+index 1c934b582..be64676ad 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/ioapic_race_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/ioapic_race_test.c
+@@ -74,6 +74,7 @@ static volatile uint32_t	race_state;
+ static volatile int		race_stop;	/* the first side's word to quit */
+ static volatile int		race_done[2];
+ static volatile unsigned int	race_at;	/* the second side's round */
++static uint64_t			ab_slow;	/* 1122-widen-second-side-slow */
+ static volatile uint32_t	race_inside[2];
+ static volatile uint64_t	race_overlap[2];
+ static volatile uint64_t	race_wrong[2];
+@@ -92,8 +93,14 @@ race_side(int side)
+ 		uint32_t want = mine + n % RACE_SPAN;
+ 		uint32_t got;
+ 
+-		if (side)
++		if (side) {
+ 			race_at = n;
++			/* 1122-widen-second-side-slow */
++			for (unsigned int i = 0; i < 50000; i++)
++				cpu_pause();
++			if (race_done[0])
++				ab_slow += 50000;
++		}
+ 
+ 		/*
+ 		 * Inside, then a look at the other: the store must be visible
+@@ -124,6 +131,12 @@ race_probe_body(void)
+ 		while (race_state == RACE_READY)
+ 			cpu_pause();
+ 		race_side(1);
++		if (ab_slow > CPU_SPIN_BUDGET)
++			printf("1122-widen-second-side-slow: the second side went "
++			       "on for %u million pauses once the first had ended, "
++			       "more than the %u of the budget\n",
++			       (unsigned) (ab_slow / 1000000),
++			       (unsigned) (CPU_SPIN_BUDGET / 1000000));
+ 		race_done[1] = 1;
+ 	}
+ 

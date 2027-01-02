@@ -49,6 +49,7 @@
 #include <kern/thread.h>
 #include <kern/time_out.h>		/* timeout_ticks */
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/clock_event.h>		/* the master's tick held on (#1026) */
 #include <time/tsc.h>			/* [4]'s hold, by the TSC */
@@ -410,8 +411,7 @@ dispatch_test_run(void)
 		thread_bind(self, PROCESSOR_NULL);
 
 	if (r < 0)
-		printf("dispatch_test: NOT ASKED — H and L did not both park "
-		       "in %u ticks (#787)\n", DISPATCH_TEST_WAIT);
+		bound_thread_never_ran("dispatch_test", "H or L", master_cpu);
 	else if (!dispatch_test_fired)
 		printf("dispatch_test: NOT ASKED — the tick probe was never "
 		       "called: a build without the widen that adds its call "

@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1122
+Takes out: the last processor's start -- it comes out of the trampoline and halts there, with the kernel having woken it and waiting for it.  Every count after that line is of the processors that came, so the boot went on as a smaller machine's: at two processors each test that needs a second one said that it had none to ask with, and the boot passed.
+Run: --entry 14 900 -smp 2
+Expect: UrMach x86-64: woke 1 processors, 0 reported in — 1 online -- WRONG: a processor was woken and never reported in \(#1122\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/smp.c b/uros/src/mach_kernel/x86_64/cpu/smp.c
+index 10f901566..b72904235 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/smp.c
++++ b/uros/src/mach_kernel/x86_64/cpu/smp.c
+@@ -184,6 +184,10 @@ void ap_entry64(void);
+ 
+ void ap_start_c(uint32_t cpu)
+ {
++	if (cpu + 1 == smp_cpu_numbered)	/* 1122-a-processor-never-reports-in */
++		for (;;)
++			__asm__ __volatile__("cli; hlt");
++
+ 	/*
+ 	 * Off the trampoline's sixteen bytes of descriptor table and onto the
+ 	 * kernel's, with a task register and an interrupt descriptor table of

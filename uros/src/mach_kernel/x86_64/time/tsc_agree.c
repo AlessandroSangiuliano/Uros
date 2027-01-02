@@ -42,6 +42,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <mach/machine.h>		/* machine_slot[] */
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/clock_event.h>		/* clock_event_tick_kept, _off */
 #include <time/tsc.h>
@@ -156,9 +157,9 @@ tsc_agree_check(void)
 		ta_go = ta_stop = ta_started = ta_ended = 0;
 		ta_cpu = cpu;
 		if (kernel_thread(kernel_task, ta_other, (char *) 0)
-		    == THREAD_NULL || !ta_wait(&ta_started)) {
-			printf("tsc_agree: cpu %d: NOT ASKED -- no thread reached "
-			       "it (#318)\n", cpu);
+		    == THREAD_NULL ||
+		    !bound_thread_ran("tsc_agree", "a thread", cpu,
+				      &ta_started)) {
 			ta_stop = 1;
 			ta_go = 1;
 			continue;

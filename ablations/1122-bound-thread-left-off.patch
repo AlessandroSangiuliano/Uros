@@ -1,0 +1,53 @@
+Kind: ablation
+Issue: #1122
+Takes out: one wakeup of a thread bound to another processor -- the first of clear_wait_test's two that binds itself there from elsewhere and blocks to go: it is runnable and on no queue, and never runs.  Eleven tests of a boot's called that NOT ASKED, most of them before the line that they begin with, so that nothing was left open for the harness to miss, and the boot passed.
+Run: --entry 34 300 -smp 2
+Expect: clear_wait_test: WRONG — the (waker|one ahead) did not run on processor [0-9]+ in 10 s: a wakeup was lost, or that processor takes no more work \(#1122\)
+
+diff --git a/uros/src/mach_kernel/kern/sched_prim.c b/uros/src/mach_kernel/kern/sched_prim.c
+index 83cb229c0..f4e74f456 100644
+--- a/uros/src/mach_kernel/kern/sched_prim.c
++++ b/uros/src/mach_kernel/kern/sched_prim.c
+@@ -3229,6 +3229,7 @@ thread_handoff_undo(
+  * pmap_bench after each arm.
+  */
+ unsigned int	sched_bound_displaced;
++int		bound_left_off = -1;	/* 1122-bound-thread-left-off */
+ int		sched_bound_displaced_slot = -1;
+ 
+ /*
+@@ -3640,7 +3641,12 @@ thread_setrun(
+ 	    if (displaced)
+ 		thread_unlock(th);	/* #1158: cur_th's, taken to queue it */
+ 	}
+-	else {
++	else if (processor->slot_num == bound_left_off &&
++		 !(th->state & TH_IDLE)) {
++	    bound_left_off = -1;		/* 1122-bound-thread-left-off */
++	    mp_enable_preemption();
++	    return;
++	} else {
+ 	    /*
+ 	     *	Bound, can only run on bound processor.  Have to lock
+ 	     *  processor here because it may not be the current one.
+diff --git a/uros/src/mach_kernel/x86_64/cpu/clear_wait_test.c b/uros/src/mach_kernel/x86_64/cpu/clear_wait_test.c
+index 8e563cfc7..2ed6b57a5 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/clear_wait_test.c
++++ b/uros/src/mach_kernel/x86_64/cpu/clear_wait_test.c
+@@ -88,6 +88,8 @@ clear_wait_test_wait(volatile int *v, uint64_t hz)
+ 	return TRUE;
+ }
+ 
++extern int	bound_left_off;		/* 1122-bound-thread-left-off */
++
+ void
+ clear_wait_test(void)
+ {
+@@ -121,6 +123,7 @@ clear_wait_test(void)
+ 			r = i;
+ 	}
+ 	clear_wait_test_cpu = r;
++	bound_left_off = r;		/* 1122-bound-thread-left-off */
+ 	if (r < 0 || kernel_thread(kernel_task, clear_wait_test_waker,
+ 				   (char *) 0) == THREAD_NULL) {
+ 		printf("clear_wait_test: NOT ASKED — no waker on another "

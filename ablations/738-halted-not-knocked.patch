@@ -6,10 +6,10 @@ Expect: idle_wake_test: \[wait\] WRONG
 Note: for that test's own wakes and no other's.  It was taken out for every wake while an idle processor had its tick, which woke it within ten milliseconds; without one the first thread sent to a processor that waits is lost, in the checks that come before this one, and the boot stops there with nothing that says why but the quiet census (#1026).  The processor is knocked once the half is over, so that the boot goes on
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle.c b/uros/src/mach_kernel/x86_64/cpu/idle.c
-index 7b4c06fd7..9d53b67d0 100644
+index e9c732f30..742a08c73 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle.c
-@@ -247,6 +247,7 @@ static struct idle_look	idle_look[NCPUS];
+@@ -250,6 +250,7 @@ static struct idle_look	idle_look[NCPUS];
  #endif
  
  static volatile uint32_t	idle_noted;	/* machine_idle_note()'s */
@@ -17,7 +17,7 @@ index 7b4c06fd7..9d53b67d0 100644
  static volatile uint32_t	idle_poked;	/* machine_idle_poke()'s wakes */
  
  /*
-@@ -1107,6 +1108,8 @@ machine_idle_wake(int cpu)
+@@ -1138,6 +1139,8 @@ machine_idle_wake(int cpu)
  		return;
  	case IDLE_HALTED:
  		wk->knocks++;
@@ -27,10 +27,10 @@ index 7b4c06fd7..9d53b67d0 100644
  	default:
  		wk->running++;		/* it reads next_thread before it waits */
 diff --git a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
-index 8cad80a27..85096853b 100644
+index 70ff3115c..fa16c9e81 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/idle_wake_test.c
-@@ -111,6 +111,7 @@
+@@ -122,6 +122,7 @@
  static processor_t		iw_p;
  static int			iw_cpu = -1;
  static int			iw_event;
@@ -38,18 +38,18 @@ index 8cad80a27..85096853b 100644
  static thread_t			iw_x;
  static volatile int		iw_ready;
  static volatile int		iw_ran;
-@@ -372,7 +373,9 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
- 	machine_idle_wake_counts_cpu(master_cpu, &b);
+@@ -404,7 +405,9 @@ iw_round(int window, struct iw_tally *t, const char **stopped)
  	c0 = clock_event_ticks(iw_cpu);
+ 	s0 = ipi_asts_sent(master_cpu);
  	t0 = rdtsc();
 +	iw_own_wake = !window;			/* 738-halted-not-knocked */
  	thread_wakeup((event_t) &iw_event);
 +	iw_own_wake = 0;
+ 	sent = ipi_asts_sent(master_cpu) != s0;
  	if (window) {
  		held = iw_in_window;	/* still held, so the wake went inside */
- 		iw_release = 1;
-@@ -499,6 +502,8 @@ iw_half(int window)
- 			break;		/* no probe: one try says it */
+@@ -537,6 +540,8 @@ iw_half(int window)
+ 			break;		/* never sent: one says it */
  		mutex_pause();		/* a different phase of P's tick */
  	}
 +	if (!window)

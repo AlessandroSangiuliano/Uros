@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #642, #1122
+Takes out: thread_swapout()'s look, once the stack is out, at whether the thread was wanted in again meanwhile: it is out, nobody has queued it for the swapin thread, and who asked for it waits for good.  No widen holds the window open for it: swap_disable's second thread has to come in while the stack is unwired, by itself.
+Run: --entry 25 600 -smp 4
+Expect: swap_disable: \[2\] WRONG — the second thread was not done in ten seconds
+
+diff --git a/uros/src/mach_kernel/kern/thread_swap.c b/uros/src/mach_kernel/kern/thread_swap.c
+index 640a91dad..a9c17639a 100644
+--- a/uros/src/mach_kernel/kern/thread_swap.c
++++ b/uros/src/mach_kernel/kern/thread_swap.c
+@@ -500,7 +500,7 @@ void thread_swapout(
+ 		make_unswappable = thread->swap_state & TH_SW_MAKE_UNSWAPPABLE;
+ 		thread->swap_state = TH_SW_OUT;
+ 		thread_swapouts++;	/* its stack was unwired all the same */
+-		thread_swapin(thread, make_unswappable);
++		(void) make_unswappable;	/* 642-wanted-in-not-queued */
+ 		collect = FALSE;	/* don't pmap_collect */
+ 		break;
+ 

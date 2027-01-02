@@ -1,7 +1,7 @@
 Kind: ablation
 Issue: #1025
 Over: 1025-widen-restart-preempted.patch
-Takes out: ca80a12d -- halt_all_cpus() leaves interrupts on after the stop, and the thread that restarts the machine can be preempted there: the widen's callout wakes the restarting processor's softclock, which takes the processor, and thread_setrun() hands the restarting thread to a stopped processor the scheduler still lists as idle, where nothing runs it.  The machine is never restarted, and the harness must say that nothing arrived; with the stub on (-s), the boot it cuts short is walked first, and the walk names the processor holding the restarting thread
+Takes out: ca80a12d -- halt_all_cpus() leaves interrupts on after the stop, and the thread that restarts the machine can be preempted there: the widen's callout wakes the restarting processor's softclock, which takes the processor, and thread_setrun() hands the restarting thread to a stopped processor the scheduler still lists as idle, where nothing runs it.  The machine is never restarted, and the harness must say that nothing arrived; where a processor takes the thread all the same and the machine restarts, as in one boot of four on OMEGA (31/12), the kernel has said that halt_all_cpus() asked which processor it was on where it could still move (#626); with the stub on (-s), the boot it cuts short is walked first, and the walk names the processor holding the restarting thread
 Script: scripts/run-x86_64.sh
 Script: --entry
 Script: 52
@@ -10,6 +10,7 @@ Script: -smp
 Script: 4
 Script: -s
 Expect: FAILED: NOTHING ARRIVED for [0-9]+s
+Expect: cpu_number\(\) read where the thread can still move to another processor -- WRONG, at halt_all_cpus
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/model.c b/uros/src/mach_kernel/x86_64/cpu/model.c
 index 3d947196c..033168935 100644

@@ -7,10 +7,10 @@ Expect: quiet_census: the panel painted [0-9]+ times so far, [0-9]+ with interru
 Expect: fewer than half the ticks the window holds, the clock stopped
 
 diff --git a/uros/src/mach_kernel/x86_64/time/clock_event.c b/uros/src/mach_kernel/x86_64/time/clock_event.c
-index 428738791..9df321394 100644
+index b68e1272c..b86c0ba6f 100644
 --- a/uros/src/mach_kernel/x86_64/time/clock_event.c
 +++ b/uros/src/mach_kernel/x86_64/time/clock_event.c
-@@ -1904,6 +1904,11 @@ clock_event_tick(struct trap_frame *frame)
+@@ -2058,6 +2058,11 @@ clock_event_tick(struct trap_frame *frame)
  	 * hands over the whole ring, and what is queued with no flush after it
  	 * goes with the next writer or an idle processor's drain.
  	 */
@@ -20,5 +20,5 @@ index 428738791..9df321394 100644
 +		cons_drain();	/* 1147-tick-drains-again */
 +	}
  
- 	if (cpu < NCPUS)
+ 	if (cpu < NCPUS) {
  		tick_count[cpu]++;

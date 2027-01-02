@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #456, #1122
+Takes out: the count that pmap_free() writes in a slot of the boot's pool, once the pmaps have a zone -- an address space made before that and destroyed after keeps its slot, not given back to anybody.  The kernel said that it had gone back to the pool all the same: it worked the answer out before the slot had gone anywhere.
+Run: --entry 14 300 -smp 2
+Expect: pmap: a space made before the zone and freed once it was open never went back to the pool that it came from -- WRONG
+Note: a slot given to the zone instead does not come as far as that line: zfree() finds that it is none of the zone's and stops the machine.  And with no slot given back at any time the pool is empty before the zone is there, which the boot says by itself.
+
+diff --git a/uros/src/mach_kernel/x86_64/pmap/pmap.c b/uros/src/mach_kernel/x86_64/pmap/pmap.c
+index 0731be0d6..4e2377142 100644
+--- a/uros/src/mach_kernel/x86_64/pmap/pmap.c
++++ b/uros/src/mach_kernel/x86_64/pmap/pmap.c
+@@ -450,7 +450,8 @@ static void pmap_free(pmap_t pmap)
+ 	 * frees a pmap it never finished, with whatever the slot had.
+ 	 */
+ 	if (pmap_from_pool(pmap)) {
+-		pmap->ref_count = 0;
++		if (pmap_zone == ZONE_NULL)	/* 456-pool-slot-not-given-back */
++			pmap->ref_count = 0;
+ 		pmap_pool_frees++;
+ 		return;
+ 	}

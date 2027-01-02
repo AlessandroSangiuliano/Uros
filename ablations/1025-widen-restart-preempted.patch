@@ -5,18 +5,18 @@ Run: --entry 52 300 -smp 4
 Premise: #1025 widen: a callout of cpu [0-9]+ falls due after the stop, and the restart waits 50 ms
 
 diff --git a/uros/src/mach_kernel/x86_64/cpu/model.c b/uros/src/mach_kernel/x86_64/cpu/model.c
-index d62a513b3..1c3859e48 100644
+index af370a536..97d879949 100644
 --- a/uros/src/mach_kernel/x86_64/cpu/model.c
 +++ b/uros/src/mach_kernel/x86_64/cpu/model.c
-@@ -29,6 +29,7 @@
- #include <kern/boot_modules.h>
+@@ -30,6 +30,7 @@
  #include <cpu/reset.h>		/* #373: halt_all_cpus(TRUE) */
  #include <boot/bootarg.h>	/* #373: -b */
+ #include <time/clock_event.h>	/* #1122: whose clock stopped, at the halt */
 +#include <kern/callout.h>	/* 1025-widen-restart-preempted */
  
  /*
   * How much physical memory this machine has, in bytes.
-@@ -264,6 +265,15 @@ halt_all_cpus_then_reset(void)
+@@ -265,6 +266,15 @@ halt_all_cpus_then_reset(void)
  	reset_machine();
  }
  
@@ -32,7 +32,7 @@ index d62a513b3..1c3859e48 100644
  /*
   * Stop the machine, or restart it.
   *
-@@ -329,6 +339,19 @@ halt_all_cpus(boolean_t reboot)
+@@ -336,6 +346,19 @@ halt_all_cpus(boolean_t reboot)
  	 * consumed by nobody.
  	 */
  	ipi_halt_others();

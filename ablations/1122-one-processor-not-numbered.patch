@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1122
+Takes out: the last processor of the firmware's list, which the kernel leaves out as it numbers them and says nothing of: to every line of the boot it is a machine of three.  The kernel cannot say so, whose list it is; the harness, which asks qemu's monitor for the board's, must (scripts/cpus-online.sh).
+Run: --entry 14 900 -smp 4
+Expect: FAILED: the kernel has 3 of the 4 processors qemu put on the board \(#1122\)
+
+diff --git a/uros/src/mach_kernel/x86_64/cpu/smp.c b/uros/src/mach_kernel/x86_64/cpu/smp.c
+index 10f901566..fce5bc7af 100644
+--- a/uros/src/mach_kernel/x86_64/cpu/smp.c
++++ b/uros/src/mach_kernel/x86_64/cpu/smp.c
+@@ -53,7 +53,8 @@ unsigned smp_number_cpus(void)
+ {
+ 	unsigned left_out = 0;
+ 
+-	for (unsigned i = 0; i < acpi_cpu_count(); i++) {
++	/* 1122-one-processor-not-numbered: the list's last is not looked at */
++	for (unsigned i = 0; i + 1 < acpi_cpu_count(); i++) {
+ 		uint32_t id = acpi_cpu(i)->apic_id;
+ 
+ 		if (id == smp_cpu_apic[0])

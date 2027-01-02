@@ -156,6 +156,15 @@ census_test(void)
 	ending = ncpu >= 2;
 
 	me = thread_bind_here();
+	if (ending)
+		printf("census_test: starting: %u threads asleep, woken now "
+		       "while processor %d walks the census, and %u asleep on "
+		       "a mutex it holds (#657, #1066)\n",
+		       CENSUS_TEST_VICTIMS, me, CENSUS_TEST_SLEEPERS);
+	else
+		printf("census_test: starting: processor %d, the only one, "
+		       "walks the census with %u threads asleep on a mutex it "
+		       "holds (#1066)\n", me, CENSUS_TEST_SLEEPERS);
 	mutex_init(&census_test_mutex, ETAP_NO_TRACE);
 	mutex_lock(&census_test_mutex);
 	for (i = 0; i < CENSUS_TEST_SLEEPERS; i++) {
@@ -181,9 +190,10 @@ census_test(void)
 	       census_test_asleep(sleeper, CENSUS_TEST_SLEEPERS) <
 	       CENSUS_TEST_SLEEPERS) {
 		if (hz != 0 && rdtsc() - t0 >= hz * CENSUS_TEST_WAIT_S) {
-			printf("census_test: NOT ASKED — %u of %d victims and "
-			       "%d of %u sleepers asleep after %u s (#657, "
-			       "#1066)\n", census_test_waiting, i,
+			printf("census_test: WRONG — %u of %d victims and %d "
+			       "of %u sleepers asleep after %u s: a thread "
+			       "that was made never ran (#657, #1066, #1122)\n",
+			       census_test_waiting, i,
 			       census_test_asleep(sleeper, CENSUS_TEST_SLEEPERS),
 			       CENSUS_TEST_SLEEPERS, CENSUS_TEST_WAIT_S);
 			thread_wakeup((event_t) &census_test_event);
@@ -198,15 +208,6 @@ census_test(void)
 		return;
 	}
 
-	if (ending)
-		printf("census_test: starting: %u threads asleep, woken now while "
-		       "processor %d walks the census, and %u asleep on a mutex "
-		       "it holds (#657, #1066)\n", CENSUS_TEST_VICTIMS, me,
-		       CENSUS_TEST_SLEEPERS);
-	else
-		printf("census_test: starting: processor %d, the only one, walks "
-		       "the census with %u threads asleep on a mutex it holds "
-		       "(#1066)\n", me, CENSUS_TEST_SLEEPERS);
 	if (ending)
 		thread_wakeup((event_t) &census_test_event);
 	n = quiet_census_walk(&had, &unreadable, &census_test_mutex, &watched);

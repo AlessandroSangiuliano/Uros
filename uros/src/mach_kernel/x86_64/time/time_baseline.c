@@ -45,6 +45,10 @@
  * WRONG for one whose tick was not delivered once: nothing counts its
  * deliveries, or its clock stopped.
  *
+ * The ticks that found it running something are no part of that (#1122): beside
+ * a processor that OMEGA's host held for 424 ms a thread ran here for 44 ticks
+ * of the window, and they were taken for an idle one's.
+ *
  * And what host_processor_info() says of the same window (#1026): each
  * processor's time by what it did, idle or not, in ticks, which has to be the
  * window's length whether its ticks came or not.  Off it by TB_LOAD_OFF at
@@ -178,6 +182,19 @@ tb_count(unsigned cpu)
 		    i + T_EXTERNAL_FIRST) - tb_woken[cpu][i];
 }
 
+/* The ticks of the window that found processor `cpu' running something. */
+static natural_t
+tb_busy(unsigned cpu)
+{
+	natural_t	busy = 0;
+	int		state;
+
+	for (state = 0; state < CPU_STATE_MAX; state++)
+		if (state != CPU_STATE_IDLE)
+			busy += tb_load[cpu][state];
+	return busy;
+}
+
 /*
  * What the load says of the window, in ticks.  In the log alone, where it says
  * nothing is wrong (#920).
@@ -185,12 +202,10 @@ tb_count(unsigned cpu)
 static void
 tb_load_say(unsigned cpu, uint64_t ticks)
 {
-	natural_t	idle = tb_load[cpu][CPU_STATE_IDLE], busy = 0;
-	int		state, wrong;
+	natural_t	idle = tb_load[cpu][CPU_STATE_IDLE];
+	natural_t	busy = tb_busy(cpu);
+	int		wrong;
 
-	for (state = 0; state < CPU_STATE_MAX; state++)
-		if (state != CPU_STATE_IDLE)
-			busy += tb_load[cpu][state];
 	wrong = idle + busy + TB_LOAD_OFF < ticks ||
 		idle + busy > ticks + TB_LOAD_OFF;
 	printf_log_only_if(!wrong, "time: cpu %u, the window by "
@@ -321,7 +336,7 @@ tb_idle_window(uint64_t rate)
 		}
 		if (kept && ticks == 0)
 			put_s(&l, " -- WRONG, its own tick never came");
-		else if (!kept && ticks > TB_TICKS +
+		else if (!kept && ticks > tb_busy(cpu) + TB_TICKS +
 			 2 * (total > ticks ? total - ticks : 0))
 			put_s(&l, " -- WRONG, it ticks with nothing to run "
 				  "(#1026)");

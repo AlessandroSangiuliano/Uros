@@ -230,6 +230,15 @@ static void ipi_wait_for_acks(uint64_t who, unsigned targets)
  */
 static uint64_t call_entries[SMP_MAX_CPUS];
 
+/*
+ * #1122: and what each has sent to another by name, counted beside the send by
+ * the one that sends, on a line of its own.
+ */
+static struct ipi_sends {
+	uint64_t	asts;
+	uint64_t	calls;
+} __attribute__((aligned(64))) ipi_sends[SMP_MAX_CPUS];
+
 static void ipi_call_handler(struct trap_frame *frame)
 {
 	unsigned me = (unsigned) cpu_number();
@@ -273,6 +282,16 @@ uint64_t ipi_calls_served(unsigned cpu)
 uint64_t ipi_call_interrupts(unsigned cpu)
 {
 	return cpu < SMP_MAX_CPUS ? atomic_load64(&call_entries[cpu]) : 0;
+}
+
+uint64_t ipi_asts_sent(unsigned cpu)
+{
+	return cpu < SMP_MAX_CPUS ? atomic_load64(&ipi_sends[cpu].asts) : 0;
+}
+
+uint64_t ipi_calls_sent(unsigned cpu)
+{
+	return cpu < SMP_MAX_CPUS ? atomic_load64(&ipi_sends[cpu].calls) : 0;
 }
 
 void ipi_call_answer_here(void)
@@ -435,6 +454,7 @@ static void ipi_call_targets(uint64_t mask, void (*fn)(void *), void *arg)
 				continue;
 			/* The mask is by number, the hardware by id (#663). */
 			lapic_send_ipi(cpu_to_apic(id), IPI_VECTOR_CALL);
+			ipi_sends[cpu_number()].calls++;	/* #1122 */
 		}
 
 	ipi_wait_for_acks(mask, targets);
@@ -520,6 +540,11 @@ static void ipi_ast_handler(struct trap_frame *frame)
 void ipi_ast_check(unsigned cpu)
 {
 	lapic_send_ipi(cpu_to_apic(cpu), IPI_VECTOR_AST);
+
+	/* #1122: a caller may be moved meanwhile, as the boot's thread may. */
+	disable_preemption();
+	ipi_sends[cpu_number()].asts++;
+	enable_preemption();
 }
 
 void ipi_ast_counts(unsigned cpu, uint64_t *entries, uint64_t *replays)

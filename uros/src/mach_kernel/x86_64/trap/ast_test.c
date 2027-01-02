@@ -53,6 +53,21 @@
  * deliberate: the failure is the kernel stopping, and a test that caught it
  * politely would be testing something else.  The harness greps for the
  * assertion, which is how the unfixed kernel is scored.
+ *
+ * ── And the same AST with no wait outstanding (#1122) ─────────────────
+ *
+ * Since #490 assert_wait() raises the preemption level until the thread blocks,
+ * and a return to ring 0 above level zero looks at no AST at all.  So the
+ * window above has had two guards ever since, and the one that this file is
+ * about, which ASTs such a return may take, was asked by nothing.  Each round
+ * opens a second window, at level zero, where only that one holds: AST_APC has
+ * to be pending still at its end, and is gone if a return took it.  A return
+ * that takes it with interrupts off, as they are there, does not come so far:
+ * the kernel stops at the first, since what an APC runs may sleep (#1212).
+ *
+ * Both windows are judged, in every round, by what they held: an interrupt that
+ * came and returned inside, and in the first the wait outstanding to the end.
+ * One round's was printed, and none was judged.
  */
 
 #include <kern/ast.h>
@@ -68,6 +83,7 @@
 
 #include <cpu/regs.h>
 #include <cpu/spl.h>
+#include <time/clock_event.h>		/* clock_event_interrupts */
 #include <time/tsc.h>
 #include <trap/ast_test.h>
 
@@ -86,16 +102,49 @@ static volatile int	ast_probe_rounds;
 static volatile int	ast_probe_window_done;
 static volatile int	ast_probe_slot = -1;
 
+/* #1122: what the windows of both kinds held, AT_WAIT with a wait asserted. */
+#define	AT_WAIT		0
+#define	AT_ZERO		1
+
+static struct {
+	int	met;		/* an interrupt came and went inside */
+	int	taken;		/* and AST_APC was gone at the end */
+	int	cleared;	/* AT_WAIT: the wait was, and nothing asked */
+} ast_probe_held[2];
+
+/* Spin for `cycles', interrupts on, and note what came of AST_APC. */
+static void
+ast_probe_window(int at, int cpu, uint64_t cycles)
+{
+	uint64_t	came = clock_event_interrupts(cpu), t0 = rdtsc();
+
+	while (rdtsc() - t0 < cycles)
+		cpu_pause();
+	if (at == AT_WAIT &&
+	    current_thread()->wait_event != (event_t) &ast_probe_event)
+		ast_probe_held[at].cleared++;
+	else if ((current_thread()->ast & AST_APC) == 0)
+		ast_probe_held[at].taken++;
+	else if (clock_event_interrupts(cpu) != came)
+		ast_probe_held[at].met++;
+}
+
 static void
 ast_probe_body(void)
 {
-	uint64_t	window = tsc_hz() / 20;		/* ~50 ms: several ticks */
+	uint64_t	window = tsc_hz() / 40;		/* 25 ms: two ticks */
+	int		cpu = current_processor()->slot_num;	/* its own */
 
-	ast_probe_slot = current_processor()->slot_num;
+	ast_probe_slot = cpu;
 
 	for (;;) {
 		spl_t		s;
-		uint64_t	t0;
+
+		s = splsched();
+		thread_ast_set(current_thread(), AST_APC);
+		ast_propagate(current_thread(), cpu);
+		splx(s);
+		ast_probe_window(AT_ZERO, cpu, window);
 
 		/*
 		 * ⚠️ Both halves under splsched, because that is what the AST
@@ -131,20 +180,7 @@ ast_probe_body(void)
 		 * -- the APC had been taken and there had been nothing left for
 		 * it to violate.  The handshake is what makes the window real.
 		 */
-		t0 = rdtsc();
-		while (rdtsc() - t0 < window)
-			cpu_pause();
-
-		if (ast_probe_rounds == 0)
-			printf("ast_test: the window held for %s: its ast=0x%x "
-			       "need_ast=0x%x wait_event=%p\n",
-			       current_thread()->wait_event == (event_t) 0
-			       ? "NOTHING — WRONG, the wait was cleared and this "
-				 "test proves nothing (#463)" : "its whole length",
-			       (unsigned) current_thread()->ast,
-			       (unsigned) need_ast[cpu_number()],
-			       current_thread()->wait_event);
-
+		ast_probe_window(AT_WAIT, cpu, window);
 		ast_probe_window_done++;
 
 		thread_block();
@@ -272,8 +308,30 @@ kernel_ast_test_body(int me)
 		return;
 	}
 
-	printf("ast_test: PASS — %d rounds with AST_APC pending across an "
-	       "outstanding assert_wait, on processor %d: a kernel-mode trap "
-	       "return deferred it instead of running the handler (#463)\n",
-	       ast_probe_rounds, ast_probe_slot);
+	if (ast_probe_held[AT_WAIT].cleared != 0)
+		printf("ast_test: WRONG — in %d of %d rounds the wait was over "
+		       "before its window was: something woke the probe, and "
+		       "they asked nothing (#463)\n",
+		       ast_probe_held[AT_WAIT].cleared, AST_PROBE_ROUNDS);
+	else if (ast_probe_held[AT_WAIT].taken + ast_probe_held[AT_ZERO].taken)
+		printf("ast_test: WRONG — a return to ring 0 took AST_APC, "
+		       "which is work for the way back to ring 3: in %d of %d "
+		       "windows with a wait outstanding, and in %d at "
+		       "preemption level zero (#463)\n",
+		       ast_probe_held[AT_WAIT].taken,
+		       AST_PROBE_ROUNDS, ast_probe_held[AT_ZERO].taken);
+	else if (ast_probe_held[AT_WAIT].met == 0 ||
+		 ast_probe_held[AT_ZERO].met == 0)
+		printf("ast_test: NOT ASKED — no interrupt of processor %d's "
+		       "timer came in any of the %d windows %s (#463, #1122)\n",
+		       ast_probe_slot, AST_PROBE_ROUNDS,
+		       ast_probe_held[AT_WAIT].met == 0 ?
+		       "with a wait outstanding" : "at preemption level zero");
+	else
+		printf("ast_test: PASS — AST_APC was still pending after an "
+		       "interrupt's return to ring 0 on processor %d in %d of "
+		       "%d windows with a wait outstanding, and in %d at "
+		       "preemption level zero (#463)\n", ast_probe_slot,
+		       ast_probe_held[AT_WAIT].met, AST_PROBE_ROUNDS,
+		       ast_probe_held[AT_ZERO].met);
 }

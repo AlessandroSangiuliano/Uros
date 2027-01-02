@@ -60,6 +60,7 @@
 #include <kern/time_out.h>
 #include <kern/zalloc.h>
 
+#include <cpu/bound_thread.h>
 #include <cpu/regs.h>			/* cpu_pause */
 #include <time/timer_ref_test.h>
 
@@ -253,30 +254,32 @@ timer_ref_test(void)
 	thread_bind(self, cpu_to_processor(r));
 	thread_block();	/* runs next where it is bound */
 	if (cpu_number() != r) {
-		printf("timer_ref_test: NOT ASKED — bound to processor %d, it "
-		       "runs on %d (#787)\n", r, cpu_number());
+		printf("timer_ref_test: WRONG — bound to processor %d, it runs "
+		       "on %d (#787)\n", r, cpu_number());
 		thread_bind(self, PROCESSOR_NULL);
 		return;
 	}
 
-	/* #1025: X, a third processor, kept busy for the first sleepers. */
-	timer_ref_test_x = -1;
-	timer_ref_test_busy = 0;
-	timer_ref_test_busy_stop = 0;
-	if (x >= 0) {
-		timer_ref_test_x = x;
-		if (kernel_thread(kernel_task, timer_ref_test_spinner,
-				  (char *) 0) == THREAD_NULL ||
-		    !timer_ref_test_wait(&timer_ref_test_busy))
-			timer_ref_test_x = -1;
-	}
-
-	zone_before = thread_zone->count;
 	printf("timer_ref_test: starting: %u sleepers park with a two-tick "
 	       "timeout, and processor %d holds each one's lock until the "
 	       "master's tick has fired the timer, then cancels it and wakes "
 	       "the sleeper as thread_go() does (#787)\n",
 	       TIMER_REF_TEST_ROUNDS, r);
+
+	/* #1025: X, a third processor, kept busy for the first sleepers. */
+	timer_ref_test_x = x;
+	timer_ref_test_busy = 0;
+	timer_ref_test_busy_stop = 0;
+	if (x >= 0 &&
+	    (kernel_thread(kernel_task, timer_ref_test_spinner, (char *) 0) ==
+							THREAD_NULL ||
+	     !bound_thread_ran("timer_ref_test", "a spinner", x,
+			       &timer_ref_test_busy))) {
+		timer_ref_test_busy_stop = 1;
+		thread_bind(self, PROCESSOR_NULL);
+		return;
+	}
+	zone_before = thread_zone->count;
 
 	for (n = 0; n < TIMER_REF_TEST_ROUNDS; n++) {
 		timer_ref_test_round = n;

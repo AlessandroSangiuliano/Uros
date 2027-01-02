@@ -1158,6 +1158,8 @@ quiet_backstop_so_far(int periodic)
  * processor's timer has come, which a second after its deadline calls lost.
  * Built into one line of its own and printed with one call, as the
  * deferrals' is, and for the same reason (#1161).
+ *
+ * #1122: and the ticks that never came, in a line that clock_event.c makes.
  */
 static void
 quiet_timer_losses_so_far(int periodic)
@@ -1194,6 +1196,23 @@ quiet_timer_losses_so_far(int periodic)
 	put_u(&l, latest_cpu);
 	put_s(&l, "'s (#1061)");
 	printf_log_only_if(periodic, "%s\n", l.b);
+	clock_event_missing_so_far("quiet_census: ", periodic);
+}
+
+/*
+ * #615: whether the scheduler ever queued a bound thread on a run queue not its
+ * own processor's, where another processor may take it -- silent at zero;
+ * ablations/615-displaced-to-set.patch is how it is seen to speak.  In each
+ * periodic report too, since most boots never reach the census (#1122).
+ */
+static void
+quiet_displaced_so_far(void)
+{
+	if (sched_bound_displaced != 0)
+		printf("quiet_census: the scheduler queued %u bound thread(s) "
+		       "on a run queue not their processor's, the last bound "
+		       "to processor %d -- WRONG (#615)\n",
+		       sched_bound_displaced, sched_bound_displaced_slot);
 }
 
 static void
@@ -1323,6 +1342,7 @@ quiet_report(void)
 		quiet_fpu_areas_so_far(1);
 		break;
 	case 5:
+		quiet_displaced_so_far();
 		quiet_handoff_so_far(1);
 		break;
 	case 6:
@@ -1401,21 +1421,7 @@ quiet_census_locked_piece(void)
 		quiet_fpu_areas_so_far(0);
 		break;
 	case CENSUS_HANDOFF:
-		/*
-		 * #615: whether the scheduler ever queued a bound thread on a
-		 * run queue not its own processor's, where another processor
-		 * may take it -- said by every boot that reaches the census,
-		 * not only by the bench whose worker caught it.  Silent at
-		 * zero; ablations/615-displaced-to-set.patch is how it is seen
-		 * to speak.
-		 */
-		if (sched_bound_displaced != 0)
-			printf("quiet_census: the scheduler queued %u bound "
-			       "thread(s) on a run queue not their "
-			       "processor's, the last bound to processor %d -- "
-			       "WRONG (#615)\n",
-			       sched_bound_displaced,
-			       sched_bound_displaced_slot);
+		quiet_displaced_so_far();
 		quiet_handoff_so_far(0);
 		break;
 	case CENSUS_DEFERRALS:

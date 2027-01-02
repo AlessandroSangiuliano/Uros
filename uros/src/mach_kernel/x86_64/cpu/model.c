@@ -29,6 +29,7 @@
 #include <kern/boot_modules.h>
 #include <cpu/reset.h>		/* #373: halt_all_cpus(TRUE) */
 #include <boot/bootarg.h>	/* #373: -b */
+#include <time/clock_event.h>	/* #1122: whose clock stopped, at the halt */
 
 /*
  * How much physical memory this machine has, in bytes.
@@ -277,6 +278,12 @@ halt_all_cpus_then_reset(void)
 void
 halt_all_cpus(boolean_t reboot)
 {
+	/*
+	 * #1122: whose clock has stopped, for a boot that ends here with a
+	 * window of the tick's still open: judged while every processor ticks.
+	 */
+	clock_event_missing_so_far("clock_event: at the halt, ", 0);
+
 	/*
 	 * Before the others are stopped (#567): a processor that is stopped
 	 * while the console still buffers is a processor that will not come
