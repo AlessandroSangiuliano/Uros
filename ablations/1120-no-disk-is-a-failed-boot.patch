@@ -8,15 +8,20 @@ Expect: lifecycle: toolsdisk run-x86_64\.sh: .* -- WRONG
 Note: nothing is booted, in either arm: make-disk-x86_64.sh refuses the disk, UROS_GRUB_I386_PC naming no GRUB.
 
 diff --git a/scripts/run-x86_64.sh b/scripts/run-x86_64.sh
-index ad7ff6468..ed2af3737 100755
+index 60b03eb81..ffd2d8cef 100755
 --- a/scripts/run-x86_64.sh
 +++ b/scripts/run-x86_64.sh
-@@ -2824,12 +2824,12 @@ if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
+@@ -2859,7 +2859,7 @@ if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
  		exit 2
  	fi
  	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img" \
 -		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
 +		"$REPO/scripts/make-disk-x86_64.sh" >&2
+ 	AHCI_DISK2=$DISKDIR/disk-another-boots.img
+ 	python3 "$REPO/scripts/disk_image.py" first-partition \
+ 		"$UROS_X86_64_AHCI2_IMAGE" "$DISKDIR/another-boots.part" &&
+@@ -2874,9 +2874,9 @@ if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
+ 	     "the first partition of $UROS_X86_64_AHCI2_IMAGE (#498, #966)" >&2
  elif [ -n "$SLOT" ]; then
  	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img $DISKDIR/disk-x86_64-ahci2.img" \
 -		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks

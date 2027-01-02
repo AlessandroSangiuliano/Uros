@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #968
+Takes out: 2 MiB of what an AHCI disk says that it holds: the table on it gives away more than that, and the partition that ends past it is not served
+Run: --entry 14 600 -smp 4
+Expect: disk_test: \[1\] .* the last of which ends at [0-9]+ -- WRONG
+
+diff --git a/uros/src/servers/chora/ahci/ahci_ports.c b/uros/src/servers/chora/ahci/ahci_ports.c
+index 910bb7205..670e61a6f 100644
+--- a/uros/src/servers/chora/ahci/ahci_ports.c
++++ b/uros/src/servers/chora/ahci/ahci_ports.c
+@@ -429,6 +429,9 @@ port_identify(struct ahci_port *p)
+ 			     | (uint64_t)id[ATA_ID_LBA48_CAP + 1] << 16
+ 			     | (uint64_t)id[ATA_ID_LBA48_CAP + 2] << 32
+ 			     | (uint64_t)id[ATA_ID_LBA48_CAP + 3] << 48;
++	/* ablations/968-disk-said-shorter.patch */
++	if (p->sectors > 4096)
++		p->sectors -= 4096;
+ 	if (p->sectors == 0 || p->sector_bytes < 512 ||
+ 	    p->sector_bytes > AHCI_PAGE) {
+ 		driver_log(h->d, "port %u: \"%s\" has no 48-bit addresses, or "

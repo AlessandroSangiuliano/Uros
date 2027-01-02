@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #968
+Takes out: the driver's look at who has a volume to write: the partition that the boot's log is written on is opened to be written a second time
+Accel: tcg,kvm
+Script: scripts/boot-log-disk-x86_64.sh
+Script: 240
+Expect: disk_test: \[6\] .* -- WRONG
+Note: 967-two-writers is the same of volume_test's disks.
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..5363480fc 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -888,8 +888,7 @@ nobody_writes(const struct volume *v)
+ 		if (w->disk == v->disk && grant_holds(w->grant) != KERN_SUCCESS)
+ 			window_end(w);
+ 	}
+-	if (one_writes(windows, v->disk, v->first, v->blocks))
+-		return D_ALREADY_OPEN;
++	/* ablations/968-log-had-by-two.patch */
+ 	if (one_writes(ending, v->disk, v->first, v->blocks)) {
+ 		not_yet = v->disk;
+ 		return MIG_NO_REPLY;

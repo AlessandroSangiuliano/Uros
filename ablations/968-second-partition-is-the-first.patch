@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #968
+Takes out: which partition of a disk is opened: of any but the first, who opens it is given as many blocks from where the first begins
+Run: --entry 14 600 -smp 4
+Expect: disk_test: \[3\] of [0-9]+ places that begin with anything, [1-9][0-9]* begin as another does -- WRONG
+Note: [2] says it too, by the bytes that the disk has there.
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..0914c949f 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -989,7 +989,8 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 	if (kr == KERN_SUCCESS && (ops & CAP_OP_BLK_WRITE))
+ 		kr = nobody_writes(v);
+ 	if (kr == KERN_SUCCESS)
+-		kr = window_make(v, g, v->first, v->blocks, ops, 0, &w);
++		/* ablations/968-second-partition-is-the-first.patch */
++		kr = window_make(v, g, v->number > 1 ? 2048 : v->first, v->blocks, ops, 0, &w);
+ 	if (kr != KERN_SUCCESS) {
+ 		free(g);
+ 		return kr;

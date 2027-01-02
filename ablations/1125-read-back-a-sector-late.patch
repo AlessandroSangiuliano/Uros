@@ -1,20 +1,23 @@
 Kind: ablation
 Issue: #1125
-Takes out: a sector of where the block server's read-back looks for a partition's file system -- it finds none, and what it asks of one is asked of nobody
+Takes out: a sector of where disk_test looks for a partition's file system -- it finds none, and what it asks of one is asked of nobody
 Run: --entry 14 600 -smp 4
-Expect: FAILED: the block server found 0 of the 4 ext2 file systems on the board's disks \(#1125\)
-Note: the harness's own verdict, in the boot's .out.  The server cannot tell a partition with no file system from one that it reads in the wrong place, and said "5 of 5" of both until #1125.
+Expect: FAILED: disk_test found 0 of the 4 ext2 file systems on the board's disks \(#1125\)
+Note: the harness's own verdict, in the boot's .out.  disk_test cannot tell a partition with no file system from one that it reads in the wrong place, and passes all its arms over both.  It was the block server's read-back until x86-64 had it no more (#968); on i386 it is so still.
 
-diff --git a/uros/src/servers/block_device_server/block_device.c b/uros/src/servers/block_device_server/block_device.c
-index f3fd1a0d4..928241b99 100644
---- a/uros/src/servers/block_device_server/block_device.c
-+++ b/uros/src/servers/block_device_server/block_device.c
-@@ -2702,7 +2702,7 @@ blk_readback_one(struct blk_partition *part)
- 	 * is exercised rather than only its LBA.
- 	 */
- 	if (ctrl->ops->read_sectors(ctrl->priv, part->disk_index,
--				    part->start_lba, 8, &fs, &fs_size) < 0
-+				    part->start_lba + 1u, 8, &fs, &fs_size) < 0
- 	    || fs_size < 4096u) {
- 		printf("blk: read-back self-test WRONG — the read of LBA %u "
- 		       "on %s failed\n", (unsigned)part->start_lba,
+diff --git a/uros/src/tests/disk_test/disk_test.c b/uros/src/tests/disk_test/disk_test.c
+index 4d395e7da..b45572c3f 100644
+--- a/uros/src/tests/disk_test/disk_test.c
++++ b/uros/src/tests/disk_test/disk_test.c
+@@ -348,8 +348,9 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
+ 	unsigned int	i;
+ 
+ 	for (i = 0; i < SAME_TRIES; i++) {
+-		if (one(part, BLK_READ, 0, PAGE, 0) != KERN_SUCCESS ||
+-		    one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
++		/* ablations/1125-read-back-a-sector-late.patch */
++		if (one(part, BLK_READ, 1, PAGE, 0) != KERN_SUCCESS ||
++		    one(disk, BLK_READ, first + 1, PAGE, 0) != KERN_SUCCESS)
+ 			return 0;
+ 		if (memcmp(p, disk->b.va, PAGE) == 0)
+ 			return 1;

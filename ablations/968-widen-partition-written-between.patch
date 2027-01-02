@@ -1,0 +1,45 @@
+Kind: widen
+Issue: #968
+Holds open: the time between disk_test's two reads of what a partition begins with, by the partition's window and by the disk's, until somebody has written there: ext_server does, as it mounts a file system and as it syncs one
+Run: --entry 14 900 -smp 4
+Premise: disk_test: widen: what a partition begins with changed between the two reads, [0-9]+ ms after the first
+
+diff --git a/uros/src/tests/disk_test/disk_test.c b/uros/src/tests/disk_test/disk_test.c
+index 4d395e7da..cf77bd215 100644
+--- a/uros/src/tests/disk_test/disk_test.c
++++ b/uros/src/tests/disk_test/disk_test.c
+@@ -334,6 +334,7 @@ cost(const char *name, struct used *u, const struct blkq_about *about)
+ /* ---- a disk ---- */
+ 
+ #define SAME_TRIES	50
++static int64_t	widen_ms = 20000;	/* for the first partition that changes */
+ 
+ /*
+  * Whether a partition begins with what the disk has in its place; its page is left in its
+@@ -348,8 +349,24 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
+ 	unsigned int	i;
+ 
+ 	for (i = 0; i < SAME_TRIES; i++) {
+-		if (one(part, BLK_READ, 0, PAGE, 0) != KERN_SUCCESS ||
+-		    one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
++		if (one(part, BLK_READ, 0, PAGE, 0) != KERN_SUCCESS)
++			return 0;
++		/* ablations/968-widen-partition-written-between.patch */
++		if (i == 0 && widen_ms != 0) {
++			const int64_t	from = now_us();
++
++			while (one(part, BLK_READ, 0, PAGE, PAGE) == KERN_SUCCESS &&
++			       memcmp(p, p + PAGE, PAGE) == 0 &&
++			       now_us() - from < widen_ms * 1000)
++				rest(5);
++			if (memcmp(p, p + PAGE, PAGE) != 0) {
++				printf("disk_test: widen: what a partition begins with "
++				       "changed between the two reads, %lld ms after the "
++				       "first\n", (long long)(now_us() - from) / 1000);
++				widen_ms = 0;
++			}
++		}
++		if (one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
+ 			return 0;
+ 		if (memcmp(p, disk->b.va, PAGE) == 0)
+ 			return 1;

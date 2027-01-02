@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #968
+Over: 968-widen-partition-written-between.patch
+Takes out: the second read of a partition that is not what the disk has in its place: who has written there between disk_test's two reads makes a disk that is right WRONG
+Run: --entry 14 900 -smp 4
+Expect: disk_test: \[2\] .* -- WRONG
+
+diff --git a/uros/src/tests/disk_test/disk_test.c b/uros/src/tests/disk_test/disk_test.c
+index cf77bd215..1237eb267 100644
+--- a/uros/src/tests/disk_test/disk_test.c
++++ b/uros/src/tests/disk_test/disk_test.c
+@@ -368,7 +368,10 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
+ 		}
+ 		if (one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
+ 			return 0;
+-		if (memcmp(p, disk->b.va, PAGE) == 0)
++		/* ablations/968-partition-read-once.patch */
++		if (memcmp(p, disk->b.va, PAGE) != 0)
++			return 0;
++		if (i == 0)
+ 			return 1;
+ 		if (one(part, BLK_READ, 0, PAGE, PAGE) != KERN_SUCCESS ||
+ 		    memcmp(p, p + PAGE, PAGE) == 0)
