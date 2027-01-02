@@ -34,9 +34,8 @@ vfs_flipc_write_fastpath(vfs_fd_t fd, mach_port_t fs_port,
     return -1;                  /* always fall back to Mach */
 }
 
-int
+void
 vfs_flipc_wb_flush(vfs_fd_t fd)
 {
-    (void)fd;
-    return 0;                   /* nothing buffered without the fast-path */
+    (void)fd;                   /* nothing buffered without the fast-path */
 }

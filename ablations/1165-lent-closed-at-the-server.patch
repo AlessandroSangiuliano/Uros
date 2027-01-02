@@ -5,18 +5,18 @@ Run: --entry 14 300
 Expect: musl_test: \[57\] WRONG -- posix_spawn\(\)'s file actions: the caller's own descriptors were changed by the spawn
 
 diff --git a/uros/src/lib/libposix-uros/posix_fd.c b/uros/src/lib/libposix-uros/posix_fd.c
-index 286ca262e..ec4a90956 100644
+index 7f14ac809..2c50d6588 100644
 --- a/uros/src/lib/libposix-uros/posix_fd.c
 +++ b/uros/src/lib/libposix-uros/posix_fd.c
-@@ -269,9 +269,8 @@ static int pfd_unbind_locked(int fd, struct posix_ofd *gone)
- /* What a freed description leaves to do, with pfd_lock dropped. */
- static void ofd_release(const struct posix_ofd *gone)
+@@ -273,9 +273,8 @@ static int ofd_release(const struct posix_ofd *gone)
  {
+     int rc = 0;
+ 
 -    if (gone->kind == OFD_VFS && gone->lent)
--        vfs_forget(gone->vfd);          /* #1165: the parent holds it */
+-        rc = vfs_forget(gone->vfd);     /* #1165: the parent holds it */
 -    else if (gone->kind == OFD_VFS)
 +    /* 1165-lent-closed-at-the-server: a lent file closed at its server */
 +    if (gone->kind == OFD_VFS)
-         vfs_close(gone->vfd);
+         rc = vfs_close(gone->vfd);
      if (OFD_IS_PIPE(gone->kind))
          __uros_pipe_token_put(gone->token);     /* 0: not the end's last */

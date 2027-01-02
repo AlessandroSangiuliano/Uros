@@ -19,6 +19,9 @@
  *	xfile_test unkept PATH	the same as write's first steps, on a disk that
  *				does not empty its own cache when it is asked to:
  *				the sync says so (#965)
+ *	xfile_test large PATH	a file as large as one may be here, 4 GiB less a
+ *				byte, nearly all of it holes; and the writes that
+ *				would pass that, refused (#725)
  *
  * Both are in both bundles.  On an ordinary boot the reader finds nothing and
  * says NOT ASKED; the crossing is made by booting one target and then the
@@ -1405,6 +1408,110 @@ xf_unkept(const char *path)
 	}
 }
 
+/* `n' bytes put at `at' of the file, and a sync that says that they are kept. */
+static int
+xf_put(vfs_fd_t fd, int64_t at, const void *what, size_t n)
+{
+	return vfs_lseek(fd, at, VFS_SEEK_SET) == at &&
+	       vfs_write(fd, what, n) == (ssize_t)n && vfs_sync(fd) == 0;
+}
+
+static int
+xf_has(vfs_fd_t fd, int64_t at, const char *what)
+{
+	char	back[16];
+	size_t	n = strlen(what);
+
+	memset(back, 0, sizeof(back));
+	return vfs_lseek(fd, at, VFS_SEEK_SET) == at &&
+	       vfs_read(fd, back, n) == (ssize_t)n && memcmp(back, what, n) == 0;
+}
+
+/*
+ * A file's size has 32 bits here (#725).  A write that would end past them is refused, and
+ * leaves the file as it was: the size was kept cut, 4096 for 4 GiB and as much, and the
+ * write said that it had succeeded.
+ */
+static void
+xf_large(const char *path)
+{
+	const int64_t	most = 0xffffffffLL;
+	vfs_stat_t	st;
+	vfs_fd_t	fd;
+	int		first, last, past, across, far, now, next, after, closed;
+	uint64_t	size[2] = { 0, 0 };
+
+	if (vfs_open_rc(path, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, 0644, &fd)
+	    != KERN_SUCCESS) {
+		printf("%s: [1] WRONG — %s could not be created, on a mount that "
+		       "is there\n", tag, path);
+		failed++;
+		return;
+	}
+	first = xf_put(fd, 0, "first", 5);
+	last = xf_put(fd, most - 4, "last", 4);
+	if (vfs_fstat(fd, &st) == 0)
+		size[0] = st.st_size;
+	if (first && last && size[0] == (uint64_t)most &&
+	    xf_has(fd, most - 4, "last") && xf_has(fd, 0, "first")) {
+		printf("%s: [1] a file of 4 GiB less a byte has its first bytes and "
+		       "its last\n", tag);
+		passed++;
+	} else {
+		printf("%s: [1] WRONG — a file of 4 GiB less a byte: written %d and "
+		       "%d, of %llu bytes, and its ends do not read back\n", tag, first,
+		       last, (unsigned long long)size[0]);
+		failed++;
+	}
+
+	memset(buf, 'X', 4096);
+	past = xf_put(fd, most, buf, 1);
+	across = xf_put(fd, most - 2000, buf, 4096);
+	far = xf_put(fd, most + 4096, buf, 1);
+	if (vfs_fstat(fd, &st) == 0)
+		size[1] = st.st_size;
+	if (!past && !across && !far && size[1] == (uint64_t)most &&
+	    xf_has(fd, most - 4, "last") && xf_has(fd, 0, "first")) {
+		printf("%s: [2] a write past that, one across it and one far from it "
+		       "are refused, and the file is what it was\n", tag);
+		passed++;
+	} else {
+		printf("%s: [2] WRONG — past 4 GiB less a byte: a write from there %s, "
+		       "one across it %s, one far from it %s; the file has %llu bytes\n",
+		       tag, past ? "succeeds" : "is refused",
+		       across ? "succeeds" : "is refused", far ? "succeeds"
+		       : "is refused", (unsigned long long)size[1]);
+		failed++;
+	}
+
+	/*
+	 * A write is buffered in this task, and what becomes of it is known when it
+	 * goes to the server: whoever made it is told by the next write, once, or by
+	 * the close.  It was told to nobody (#728).  Where nothing is buffered it is
+	 * told by the write itself.
+	 */
+	(void)vfs_lseek(fd, most, VFS_SEEK_SET);
+	now = vfs_write(fd, buf, 1) == 1;
+	(void)vfs_lseek(fd, 0, VFS_SEEK_SET);
+	next = vfs_write(fd, "first", 5) == 5;
+	after = xf_put(fd, 0, "first", 5);
+	(void)vfs_lseek(fd, most, VFS_SEEK_SET);
+	last = vfs_write(fd, buf, 1) == 1;
+	closed = vfs_close(fd) == 0;
+	if (now != next && after && last != closed) {
+		printf("%s: [3] of a write that was not carried out the next one says so, "
+		       "once, and the close of the file\n", tag);
+		passed++;
+	} else {
+		printf("%s: [3] WRONG — of a write that was not carried out, itself: %s, "
+		       "the next: %s, the one after: %s; and of another, itself: %s, the "
+		       "close: %s\n", tag, now ? "done" : "failed", next ? "done"
+		       : "failed", after ? "done" : "failed", last ? "done" : "failed",
+		       closed ? "done" : "failed");
+		failed++;
+	}
+}
+
 static void
 xf_write(const char *path)
 {
@@ -1525,7 +1632,7 @@ main(int argc, char **argv)
 	mach_port_t	host, device, wired, paged, security;
 	char		dir[sizeof(netname_name_t)];
 	kern_return_t	kr;
-	int		writing, unkept;
+	int		writing, unkept, large;
 
 	kr = bootstrap_ports(bootstrap_port, &host, &device, &wired, &paged,
 			     &security);
@@ -1535,14 +1642,16 @@ main(int argc, char **argv)
 
 	writing = argc == 3 && strcmp(argv[1], "write") == 0;
 	unkept = argc == 3 && strcmp(argv[1], "unkept") == 0;
+	large = argc == 3 && strcmp(argv[1], "large") == 0;
 	if (argc != 3 ||
-	    (!writing && !unkept && strcmp(argv[1], "read") != 0)) {
+	    (!writing && !unkept && !large && strcmp(argv[1], "read") != 0)) {
 		printf("xfile_test: WRONG — started with %d argument(s); the "
 		       "line in bootstrap.conf must say `read PATH', "
-		       "`write PATH' or `unkept PATH'\n", argc - 1);
+		       "`write PATH', `unkept PATH' or `large PATH'\n", argc - 1);
 		return 1;
 	}
-	tag = writing ? "xfile_write" : unkept ? "xfile_unkept" : "xfile_read";
+	tag = writing ? "xfile_write" : unkept ? "xfile_unkept" :
+	      large ? "xfile_large" : "xfile_read";
 
 	printf("%s: started — %s %s, on %s (#498)\n", tag, argv[1], argv[2],
 	       XF_TARGET);
@@ -1561,6 +1670,8 @@ main(int argc, char **argv)
 		xf_write(argv[2]);
 	} else if (unkept) {
 		xf_unkept(argv[2]);
+	} else if (large) {
+		xf_large(argv[2]);
 	} else {
 		xf_read(argv[2]);
 	}

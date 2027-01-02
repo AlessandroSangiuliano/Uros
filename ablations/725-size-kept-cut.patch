@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #725
+Takes out: the refusal of a write that would end past the size that an inode has bits for: it is made, the size is kept without its upper half, and the write says that it has succeeded
+Expect: xfile_large: \[2\] WRONG
+Run: --queue-root large --entry 90 260 -smp 4
+
+diff --git a/uros/src/file_systems/ext2fs/ext2fs.c b/uros/src/file_systems/ext2fs/ext2fs.c
+index 56055b8ab..0cdd68ba9 100644
+--- a/uros/src/file_systems/ext2fs/ext2fs.c
++++ b/uros/src/file_systems/ext2fs/ext2fs.c
+@@ -4504,8 +4504,7 @@ ext2fs_write_file(
+ 		rc = FS_IS_DIRECTORY;
+ 	/* #725: the inode's size has 32 bits, and one past them was kept cut, by a
+ 	 * write that said that it had succeeded. */
+-	else if ((uint64_t)offset + size > EXT2_FILE_MOST)
+-		rc = FS_FILE_TOO_LARGE;
++	/* ablations/725-size-kept-cut.patch */
+ 	else
+ 		rc = write_file_locked(fp, offset, data, size);
+ 	vnode_mutex_unlock(fp);

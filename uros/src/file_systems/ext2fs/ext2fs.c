@@ -258,6 +258,36 @@ ext2_dev_read_overwrite(struct device *dev, recnum_t recnum,
 	return kr;
 }
 
+/* Where block `b' of the file system is on its device. */
+static inline recnum_t
+rec_of(const struct device *dev, const struct ext2_super_block *fs, daddr_t b)
+{
+	return ext2_recnum(b, EXT2_BLOCK_SIZE(fs), dev->rec_size);
+}
+
+/*
+ * #725: whether every block of the file system is on its device, and where a recnum_t can
+ * say.  How many it has its superblock says, and that was written for the device that it
+ * was made on: a partition made smaller since, or a copy cut short, has fewer.
+ */
+static int
+every_block_is_there(struct device *dev, const struct ext2_super_block *fs)
+{
+	const uint64_t	needs = (uint64_t)fs->s_blocks_count * EXT2_BLOCK_SIZE(fs)
+				/ dev->rec_size;
+	uint64_t	has = dev->blk != NULL ? blk_capacity_sectors(dev->blk) : 0;
+
+	/* With no block layer nobody says how large the device is, and a driver may
+	 * not know: what a recnum_t reaches is left. */
+	if (has == 0)
+		has = (uint64_t)1 << 32;
+	if (needs <= has)
+		return 1;
+	printf("ext2: the file system has %llu blocks of its device's, and there are %llu "
+	       "(#725)\n", (unsigned long long)needs, (unsigned long long)has);
+	return 0;
+}
+
 static inline int
 ext2_dev_has_batch(struct device *dev)
 {
@@ -979,8 +1009,7 @@ itable_read(struct ext2fs_file *fp, daddr_t disk_block, vm_size_t off,
 	}
 	if (!got) {
 		rc = ext2_dev_read(&fp->f_dev,
-				   (recnum_t) dbtorec(&fp->f_dev,
-					ext2_fsbtodb(fp->f_fs, disk_block)),
+				   rec_of(&fp->f_dev, fp->f_fs, disk_block),
 				   (int) EXT2_BLOCK_SIZE(fp->f_fs),
 				   (char **)&buf, &buf_size);
 		if (rc == KERN_SUCCESS) {
@@ -1338,8 +1367,7 @@ block_map_locked(
 	    }
 	    else {
 		rc = ext2_dev_read(&fp->f_dev,
-				 (recnum_t) dbtorec(&fp->f_dev,
-					    ext2_fsbtodb(fp->f_fs, ind_block_num)),
+				 rec_of(&fp->f_dev, fp->f_fs, ind_block_num),
 				 EXT2_BLOCK_SIZE(fp->f_fs),
 				 (char **)&data,
 				 &size);
@@ -1413,7 +1441,7 @@ ext2fs_move_blocks(struct device *dev, int write, struct page_cache_move *m,
 		k = n < EXT2_MOVED_AT_ONCE ? n : EXT2_MOVED_AT_ONCE;
 		for (i = 0; i < k; i++)
 			p[i] = (struct blk_piece){
-				(recnum_t)(m[i].block * (m[i].size / dev->rec_size)),
+				ext2_recnum(m[i].block, m[i].size, dev->rec_size),
 				m[i].data, m[i].size, KERN_FAILURE };
 		/* With no block layer it is the self-test's device, which answers
 		 * nothing. */
@@ -1443,7 +1471,8 @@ ext2_readahead(struct ext2fs_file *fp, daddr_t file_block,
 	       daddr_t disk_block)
 {
 	const int	block_size = EXT2_BLOCK_SIZE(fp->f_fs);
-	const daddr_t	end = (fp->f_ic->i_size + block_size - 1) / block_size;
+	const daddr_t	end = fp->f_ic->i_size / block_size
+			      + (fp->f_ic->i_size % block_size != 0);
 	daddr_t		blocks[PAGE_CACHE_AHEAD], db;
 	unsigned int	i, n = 0;
 
@@ -1553,9 +1582,7 @@ buf_read_file(
 			/* No cache, or no slot to give: our own, cached
 			 * nowhere */
 			rc = ext2_dev_read(&fp->f_dev,
-				     (recnum_t) dbtorec(&fp->f_dev,
-							ext2_fsbtodb(fs,
-								disk_block)),
+				     rec_of(&fp->f_dev, fs, disk_block),
 				     (int) block_size,
 				     (char **) &br->br_priv,
 				     &br->br_priv_size);
@@ -1604,17 +1631,14 @@ buf_read_file(
 			} else {
 				/* No slot to give: read uncached, keep none */
 				rc = ext2_dev_read_overwrite(&fp->f_dev,
-					(recnum_t) dbtorec(&fp->f_dev,
-						ext2_fsbtodb(fs, disk_block)),
+					rec_of(&fp->f_dev, fs, disk_block),
 					(int) block_size, *buf_p, size_p);
 				if (rc)
 					return (rc);
 			}
 		} else {
 			rc = ext2_dev_read_overwrite(&fp->f_dev,
-				     (recnum_t) dbtorec(&fp->f_dev,
-							ext2_fsbtodb(fs,
-								disk_block)),
+				     rec_of(&fp->f_dev, fs, disk_block),
 				     (int) block_size,
 				     *buf_p,
 				     size_p);
@@ -2124,8 +2148,6 @@ read_fs(
 	int			gd_count;
 	int			gd_blocks;
 	int			gd_size;
-	int			gd_location;
-	int			gd_sector;
 
 #ifdef	DEBUG
 	if(debug)
@@ -2234,6 +2256,15 @@ read_fs(
 #endif
 
 	/*
+	 * #725: a block that the device has not, or whose place there has no
+	 * number, would be taken for another one: neither is for a write to find.
+	 */
+	if (!every_block_is_there(dev, fs)) {
+		(void) vm_deallocate(mach_task_self(), buf, buf_size);
+		return (FS_INVALID_FS);
+	}
+
+	/*
 	 * Compute the groups informations
 	 */
 	gd_count = (fs->s_blocks_count - fs->s_first_data_block +
@@ -2241,14 +2272,12 @@ read_fs(
 	gd_blocks = (gd_count + EXT2_DESC_PER_BLOCK(fs) - 1) /
 		    EXT2_DESC_PER_BLOCK(fs);
 	gd_size = gd_blocks * EXT2_BLOCK_SIZE(fs);
-	gd_location = fs->s_first_data_block + 1;
-	gd_sector = (gd_location * EXT2_BLOCK_SIZE(fs)) / DEV_BSIZE;
 
 	/*
 	 * Read the groups descriptors
 	 */
 	error = ext2_dev_read(dev,
-			    (recnum_t) dbtorec(dev, gd_sector), gd_size,
+			    rec_of(dev, fs, fs->s_first_data_block + 1), gd_size,
 			    (char **) &buf2, &buf2_size);
 	if (error) {
 		(void) vm_deallocate(mach_task_self(), buf, buf_size);
@@ -2554,9 +2583,7 @@ ext2fs_open_file_into(
 			rc = FS_CORRUPT;
 		    if (rc == 0)
 			rc = ext2_dev_read(&fp->f_dev,
-				     (recnum_t) dbtorec(&fp->f_dev,
-							ext2_fsbtodb(fs,
-								disk_block)),
+				     rec_of(&fp->f_dev, fs, disk_block),
 				     (int) ext2_blksize(fs, fp, 0),
 				     (char **) &buf,
 				     &buf_size);
@@ -3000,9 +3027,7 @@ write_disk_block(
 	kern_return_t rc;
 
 	rc = ext2_dev_write(&fp->f_dev,
-			  (recnum_t) dbtorec(&fp->f_dev,
-					     ext2_fsbtodb(fp->f_fs,
-							 disk_block)),
+			  rec_of(&fp->f_dev, fp->f_fs, disk_block),
 			  (io_buf_ptr_t) data,
 			  (mach_msg_type_number_t) size,
 			  &bytes_written);
@@ -3024,9 +3049,7 @@ read_disk_block(
 	vm_size_t		*size_out)
 {
 	return ext2_dev_read(&fp->f_dev,
-			   (recnum_t) dbtorec(&fp->f_dev,
-					      ext2_fsbtodb(fp->f_fs,
-							  disk_block)),
+			   rec_of(&fp->f_dev, fp->f_fs, disk_block),
 			   (int) EXT2_BLOCK_SIZE(fp->f_fs),
 			   (char **) data_out,
 			   size_out);
@@ -3827,8 +3850,7 @@ vnode_inode_block(struct ext2fs_file *fp, ino_t inumber, daddr_t disk_block)
 		int			rc;
 
 		rc = ext2_dev_read(&fp->f_dev,
-				   (recnum_t) dbtorec(&fp->f_dev,
-					ext2_fsbtodb(fs, disk_block)),
+				   rec_of(&fp->f_dev, fs, disk_block),
 				   (int) EXT2_BLOCK_SIZE(fs),
 				   (char **)&buf, &buf_size);
 		if (rc != KERN_SUCCESS) {
@@ -3908,12 +3930,10 @@ static int
 write_gd(struct ext2fs_file *fp)
 {
 	struct ext2_super_block *fs = fp->f_fs;
-	int gd_location = fs->s_first_data_block + 1;
-	int gd_sector = (gd_location * EXT2_BLOCK_SIZE(fs)) / DEV_BSIZE;
 	io_buf_len_t bytes_written;
 
 	return ext2_dev_write(&fp->f_dev,
-			    (recnum_t) dbtorec(&fp->f_dev, gd_sector),
+			    rec_of(&fp->f_dev, fs, fs->s_first_data_block + 1),
 			    (io_buf_ptr_t) fp->f_gd,
 			    (mach_msg_type_number_t) fp->f_gd_size,
 			    &bytes_written);
@@ -4484,6 +4504,10 @@ ext2fs_write_file(
 	 */
 	if ((fp->f_ic->i_mode & IFMT) == IFDIR)
 		rc = FS_IS_DIRECTORY;
+	/* #725: the inode's size has 32 bits, and one past them was kept cut, by a
+	 * write that said that it had succeeded. */
+	else if ((uint64_t)offset + size > EXT2_FILE_MOST)
+		rc = FS_FILE_TOO_LARGE;
 	else
 		rc = write_file_locked(fp, offset, data, size);
 	vnode_mutex_unlock(fp);
@@ -4620,8 +4644,7 @@ flush_metadata_taken(struct ext2fs_file *fp, int w_inode, int w_gd,
 				return rc;
 			}
 			serialize_inode(fp);
-			recnums[n] = (recnum_t)dbtorec(&fp->f_dev,
-				ext2_fsbtodb(fs, inode_disk_block));
+			recnums[n] = rec_of(&fp->f_dev, fs, inode_disk_block);
 			sizes[n] = inode_blk_size;
 			total_size += inode_blk_size;
 			n++;
@@ -4629,10 +4652,8 @@ flush_metadata_taken(struct ext2fs_file *fp, int w_inode, int w_gd,
 
 		/* --- Prepare group descriptors --- */
 		if (w_gd) {
-			int gd_loc = fs->s_first_data_block + 1;
-			int gd_sec = (gd_loc * EXT2_BLOCK_SIZE(fs))
-				     / DEV_BSIZE;
-			recnums[n] = (recnum_t)dbtorec(&fp->f_dev, gd_sec);
+			recnums[n] = rec_of(&fp->f_dev, fs,
+					    fs->s_first_data_block + 1);
 			sizes[n] = fp->f_gd_size;
 			total_size += fp->f_gd_size;
 			n++;

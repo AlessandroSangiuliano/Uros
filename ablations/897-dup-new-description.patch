@@ -6,10 +6,10 @@ Expect: musl_test: \[30\] WRONG -- .*with [0-9]+ closed, [0-9]+ was at -1
 Note: 4 of 4 caught and 4 of 4 passed at 0881d372 on OMEGA, TCG and KVM: with the first name closed, the dup's lseek() answered -1 in every ablated boot, where the fixed tree's answered 16; the same boots' [31] found the exec'd child's 20 and 21 at -1 as well, as dup2()'s names had descriptions of their own and the first close closed the file under them
 
 diff --git a/uros/src/lib/libposix-uros/posix_fd.c b/uros/src/lib/libposix-uros/posix_fd.c
-index bf883ed8..1c97e5c7 100644
+index 7f14ac809..ad6f5ce90 100644
 --- a/uros/src/lib/libposix-uros/posix_fd.c
 +++ b/uros/src/lib/libposix-uros/posix_fd.c
-@@ -879,7 +879,9 @@ static long dup_onto(int oldfd, int newfd, int cloexec)
+@@ -1044,7 +1044,9 @@ static long dup_onto(int oldfd, int newfd, int cloexec)
      }
      if (pfds[newfd].ofd != NULL)
          freed = pfd_unbind_locked(newfd, &gone);
@@ -19,8 +19,8 @@ index bf883ed8..1c97e5c7 100644
 +    pfd_bind_locked(newfd, copy != NULL ? copy : o, cloexec);
      pthread_mutex_unlock(&pfd_lock);
      if (freed)
-         ofd_release(&gone);
-@@ -901,7 +903,9 @@ long __uros_dup(int oldfd)
+         (void)ofd_release(&gone);
+@@ -1066,7 +1068,9 @@ long __uros_dup(int oldfd)
          pthread_mutex_unlock(&pfd_lock);
          return -EMFILE;
      }

@@ -64,13 +64,12 @@ def main(argv):
     if part is None:
         print(f"xfile-verify: {image} has no file system to check")
         return 2
-    start, count = part
+    start = part[0]
 
     failed = 0
     with tempfile.TemporaryDirectory(prefix="xfile-verify-") as tmp:
-        fs = os.path.join(tmp, "part.img")
+        fs = disk_image.in_place(image, start)
         out = os.path.join(tmp, "file.dat")
-        disk_image.copy_out(image, start, count, fs)
 
         # e2fsck: is the filesystem the writer left one an independent
         # implementation agrees with?  Exit 0 is clean; anything else is a

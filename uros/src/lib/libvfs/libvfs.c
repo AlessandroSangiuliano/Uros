@@ -380,6 +380,7 @@ vfs_open_rc(const char *path, int flags, int mode, vfs_fd_t *fd_out)
     vfs_fds[fd].wb_buf  = 0;
     vfs_fds[fd].wb_start = 0;
     vfs_fds[fd].wb_len  = 0;
+    vfs_fds[fd].wb_error = KERN_SUCCESS;
     pthread_mutex_unlock(&vfs_lock);
     *fd_out = fd;
     return KERN_SUCCESS;
@@ -394,16 +395,27 @@ vfs_open(const char *path, int flags, int mode)
         ? fd : VFS_FD_INVALID;
 }
 
+/* What a buffered write of this fd met, once: the caller holds vfs_lock (#728). */
+static kern_return_t
+vfs_late_error(struct vfs_fd_entry *e)
+{
+    kern_return_t kr = e->wb_error;
+
+    e->wb_error = KERN_SUCCESS;
+    return kr;
+}
+
 int
 vfs_close(vfs_fd_t fd)
 {
     struct vfs_fd_entry *e;
     mach_port_t fs_port;
     vfs_u64_t handle;
+    kern_return_t late;
     int dead;
 
     /* Flush any buffered writes before tearing the fd down (#232). */
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     pthread_mutex_lock(&vfs_lock);
     e = vfs_fd_get(fd);
@@ -414,6 +426,7 @@ vfs_close(vfs_fd_t fd)
     fs_port = e->fs_port;
     handle  = e->handle;
     dead    = e->dead;
+    late    = vfs_late_error(e);
     e->in_use = 0;
     e->dead   = 0;
     {
@@ -432,10 +445,11 @@ vfs_close(vfs_fd_t fd)
     pthread_mutex_unlock(&vfs_lock);
 
     /* A dead fd has no live server to tell; freeing the slot is the whole
-     * job.  close() always succeeds from the client's point of view. */
+     * job.  The fd is closed whatever is answered, and that is said of a write
+     * that was buffered and failed, which nobody has been told of (#728). */
     if (!dead)
         (void)fs_close(fs_port, handle);
-    return 0;
+    return late == KERN_SUCCESS ? 0 : -1;
 }
 
 /*
@@ -450,8 +464,9 @@ vfs_forget(vfs_fd_t fd)
 {
     struct vfs_fd_entry *e;
     vm_offset_t pf, wb;
+    kern_return_t late;
 
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     pthread_mutex_lock(&vfs_lock);
     e = vfs_fd_get(fd);
@@ -459,6 +474,7 @@ vfs_forget(vfs_fd_t fd)
         pthread_mutex_unlock(&vfs_lock);
         return -1;
     }
+    late = vfs_late_error(e);
     e->in_use = 0;
     e->dead   = 0;
     pf = e->pf_buf;
@@ -472,7 +488,7 @@ vfs_forget(vfs_fd_t fd)
         (void)vm_deallocate(mach_task_self(), pf, VFS_PREFETCH_SIZE);
     if (wb)
         (void)vm_deallocate(mach_task_self(), wb, VFS_PREFETCH_SIZE);
-    return 0;
+    return late == KERN_SUCCESS ? 0 : -1;
 }
 
 /*
@@ -490,7 +506,7 @@ vfs_flush_all(void)
         pending = vfs_fds[i].in_use && vfs_fds[i].wb_len > 0;
         pthread_mutex_unlock(&vfs_lock);
         if (pending)
-            (void)vfs_flipc_wb_flush((vfs_fd_t)i);
+            vfs_flipc_wb_flush((vfs_fd_t)i);
     }
 }
 
@@ -520,7 +536,7 @@ vfs_read(vfs_fd_t fd, void *buf, size_t count)
     pthread_mutex_unlock(&vfs_lock);
 
     /* #232: a read must see prior buffered writes — flush write-behind. */
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     /* #232/#234: serve reads from the FLIPC pipelined read-ahead window
      * when the fast-path is present (vfs_flipc.c) and the server offers
@@ -589,6 +605,10 @@ vfs_write(vfs_fd_t fd, const void *buf, size_t count)
         pthread_mutex_unlock(&vfs_lock);
         return -1;
     }
+    if (vfs_late_error(e) != KERN_SUCCESS) {
+        pthread_mutex_unlock(&vfs_lock);
+        return -1;                      /* #728: of a write before this one */
+    }
     fs_port = e->fs_port;
     handle  = e->handle;
     offset  = e->offset;
@@ -645,7 +665,7 @@ vfs_lseek(vfs_fd_t fd, off_t offset, int whence)
 
     /* #232: flush buffered writes so the seek base / future ops are
      * coherent (a jump also ends the contiguous write-behind run). */
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     /* SEEK_END requires a stat for the file size; do it before grabbing
      * the lock to avoid an RPC under the mutex. */
@@ -735,7 +755,7 @@ vfs_fstat(vfs_fd_t fd, vfs_stat_t *out)
         return VFS_ERR_INVAL;
 
     /* #232: flush buffered writes so st_size reflects them. */
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     pthread_mutex_lock(&vfs_lock);
     e = vfs_fd_get(fd);
@@ -811,10 +831,10 @@ vfs_sync(vfs_fd_t fd)
 {
     struct vfs_fd_entry *e;
     mach_port_t fs_port;
-    kern_return_t kr;
+    kern_return_t kr, late;
 
     /* #232: push buffered writes to the server before syncing. */
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     pthread_mutex_lock(&vfs_lock);
     e = vfs_fd_get(fd);
@@ -823,6 +843,7 @@ vfs_sync(vfs_fd_t fd)
         return -1;
     }
     fs_port = e->fs_port;
+    late = vfs_late_error(e);
     pthread_mutex_unlock(&vfs_lock);
 
     kr = fs_sync(fs_port);
@@ -832,7 +853,7 @@ vfs_sync(vfs_fd_t fd)
         pthread_mutex_unlock(&vfs_lock);
         return -1;
     }
-    return (kr == KERN_SUCCESS) ? 0 : -1;
+    return kr == KERN_SUCCESS && late == KERN_SUCCESS ? 0 : -1;
 }
 
 /*
@@ -858,7 +879,7 @@ vfs_mmap(vfs_fd_t fd, int prot, int flags, mach_port_t *out_port)
     if (!out_port)
         return -1;
 
-    (void)vfs_flipc_wb_flush(fd);
+    vfs_flipc_wb_flush(fd);
 
     pthread_mutex_lock(&vfs_lock);
     e = vfs_fd_get(fd);

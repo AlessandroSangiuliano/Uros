@@ -419,6 +419,7 @@ fs_error(int rc)
 	case FS_NOT_DIRECTORY:		return VFS_ERR_NOTDIR;
 	case FS_IS_DIRECTORY:		return VFS_ERR_ISDIR;
 	case FS_NAME_TOO_LONG:		return VFS_ERR_NAMETOOLONG;
+	case FS_FILE_TOO_LARGE:		return VFS_ERR_FBIG;
 	case FS_INVALID_PARAMETER:
 	case FS_NOT_IN_FILE:
 	case FS_SYMLINK_LOOP:		return VFS_ERR_INVAL;
@@ -2098,7 +2099,6 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 		fs_private_t priv;
 		struct ext2fs_file *fp;
 		int rc, blksz;
-		uint64_t bytes;
 
 		rc = ext2fs_open_file(&mnt->dev, "/", &priv);
 		if (rc != 0) {
@@ -2114,23 +2114,8 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
 		printf("ext2: %s is ext2 with %d-byte blocks, root directory "
 		       "%u bytes\n", driver_name, blksz,
 		       (unsigned int)ext2fs_file_size(priv));
-		bytes = (uint64_t)fp->f_fs->s_blocks_count * (unsigned int)blksz;
 		ext2fs_close_file(priv);
 		free(priv);
-		/*
-		 * 🔴 PAST 4 GiB A BLOCK IS TAKEN FOR ONE 4 GiB BEFORE IT, the first
-		 * superblock among others (#725).  Until it is not, a file system
-		 * that has any there is not to be written.
-		 */
-		if (bytes > (uint64_t)1 << 32) {
-			printf("ext2: %s has %llu MiB, and this server reaches no more "
-			       "than 4096 of a file system (#725) -- not mounted\n",
-			       driver_name, (unsigned long long)(bytes >> 20));
-			blk_close(bd);
-			mnt->dev.blk = NULL;
-			mnt->dev.dev_port = MACH_PORT_NULL;
-			return -1;
-		}
 
 		/* A DMA-backed cache first, with the write-back. */
 		{
@@ -2471,7 +2456,9 @@ flipc_serve_one(struct mount_context *mnt, flipc2_channel_t fwd,
 					(vm_offset_t)wsrc,
 					(vm_size_t)count);
 				if (rc != 0) {
-					rep->status = VFS_FLIPC_ERR_IO;
+					rep->status = rc == FS_FILE_TOO_LARGE
+						      ? VFS_FLIPC_ERR_INVAL
+						      : VFS_FLIPC_ERR_IO;
 					/* #599: see ds_ext2_write */
 					if (rc != FS_IS_DIRECTORY &&
 					    ext2fs_is_dirty(priv)) {

@@ -60,6 +60,9 @@
  * BSD FFS like declarations used to ease porting bootstrap to Linux ext2 fs
  */
 
+#include <device/device_types.h>		/* recnum_t */
+#include <stdint.h>
+
 #define	SBSIZE		EXT2_MIN_BLOCK_SIZE	/* Size of superblock */
 #define	SBLOCK		((daddr_t) 2)		/* Location of superblock */
 
@@ -91,9 +94,22 @@ int 	ext2_ino2blk(
 		struct ext2_group_desc *gd,
 		int ino);
 
-int 	ext2_fsbtodb(
-		struct ext2_super_block *fs,
-		int b);
+/* The largest size of a file here: an inode's i_size, alone, which has 32 bits. */
+#define	EXT2_FILE_MOST	0xffffffffu
+
+/*
+ * 🔴 WHERE A BLOCK OF THE FILE SYSTEM BEGINS ON ITS DEVICE, in the device's own blocks: the
+ * one place where it is worked out, for every read and write of one (#725).  A block's
+ * number has 32 bits, and its place in bytes, which this goes through, has more: in the int
+ * that it was worked out in, a block 4 GiB into the file system was its first, and what was
+ * written there went over the superblock.  read_fs() refuses a file system any block of
+ * which has no recnum_t.
+ */
+static inline recnum_t
+ext2_recnum(daddr_t block, unsigned int block_bytes, unsigned int rec_size)
+{
+	return (recnum_t)((uint64_t)(uint32_t)block * block_bytes / rec_size);
+}
 
 int 	ext2_itoo(
 	     struct ext2_super_block *fs,

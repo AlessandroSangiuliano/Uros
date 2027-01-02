@@ -68,13 +68,6 @@ int ext2_ino2blk(
         return blk;
 }
 
-int ext2_fsbtodb(
-	    struct ext2_super_block *fs,
-	    int b)
-{
-        return (b * EXT2_BLOCK_SIZE(fs)) / DEV_BSIZE;
-}
-
 int ext2_itoo(
 	 struct ext2_super_block *fs,
 	 int ino)

@@ -960,6 +960,12 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_BLKFS_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkfs.conf)
   file(GENERATE OUTPUT ${_BLKFS_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:disk2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3 -P part:fourth:/mnt/disk1\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
+  # #725: and one of 5 GiB whose first four have no room, which GRUB entry 90 reads, with the
+  # disks of --queue-root large: xfile_test writes in it, past them, and then up to the
+  # largest size that a file may have, and beyond.
+  set(_LARGE_CONF ${CMAKE_CURRENT_BINARY_DIR}/large.conf)
+  file(GENERATE OUTPUT ${_LARGE_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:large:/mnt/disk2\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nxfile_test xfile_test large /mnt/disk2/large.dat\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
@@ -981,6 +987,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             blkq.conf:${_BLKQ_CONF}
             blkfs.conf:${_BLKFS_CONF}
             volumes.conf:${_VOLUMES_CONF}
+            large.conf:${_LARGE_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
             block_device_server.cmf:${_BDS_CMF}
@@ -1187,7 +1194,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             virtio_blk_probe_module virtio_net_probe_module
             ahci_disks_module virtio_disk_module
             ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF} ${_BLKQ_CONF} ${_BLKFS_CONF}
-            ${_VOLUMES_CONF}
+            ${_VOLUMES_CONF} ${_LARGE_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin

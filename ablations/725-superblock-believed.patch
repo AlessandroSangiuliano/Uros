@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #725
+Takes out: the question whether the blocks that a superblock says there are are on the device: a file system cut short is mounted, and written past its end
+Expect: ext2: mount registered at "/mnt/disk1"
+Run: --queue-root ahci --entry 88 260 -smp 4
+
+diff --git a/uros/src/file_systems/ext2fs/ext2fs.c b/uros/src/file_systems/ext2fs/ext2fs.c
+index aabf0a027..f2c761a09 100644
+--- a/uros/src/file_systems/ext2fs/ext2fs.c
++++ b/uros/src/file_systems/ext2fs/ext2fs.c
+@@ -281,7 +281,8 @@ every_block_is_there(struct device *dev, const struct ext2_super_block *fs)
+ 	 * not know: what a recnum_t reaches is left. */
+ 	if (has == 0)
+ 		has = (uint64_t)1 << 32;
+-	if (needs <= has)
++	/* ablations/725-superblock-believed.patch */
++	if (needs <= has || needs != 0)
+ 		return 1;
+ 	printf("ext2: the file system has %llu blocks of its device's, and there are %llu "
+ 	       "(#725)\n", (unsigned long long)needs, (unsigned long long)has);

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #725
+Takes out: the 64 bits in which a block's place on its device is worked out: past 4 GiB each is taken for the one 4 GiB before it, by every read and every write, so that the server reads back what it wrote and the disk has it over the first superblock
+Expect: (xfile-verify|past-4-gib): \[[12]\] WRONG
+Run: --queue-root large --entry 90 260 -smp 4
+
+diff --git a/uros/src/file_systems/ext2fs/ext2_ffs_compat.h b/uros/src/file_systems/ext2fs/ext2_ffs_compat.h
+index 33f30bbd0..67232ef78 100644
+--- a/uros/src/file_systems/ext2fs/ext2_ffs_compat.h
++++ b/uros/src/file_systems/ext2fs/ext2_ffs_compat.h
+@@ -108,7 +108,8 @@ int 	ext2_ino2blk(
+ static inline recnum_t
+ ext2_recnum(daddr_t block, unsigned int block_bytes, unsigned int rec_size)
+ {
+-	return (recnum_t)((uint64_t)(uint32_t)block * block_bytes / rec_size);
++	/* ablations/725-block-in-32-bits.patch */
++	return (recnum_t)((uint32_t)block * block_bytes / rec_size);
+ }
+ 
+ int 	ext2_itoo(

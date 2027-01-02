@@ -266,19 +266,24 @@ static int pfd_unbind_locked(int fd, struct posix_ofd *gone)
     return 1;
 }
 
-/* What a freed description leaves to do, with pfd_lock dropped. */
-static void ofd_release(const struct posix_ofd *gone)
+/* What a freed description leaves to do, with pfd_lock dropped.  Not 0 where a
+ * write that was said to have succeeded did not reach the file (#728): whoever
+ * closes it is the last that can be told. */
+static int ofd_release(const struct posix_ofd *gone)
 {
+    int rc = 0;
+
     if (gone->kind == OFD_VFS && gone->lent)
-        vfs_forget(gone->vfd);          /* #1165: the parent holds it */
+        rc = vfs_forget(gone->vfd);     /* #1165: the parent holds it */
     else if (gone->kind == OFD_VFS)
-        vfs_close(gone->vfd);
+        rc = vfs_close(gone->vfd);
     if (OFD_IS_PIPE(gone->kind))
         __uros_pipe_token_put(gone->token);     /* 0: not the end's last */
     if (OFD_IS_PIPE(gone->kind) && gone->pipe != NULL)
         __uros_pipe_free(gone->pipe);   /* this task's last hold on it */
     /* A console has nothing to close, and a tty has no per-open state at
      * char_server: it tracks subscriptions, not descriptors. */
+    return rc;
 }
 
 /*
@@ -505,6 +510,7 @@ static long vfs_errno(int rc)
     case VFS_ERR_BADHANDLE:      return -EBADF;
     case VFS_ERR_NOTEMPTY:       return -ENOTEMPTY;
     case VFS_ERR_XDEV:           return -EXDEV;
+    case VFS_ERR_FBIG:           return -EFBIG;
     case KERN_RESOURCE_SHORTAGE: return -ENOMEM;
     default:                     return -EIO;
     }
@@ -1012,9 +1018,7 @@ long __uros_close(int fd)
     }
     freed = pfd_unbind_locked(fd, &gone);
     pthread_mutex_unlock(&pfd_lock);
-    if (freed)
-        ofd_release(&gone);
-    return 0;
+    return freed && ofd_release(&gone) != 0 ? -EIO : 0;
 }
 
 /*
@@ -1043,7 +1047,7 @@ static long dup_onto(int oldfd, int newfd, int cloexec)
     pfd_bind_locked(newfd, o, cloexec);
     pthread_mutex_unlock(&pfd_lock);
     if (freed)
-        ofd_release(&gone);
+        (void)ofd_release(&gone);
     return newfd;
 }
 
@@ -1133,7 +1137,7 @@ long __uros_pipe2(int *fds, int flags)
     }
     if (w == NULL) {
         if (freed)
-            ofd_release(&gone);
+            (void)ofd_release(&gone);
         return -EMFILE;
     }
     fds[0] = fr;
@@ -1492,7 +1496,7 @@ int __uros_pfd_install_pipe(int posix_fd, struct uros_pipe *p, int end,
     }
     pthread_mutex_unlock(&pfd_lock);
     if (freed)
-        ofd_release(&gone);
+        (void)ofd_release(&gone);
     return o != NULL ? 0 : -1;
 }
 
@@ -1519,7 +1523,7 @@ static void pfd_install(int posix_fd, vfs_fd_t vfd, int lent)
     }
     pthread_mutex_unlock(&pfd_lock);
     if (freed)
-        ofd_release(&gone);
+        (void)ofd_release(&gone);
     if (o == NULL && lent)
         vfs_forget(vfd);
     else if (o == NULL)
@@ -1567,7 +1571,7 @@ int __uros_pfd_install_alias(int posix_fd, int of_fd)
     pfd_bind_locked(posix_fd, o, 0);
     pthread_mutex_unlock(&pfd_lock);
     if (freed)
-        ofd_release(&gone);
+        (void)ofd_release(&gone);
     return 0;
 }
 
