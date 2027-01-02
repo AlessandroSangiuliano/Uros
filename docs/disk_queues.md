@@ -262,6 +262,6 @@ cache, wherever on the disk the file's blocks are.
 AHCI controller's disks and of virtio's. Entry 88 (`--queue-root ahci` or `virtio`) boots
 with `/` on such a disk and a second file system in a partition of another, a third whose disk
 refuses to empty its cache, and a fourth that `ext_server` is not to mount. `volume_test`
-(entry 89, `--volume-disks`) asks ten questions of the partitions of six disks, and the host
+(entry 89, `--volume-disks`) asks eleven questions of the partitions of six disks, and the host
 compares afterwards what it was not to write. The checks above are taken out one at a time by
 `ablations/965-*` and `ablations/967-*`.

@@ -24,7 +24,9 @@
  *       the first's;
  *   [9] a table that is written again is read again: a partition that is as it was keeps its
  *       port and its windows, and one that is not loses them;
- *  [10] a driver that is stopped and started again serves the same names.
+ *  [10] a driver that is stopped and started again serves the same names;
+ *  [11] what libblk has open is that partition or none: where its driver has gone, and its name
+ *       is another's by then, nothing is written on that one (#968).
  *
  * What it must not write, and what it does, the harness compares afterwards with the disks
  * as they were.
@@ -47,6 +49,7 @@
 #include <servers/netname_wait.h>
 #include <libcap.h>
 
+#include "blk.h"			/* [11], and blk_queue.h's own beside it */
 #include "blk_queue.h"
 #include "blkq.h"			/* blkq.defs's client half */
 #include "disk_use.h"
@@ -600,6 +603,117 @@ driver_again(void)
 	give_up(&is);
 }
 
+/* ---- [11] ---- */
+
+/* A's controller, and the class of it. */
+#define A_SLOT		0x18
+#define SATA		0x010601u
+
+/* The two partitions called `both', each of another driver's, as the harness places them. */
+static const struct by_both {
+	unsigned int	slot;
+	uint32_t	class;
+	const char	*first, *own;
+} both[] = {
+	{ A_SLOT, SATA, "A/7 first", ID("a7") },
+	{ E_SLOT, SCSI, "E/1 first", ID("e1") },
+};
+
+static kern_return_t
+drive(mach_port_t hal, const struct by_both *b, int start)
+{
+	struct uros_cap	cap;
+	kern_return_t	kr = cap_request(RESOURCE_DRIVER_ADMIN, b->class,
+					 start ? CAP_OP_DRIVER_START : CAP_OP_DRIVER_STOP,
+					 0, &cap);
+
+	if (kr != KERN_SUCCESS)
+		return kr;
+	return start ? hal_start_driver(hal, 0, b->slot, 0, (char *)&cap, sizeof cap)
+		     : hal_stop_driver(hal, 0, b->slot, 0, (char *)&cap, sizeof cap);
+}
+
+#define AT		16u		/* the block that is written of either */
+
+static kern_return_t
+libblk_writes(struct blk_dev *dev, const char *text)
+{
+	static char	sector[SECTOR];
+	io_buf_len_t	done = 0;
+	kern_return_t	kr;
+
+	memset(sector, 0, sizeof sector);
+	(void) strlcpy(sector, text, sizeof sector);
+	kr = blk_write(dev, AT, sector, sizeof sector, &done);
+	return kr == KERN_SUCCESS && done != sizeof sector ? KERN_FAILURE : kr;
+}
+
+/* Whether block AT of the partition of that identifier begins with `text'. */
+static int
+has_there(const char *own, const char *text)
+{
+	struct used	u;
+	mach_port_t	w;
+	int		is = -1;
+
+	memset(&u, 0, sizeof u);
+	if (open_volume(own, READ, &w) == KERN_SUCCESS &&
+	    use(w, 4, 1, &u) == KERN_SUCCESS)
+		is = reads(&u, AT, text);
+	let_go(&u);
+	return is;
+}
+
+/*
+ * The name goes from one to the other: both drivers are stopped, and the one that had not the
+ * name is started first.  Who has the first open by libblk still has its capability, which is
+ * for the name, and so is as good for the other.
+ */
+static void
+another_by_its_name(void)
+{
+	const struct by_both	*had = &both[begins("part:both", both[1].first)];
+	const struct by_both	*has = had == both ? &both[1] : both;
+	mach_port_t		hal = port_of("hal"), port;
+	struct blk_dev		*dev = blk_open_cap(name_server_port, master, "part:both", 0);
+	kern_return_t		ours = KERN_FAILURE, moved = KERN_SUCCESS, its[2];
+	int			there, gone, others, kept, ok;
+
+	if (dev != NULL)
+		ours = libblk_writes(dev, "ours");
+	there = has_there(had->own, "ours") == 1;
+	if (drive(hal, had, 0) != KERN_SUCCESS || drive(hal, has, 0) != KERN_SUCCESS)
+		moved = KERN_FAILURE;
+	gone = !is_there("part:both");
+	if (drive(hal, has, 1) != KERN_SUCCESS)
+		moved = KERN_FAILURE;
+	port = port_of("part:both");
+	give_up(&port);
+	if (drive(hal, had, 1) != KERN_SUCCESS)
+		moved = KERN_FAILURE;
+	port = port_of(had->own);
+	give_up(&port);
+	others = begins("part:both", has->first);
+
+	its[0] = dev != NULL ? libblk_writes(dev, "not ours") : KERN_SUCCESS;
+	its[1] = dev != NULL ? libblk_writes(dev, "not ours") : KERN_SUCCESS;
+	kept = has_there(has->own, "not ours") == 0;
+	ok = ours == KERN_SUCCESS && there && moved == KERN_SUCCESS && gone && others &&
+	     its[0] != KERN_SUCCESS && its[1] != KERN_SUCCESS && kept &&
+	     has_there(had->own, "ours") == 1;
+	arm(ok);
+	printf("volume_test: [11] libblk had \"part:both\" open, %s's, and wrote on it 0x%x; "
+	       "its driver stopped, 0x%x, and the other's with it, and that one started "
+	       "first, the name is %s: written by the same device twice more, 0x%x and 0x%x, "
+	       "that one is %s%s\n", had == both ? "A" : "E", ours, moved,
+	       others ? "the other's" : "not the other's", its[0], its[1],
+	       kept ? "as it was" : "not what it was",
+	       ok ? "" : " -- WRONG");
+	if (dev != NULL)
+		blk_close(dev);
+	give_up(&hal);
+}
+
 int
 main(void)
 {
@@ -621,7 +735,8 @@ main(void)
 	names_twice();
 	table_again();
 	driver_again();
+	another_by_its_name();
 	printf("volume_test: %d of %d arms passed%s\n", passed, asked,
-	       passed == asked && asked == 10 ? "" : " -- WRONG");
+	       passed == asked && asked == 11 ? "" : " -- WRONG");
 	return 0;
 }
