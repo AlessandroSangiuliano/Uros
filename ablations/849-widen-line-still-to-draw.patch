@@ -1,13 +1,13 @@
 Kind: widen
 Issue: #849
-Holds open: a line on the wire and not on the screen -- the console says one, as the screen has opened, with the display dark, and it is drawn 300 ms later; a time and not a fact, since the kernel cannot see that it was stopped: the tool asks the wire every 20 ms and stops the machine as it finds the line there
+Holds open: a line on the wire and not on the screen -- the console says one, as the screen has opened, with the display dark, and it is drawn 300 ms later; it stays the last line for 300 ms more, in which the tool looks again: between two of its looks a boot under KVM says more than the screen holds, and had the line gone by in two fixed boots of three on OMEGA; a time and not a fact, since the kernel cannot see that it was stopped: the tool asks the wire every 20 ms and stops the machine as it finds the line there
 Premise: none -- the line is said once in every boot, with nothing to draw it before the hold is over; how many looks met it is said by the tool that takes them, which the ablations over this one ask for
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-index dda1ae5e7..38f11fb89 100644
+index dda1ae5e7..d807234f6 100644
 --- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 +++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
-@@ -808,6 +808,19 @@ void fbcons_dark_selftest(void)
+@@ -808,6 +808,22 @@ void fbcons_dark_selftest(void)
  	after = fb_glyphs - after;
  	left = fbcons_behind();
  
@@ -22,6 +22,9 @@ index dda1ae5e7..38f11fb89 100644
 +			cpu_pause();
 +		fbcons_lit(FB_DARK_SELFTEST);
 +		cons_flush();
++		t0 = rdtsc_ordered();
++		while (rdtsc_ordered() - t0 < tsc_hz() / 10 * 3)
++			cpu_pause();
 +	}
 +
  	/* Not one of the times this boot's display stopped decoding. */

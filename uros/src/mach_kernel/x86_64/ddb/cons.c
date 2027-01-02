@@ -80,6 +80,7 @@ decl_simple_lock_data(extern, printf_lock)
  */
 static void	cons_queue(char c, int log_only);
 static void	cons_wire_byte(char c);
+static void	cons_queued_first(void);
 
 /*
  * Nonzero once a task has claimed COM1 and the console has stepped back
@@ -344,6 +345,7 @@ void cons_putc(char c)
 		return;
 	}
 
+	cons_queued_first();
 	cons_wire_byte(c);
 }
 
@@ -1250,6 +1252,56 @@ uint32_t cons_idle_left_alone(int cpu)
 #endif
 
 /*
+ * #849: what is queued goes before a byte that is written at once.
+ *
+ * The ring is turned off with the other processors still running, by the one
+ * that takes the machine down, and that one then hands over what is in it
+ * (cons_async_set()).  A line that another printed meanwhile went straight to
+ * the port, among those bytes, one of each in turn: "quiqet_cuensus: coinsolee
+ * ts_o far", at the halt that ends entry 6.  What the idle loop says is queued
+ * and no more, so its next line finds the one before it still there.
+ *
+ * So whoever has a byte for the port hands over what is queued, along with that
+ * one, and its own after it.  With a try at the port's lock and no more, and
+ * CONS_QUEUED_CYCLES without a byte gone: a processor parked with that lock
+ * held, or a port that takes nothing, does not keep a line from who has it to
+ * say.  That wait is not paid again for the same bytes, and the bytes that went
+ * ahead of them are counted (cons_ring_report()).
+ */
+#define	CONS_QUEUED_CYCLES	400000000ULL	/* 0.1 s at 4 GHz */
+
+static unsigned		cons_queued_left = ~0u;	/* the tail that did not move */
+static unsigned		cons_ahead_count;
+
+static void cons_queued_first(void)
+{
+	unsigned	tail = cons_ring_tail;
+	uint64_t	t0 = 0;
+
+	while (cons_ring_head != cons_ring_tail) {
+		if (cons_ring_tail == cons_queued_left) {
+			cons_ahead_count++;
+			return;
+		}
+		cons_report_wait();
+		if (cons_tx_one(0))
+			cons_paint();
+		if (t0 == 0 || cons_ring_tail != tail) {
+			tail = cons_ring_tail;
+			t0 = rdtsc_ordered();
+		} else if (rdtsc_ordered() - t0 >= CONS_QUEUED_CYCLES)
+			cons_queued_left = tail;
+		else
+			cpu_pause();
+	}
+}
+
+unsigned cons_ahead(void)
+{
+	return cons_ahead_count;
+}
+
+/*
  * Get what is queued onto the wire, waiting for the transmitter within the
  * bound of #551, and onto the panel a byte at a time (cons_drain_run()) --
  * and then the rows a writer with interrupts masked left (cons_paint(),
@@ -1596,10 +1648,12 @@ static void cons_queue(char c, int log_only)
  *
  * 🔴 TAKING IT AWAY IS ALSO A FLUSH, and in that order: nothing new may be
  * queued from the moment this is called, and what is already queued goes out
- * before it returns.  A console that stopped buffering with bytes still
- * buffered would be precisely the failure this has to avoid -- on this target
- * the serial port is the only output there is (#497), so a line that is in a
- * ring and not on the wire is a line lost if the machine stops.
+ * before it returns, and before any byte that another processor prints
+ * meanwhile (#849, cons_queued_first()).  A console that stopped buffering
+ * with bytes still buffered would be precisely the failure this has to avoid
+ * -- on this target the serial port is the only output there is (#497), so a
+ * line that is in a ring and not on the wire is a line lost if the machine
+ * stops.
  *
  * The named places that take it away are panic(), the debugger and
  * halt_all_cpus(); the end of a self-test run flushes without disarming,
