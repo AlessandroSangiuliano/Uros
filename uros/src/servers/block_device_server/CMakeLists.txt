@@ -19,6 +19,7 @@ set(BLK_INCLUDE_DIRS
   ${CMAKE_CURRENT_BINARY_DIR}
   # Module headers (ahci/, virtio_blk/)
   ${CMAKE_CURRENT_SOURCE_DIR}/ahci
+  ${CMAKE_SOURCE_DIR}/src/servers/chora/ahci	# ahci.h, the registers (#968)
   ${CMAKE_CURRENT_SOURCE_DIR}/virtio_blk
   # Framework header
   ${CMAKE_CURRENT_SOURCE_DIR}

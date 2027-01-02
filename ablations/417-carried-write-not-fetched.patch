@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #417
+Over: 417-widen-lent-past-the-reach.patch
+Takes out: the copy of what the client writes out of its pages: the disk is given what was in the driver's memory, and says that it has it
+Run: --queue-root ahci --entry 88 300 -smp 4
+Expect: xfile-verify: .*WRONG|xfile_write: .*WRONG
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..86ddc98d0 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -419,7 +419,8 @@ carry(struct request *r)
+ 		c.segments = 1;
+ 		c.segment[0] = (struct driver_segment){ carrier.through.device_addr,
+ 							c.bytes, 0 };
+-		if (!reads)
++		/* ablations/417-carried-write-not-fetched.patch */
++		if (!reads && done != 0)
+ 			kr = driver_lent_carry(the_driver, r->lent, 0, r->offset + done,
+ 					       c.bytes, at);
+ 		if (kr != KERN_SUCCESS)

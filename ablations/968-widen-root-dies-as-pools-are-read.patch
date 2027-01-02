@@ -1,0 +1,26 @@
+Kind: widen
+Issue: #968
+Holds open: nothing, but ends the driver of the disk that "/" is on as the HAL begins to read the disk's pools, so that what it reads waits for the next driver, which the HAL is to start
+Run: --iommu intel --edu --entry 68 600 -smp 4
+Premise: hal: widen: the driver of "/"'s disk ended as the disk's pools are to be read: 0x0
+
+diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_server/hal_modules.c
+index 8ff298679..197f6db89 100644
+--- a/uros/src/servers/hal_server/hal_modules.c
++++ b/uros/src/servers/hal_server/hal_modules.c
+@@ -1617,6 +1617,15 @@ disk_reader(void *arg)
+ 	struct disk_read_msg	m;
+ 	int			i;
+ 
++	/* ablations/968-widen-root-dies-as-pools-are-read.patch */
++	for (i = 0; i < HAL_MAX_CHORAS; i++)
++		if (choras[i].used && choras[i].task != MACH_PORT_NULL &&
++		    strncmp(choras[i].file, "ahci_disks", 10) == 0) {
++			printf("hal: widen: the driver of \"/\"'s disk ended as "
++			       "the disk's pools are to be read: 0x%x\n",
++			       task_terminate(choras[i].task));
++			break;		/* q35 has another, with no disk */
++		}
+ 	for (i = 0; i < f->n; i++)
+ 		if (hal_module_for(&f->of[i].dev, &f->of[i].c, 1) ==
+ 		    HAL_MODULE_ONE &&

@@ -68,6 +68,7 @@ target_include_directories(volume_test_bin PRIVATE
 
 target_link_libraries(volume_test_bin PRIVATE
   -Wl,--start-group
+  libblk
   libblkq
   libflipc2
   libpthreads
@@ -75,7 +76,7 @@ target_link_libraries(volume_test_bin PRIVATE
   libcap
   libnetname
   -Wl,--end-group)
-add_dependencies(volume_test_bin libblkq libflipc2 libmach libpthreads libcap libnetname
+add_dependencies(volume_test_bin libblk libblkq libflipc2 libmach libpthreads libcap libnetname
                  mig_mach_public_headers)
 
 target_link_options(volume_test_bin PRIVATE

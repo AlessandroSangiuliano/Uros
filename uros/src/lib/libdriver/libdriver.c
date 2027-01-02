@@ -684,6 +684,7 @@ driver_dma_faults(const struct driver *d, struct driver_dma_faults *now)
 	now->count = count;
 	now->address = (uint64_t)address;
 	now->lost = lost;
+	now->undrained = undrained;
 	return KERN_SUCCESS;
 }
 

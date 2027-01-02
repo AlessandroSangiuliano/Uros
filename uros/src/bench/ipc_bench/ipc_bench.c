@@ -4829,7 +4829,7 @@ main(int argc, char **argv)
      * Disk I/O benchmarks
      * --------------------------------------------------------- */
     if (suites & SUITE_DISK) {
-	bench_disk_run(host_port, clock_port);
+	bench_disk_run(clock_port);
 	/* #232 FLIPC v2 read/write A/B moved to the standalone flipc_bench
 	 * binary (#272), launched from the shell on a quiescent system. */
     }

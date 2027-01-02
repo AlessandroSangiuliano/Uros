@@ -1,0 +1,23 @@
+Kind: widen
+Issue: #968
+Holds open: the time between the death of a server and the kernel's notice of it to the name server: the notice is let go of when it comes, and nothing is done of it, so that time has no end
+Run: --entry 14 600 -smp 4
+Premise: name_server: widen: a notice that 0x[0-9a-f]+ has died is taken, and nothing is done of it
+
+diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
+index 2b0401d00..fcb2543a1 100644
+--- a/uros/src/servers/name_server/nprocs.c
++++ b/uros/src/servers/name_server/nprocs.c
+@@ -1501,6 +1501,12 @@ do_mach_notify_dead_name(mach_port_t notify, mach_port_t name)
+ 	return KERN_SUCCESS;
+     }
+ 
++    /* ablations/968-widen-death-not-noticed.patch */
++    printf("%s: widen: a notice that 0x%x has died is taken, and nothing is done "
++	   "of it\n", program, (unsigned)name);
++    if (name != MACH_PORT_NULL)
++	return mach_port_mod_refs(mach_task_self(), name,
++				  MACH_PORT_RIGHT_DEAD_NAME, -1);
+     netname_remove(name);
+     mount_remove(name);		/* #574 */
+     remove_port(name);

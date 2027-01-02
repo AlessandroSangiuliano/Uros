@@ -37,12 +37,13 @@ static const uint8_t		      *bundle_base = NULL;
 static uint32_t			       bundle_total = 0;
 
 /*
- * Pseudo-fs_ops backed by a region of memory inside the bundle.
- * One per opened entry; keeps a pointer + remaining size.
+ * Pseudo-fs_ops backed by a region of memory, inside the bundle or the file's
+ * own.  One per opened entry; keeps a pointer + remaining size.
  */
 struct bundle_priv {
 	const uint8_t *data;
-	uint32_t       size;
+	vm_size_t      size;
+	boolean_t      own;	/* pages, given back as it is closed */
 };
 
 static int
@@ -57,8 +58,14 @@ bundle_fs_open(struct device *dev, const char *path, fs_private_t *out)
 static void
 bundle_fs_close(fs_private_t fp)
 {
-	if (fp != NULL)
-		free(fp);
+	struct bundle_priv *p = (struct bundle_priv *)fp;
+
+	if (p == NULL)
+		return;
+	if (p->own)
+		(void)vm_deallocate(mach_task_self(), (vm_address_t)p->data,
+				    p->size);
+	free(p);
 }
 
 static int
@@ -71,7 +78,7 @@ bundle_fs_read(fs_private_t fp,
 
 	if (p == NULL || off > p->size)
 		return FS_NOT_IN_FILE;
-	if (off + len > p->size)
+	if (len > p->size - off)
 		return FS_NOT_IN_FILE;
 	memcpy((void *)addr, p->data + off, len);
 	return 0;
@@ -178,11 +185,33 @@ bundle_find(const char *name)
 	return NULL;
 }
 
+static int
+file_of(const uint8_t *data, vm_size_t size, boolean_t own, struct file *fp)
+{
+	struct bundle_priv *p = (struct bundle_priv *)malloc(sizeof(*p));
+
+	if (p == NULL)
+		return FS_INVALID_FS;
+	p->data = data;
+	p->size = size;
+	p->own = own;
+
+	memset(fp, 0, sizeof(*fp));
+	fp->f_ops = &bundle_ops;
+	fp->f_private = p;
+	return 0;
+}
+
+int
+bundle_file_of(uintptr_t data, size_t size, struct file *fp)
+{
+	return file_of((const uint8_t *)data, size, TRUE, fp);
+}
+
 int
 bundle_open(const char *name, struct file *fp)
 {
 	const struct boot_bundle_entry *e;
-	struct bundle_priv *p;
 
 	if (!bundle_active() || name == NULL || fp == NULL)
 		return FS_NO_ENTRY;
@@ -193,16 +222,7 @@ bundle_open(const char *name, struct file *fp)
 	if ((vm_offset_t)e->offset + e->size > bundle_total)
 		return FS_INVALID_FS;
 
-	p = (struct bundle_priv *)malloc(sizeof(*p));
-	if (p == NULL)
-		return FS_INVALID_FS;
-	p->data = bundle_base + e->offset;
-	p->size = e->size;
-
-	memset(fp, 0, sizeof(*fp));
-	fp->f_ops = &bundle_ops;
-	fp->f_private = p;
-	return 0;
+	return file_of(bundle_base + e->offset, e->size, FALSE, fp);
 }
 
 /*

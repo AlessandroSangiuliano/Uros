@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #968
+Takes out: the question to the driver itself whether its disks' names are out: one that the HAL has started is taken to serve, and has not said its names yet
+Run: --entry 91 300 -smp 4
+Expect: driver_killed_test: \[[23]\] .* -- WRONG
+Tries: 4
+
+diff --git a/uros/src/lib/libblk/blk_driver.c b/uros/src/lib/libblk/blk_driver.c
+index b9d07ae90..a427efe96 100644
+--- a/uros/src/lib/libblk/blk_driver.c
++++ b/uros/src/lib/libblk/blk_driver.c
+@@ -62,7 +62,8 @@ blk_driver_of(uint32_t device)
+ 	(void)mach_port_deallocate(mach_task_self(), hal);
+ 	switch (state) {
+ 	case HAL_DRIVER_RUNNING:
+-		return serves(name) ? BLK_DRIVER_SERVES : BLK_DRIVER_TO_COME;
++		/* ablations/968-names-not-waited-for.patch */
++		return serves(name), BLK_DRIVER_SERVES;
+ 	case HAL_DRIVER_RESTARTING:
+ 	case HAL_DRIVER_UPDATING:
+ 		return BLK_DRIVER_TO_COME;

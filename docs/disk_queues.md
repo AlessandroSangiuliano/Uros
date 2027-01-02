@@ -1,5 +1,8 @@
 # The queues of a disk
 
+The disks of x86-64 are driven by chora, a task for each controller, which the HAL starts and
+starts again (#773, #966). i386's are `block_device_server`'s, by messages.
+
 A disk that one of chora's drivers serves is read and written by a queue (#965): two rings
 of shared memory between the driver and each of its clients, and memory that the client has
 lent to the disk. No message goes by for a request, and no physical address goes through a
@@ -71,7 +74,31 @@ the last such window is over: a partition that is as it was keeps its port and i
 that is not loses them, and names come and go with them.
 
 A driver that dies is started again by the HAL and reads its tables again, so the same names
-come back. Its clients' windows are gone, and who had them opens again by name (#968).
+come back. Its clients' windows are gone, and `libblk` opens them again by name: see "When a
+driver dies".
+
+### What a boot has
+
+`make-disk-x86_64.sh` makes three disks. The one that GRUB starts from keeps an MBR, where
+GRUB's own code is, and an ext2 that GRUB reads: nothing of ours writes it. The two on the AHCI
+controller have a GPT, and what is on them is asked for by name:
+
+| Name | What it is |
+|---|---|
+| `part:uros-root` | `/`, which `ext_server` mounts by this name |
+| `part:scratch` | nobody's file system: any test may write it |
+| `part:disk2` | `/mnt/disk2` |
+
+`bootstrap` drives no disk and holds no capability for one. What a list names and the bundle has
+not is a file under `/mach_servers` of the root, read once `/` is mounted; if whoever was to
+mount it dies first, the program is said to be missing and the list goes on. What `bootstrap`
+answers to others, a module or a program, comes from the bundle alone: the thread that answers is
+the one that whoever serves `/` may be asking.
+
+A machine that keeps its log on a disk names one volume, `UROS_LOG_VOLUME`, `part:UROSLOG`
+unless the build says otherwise, and no other partition of that machine is written, since none
+is of Uros's type and one task has a line for that one by name (`make-baremetal-x86_64.sh
+--log`).
 
 ## A window is a port, and a port is the permission
 
@@ -136,6 +163,12 @@ reach.
 
 `libblk` lends pages of its own for memory that was not lent: such a request goes by a copy.
 
+A controller without 64-bit addresses reaches 4 GiB. Where an IOMMU translates, it is given
+addresses below that. Where nothing does, a buffer may lie past it, and then the request goes
+through memory of the driver's that the disk reaches, a piece at a time, and the kernel carries
+the bytes between that and the client's pages (`device_dma_copy_lent()`, #417). The driver says
+so the first time.
+
 ## What fails
 
 A request has an answer of its own, by name: past the window's end, not whole blocks, a
@@ -147,6 +180,39 @@ answered then is its own. A client does not see another's errors.
 
 A command that the disk was never seen to end leaves its slot and its memory to the disk
 until the driver ends.
+
+## When a driver dies
+
+A program that uses a disk is not told that the driver of the disk has died. The HAL starts
+another in its place, after 100 ms and twice as long for each death that comes soon after the
+last, and gives up after five of those. `libblk` meanwhile:
+
+1. finds its window ended, and waits for whoever else is at that queue to leave it;
+2. waits for the name to be there again, **for as long as there is a driver to come**: the HAL
+   says whether it has started one, is about to, or has given up, and the driver answers at its
+   control port once its disks' names are out. No time ends the wait;
+3. opens the volume by its name and with the same capability, and asks what it is. Its blocks,
+   the disk's serial number and the identifier have to be those of before: a name leads to
+   whoever has it, and what was meant for one partition is not written on another;
+4. lends again every buffer that was lent;
+5. and asks again, from the same memory, for what had not been answered.
+
+A request may so be carried out twice. That is as good as once: nobody has been told that it is
+over, so nobody has asked for anything that is to come after it.
+
+A call fails with `KERN_TERMINATED` only where there is no driver to come: the HAL has given up,
+or the driver was stopped on request. The next call looks again, so the disk is used again once
+somebody starts the driver.
+
+`driver_killed_test` (entry 91) kills the driver three times while a file and a partition on its
+disks are written and another driver's disk is read. On a Ryzen 5 4600H under KVM, at four
+processors, whoever writes waits 335, 443 and 645 ms at the longest, of which 100, 200 and 400
+are the HAL's delays, and whoever reads the other disk 6.
+
+What must not wait for `/` while its driver is dead is what it takes to start it: the HAL's loop,
+which has the drivers' modules at hand, `bootstrap`'s thread that answers, the name server,
+`cap_server`, and `exec_server` where it is given an image. The HAL reads the modules that are on
+the root by a thread of their own, and keeps the bytes of each that it has started.
 
 ## A flush
 
@@ -168,7 +234,7 @@ write that one; `ext_server`, which writes what it mounts, does not mount it.
 
 | | a queue | messages |
 |---|---|---|
-| who | chora's drivers | `block_device_server`: the boot's disks (until #966), and i386 |
+| who | chora's drivers, on x86-64 | `block_device_server`, on i386 |
 | `blk_lend()` | `blkq_lend()` | `device_register_dma()` |
 | `blk_move()`, many pieces | all under way together | one message after another, pieces in a row on the disk in one |
 | `blk_flush()` | asks the disk | nothing: that protocol has none |
@@ -196,6 +262,6 @@ cache, wherever on the disk the file's blocks are.
 AHCI controller's disks and of virtio's. Entry 88 (`--queue-root ahci` or `virtio`) boots
 with `/` on such a disk and a second file system in a partition of another, a third whose disk
 refuses to empty its cache, and a fourth that `ext_server` is not to mount. `volume_test`
-(entry 89, `--volume-disks`) asks ten questions of the partitions of six disks, and the host
+(entry 89, `--volume-disks`) asks eleven questions of the partitions of six disks, and the host
 compares afterwards what it was not to write. The checks above are taken out one at a time by
 `ablations/965-*` and `ablations/967-*`.

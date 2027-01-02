@@ -7,7 +7,7 @@
  *
  * lapsus clears its memory when it resets, so ramoops keeps nothing there and
  * a boot that stops leaves nothing to read.  A file on a disk does: DIR is the
- * mount of the partition labelled UROSLOG, /log, which ext_server mounts by
+ * mount of the volume part:UROSLOG, /log, which ext_server mounts by
  * its label and which the block server lets nobody else write (-W).
  *
  * The kernel keeps its log in a ring, klog, that any task reads with

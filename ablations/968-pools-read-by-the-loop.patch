@@ -1,0 +1,31 @@
+Kind: ablation
+Issue: #968
+Over: 968-widen-root-dies-as-pools-are-read.patch
+Takes out: the thread that the HAL reads the disk's pools on: its loop reads them, and waits for "/", whose server waits for the driver that the loop is to start
+Run: --iommu intel --edu --entry 68 600 -smp 4
+Expect: chora_test: \[2\] WRONG -- the HAL.s chora on the card, and 30 s on the kernel says nobody claims it
+Note: entry 68 and not 14, where disk_test may be asking something of that driver as it ends.
+
+diff --git a/uros/src/servers/hal_server/hal_modules.c b/uros/src/servers/hal_server/hal_modules.c
+index 197f6db89..b4a25406a 100644
+--- a/uros/src/servers/hal_server/hal_modules.c
++++ b/uros/src/servers/hal_server/hal_modules.c
+@@ -1647,7 +1647,6 @@ void
+ hal_modules_disk_served(void)
+ {
+ 	struct disk_found	*f;
+-	pthread_t		th;
+ 	int			i;
+ 
+ 	f = malloc(sizeof *f);
+@@ -1657,8 +1656,8 @@ hal_modules_disk_served(void)
+ 		for (i = 0; i < n_waiting; i++)
+ 			f->of[i].dev = waiting[i];
+ 		being_read = f;
+-		if (pthread_create(&th, NULL, disk_reader, f) == 0) {
+-			(void)pthread_detach(th);
++		/* ablations/968-pools-read-by-the-loop.patch */
++		if (disk_reader(f) == NULL) {
+ 			printf("hal: \"/\" is served: the disk's pools are read "
+ 			       "for %d device(s) (#964)\n", n_waiting);
+ 			n_waiting = 0;

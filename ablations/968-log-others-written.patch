@@ -1,0 +1,26 @@
+Kind: ablation
+Issue: #968
+Takes out: another system's partition from what is refused to who would write it, in the bundle of a machine whose disks are somebody's: whoever has a capability to write a volume writes that
+Accel: tcg,kvm
+Script: scripts/boot-log-disk-x86_64.sh
+Script: 240
+Expect: disk_test: \[5\] .* -- WRONG
+Note: 967-others-written-by-any is the same of volume_test's disks.
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..228316ef1 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -981,11 +981,7 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 	kr = shows(g, v) == KERN_SUCCESS ? KERN_SUCCESS : KERN_NO_ACCESS;
+ 	/* 🔴 ANOTHER SYSTEM'S PARTITION IS ONLY READ (#967), but by whoever is allowed that
+ 	 * by name: no manifest that says any volume lets one be written by mistake. */
+-	if (kr == KERN_SUCCESS && v->number != 0 && !v->ours && (ops & CAP_OP_BLK_WRITE)) {
+-		g->op = ops | (uint32_t)CAP_OP_VOLUME_OTHERS;
+-		if (shows(g, v) != KERN_SUCCESS)
+-			kr = D_READ_ONLY;
+-	}
++	/* ablations/968-log-others-written.patch */
+ 	if (kr == KERN_SUCCESS && (ops & CAP_OP_BLK_WRITE))
+ 		kr = nobody_writes(v);
+ 	if (kr == KERN_SUCCESS)

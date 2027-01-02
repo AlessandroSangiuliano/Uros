@@ -296,7 +296,7 @@ dump_registry(void)
 /* #964: the port the name server tells when "/" is mounted, while watched. */
 static mach_port_t	disk_watch = MACH_PORT_NULL;
 
-/* #964: the HAL's own port for its restarts' timers. */
+/* #964: the HAL's own port, for its restarts' timers and its reader. */
 static mach_port_t	restart_port = MACH_PORT_NULL;
 
 /*
@@ -313,12 +313,13 @@ hal_demux(mach_msg_header_t *in, mach_msg_header_t *out)
 	hal_request_sender = urmach_msg_sender(in);
 
 	/*
-	 * #964: a restart's delay is over.  The HAL alone holds a send right to
-	 * this port, for its timers, so what arrives on it is theirs.
+	 * #964: a restart's delay is over, or the disk's modules are read (#968).
+	 * The HAL alone holds a send right to this port, for threads of its own, so
+	 * what arrives on it is theirs.
 	 */
 	if (MACH_PORT_VALID(restart_port) &&
 	    in->msgh_local_port == restart_port) {
-		hal_modules_restart_due(in);
+		hal_modules_own_message(in);
 		((mig_reply_error_t *)out)->RetCode = MIG_NO_REPLY;
 		((mig_reply_error_t *)out)->Head.msgh_size =
 			sizeof(mig_reply_error_t);

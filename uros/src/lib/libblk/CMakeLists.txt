@@ -56,8 +56,17 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
   add_mig_userland_client(${UROS_UAPI_DIR}/device/device_master.defs ${_BLKQ_OUT}
                           BLKQ_DM)
 
-  add_library(libblkq STATIC blk_queue.c blk_by_queue.c ${BLKQ_GENERATED}
-              ${BLKQ_DM_GENERATED})
+  # And hal.defs's and chora.defs's, for what becomes of a driver that has died (#968).
+  set(BLKQ_HAL_GENERATED)
+  add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/hal_server/hal.defs
+                          ${_BLKQ_OUT} BLKQ_HAL)
+  set(BLKQ_CHORA_GENERATED)
+  add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/chora/chora.defs
+                          ${_BLKQ_OUT} BLKQ_CHORA)
+
+  add_library(libblkq STATIC blk_queue.c blk_by_queue.c blk_driver.c
+              ${BLKQ_GENERATED} ${BLKQ_DM_GENERATED} ${BLKQ_HAL_GENERATED}
+              ${BLKQ_CHORA_GENERATED})
 
   add_dependencies(libblkq mig_device_header mig_mach_public_headers
                    pthread_impl_published)
@@ -71,6 +80,8 @@ if(UROS_TARGET_ARCH STREQUAL "x86_64")
   target_include_directories(libblkq PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_include_directories(libblkq PRIVATE
     ${_BLKQ_OUT}
+    ${CMAKE_SOURCE_DIR}/src/servers/hal_server
+    ${CMAKE_SOURCE_DIR}/src/lib/libpci
     ${CMAKE_SOURCE_DIR}/src/mach_services/include/sa_mach
     ${CMAKE_SOURCE_DIR}/src/lib/libmach
     ${CMAKE_SOURCE_DIR}/src/lib/libpthreads

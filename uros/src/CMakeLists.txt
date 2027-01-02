@@ -498,13 +498,6 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/dma_reclaim_test)
 endif()
 
-# The block server's -W, a write right only for the partition with the label
-# it names (#915): in the bundle for a real machine that keeps its boot log on
-# a disk, bootstrap_bundle_log.
-if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
-  add_subdirectory(tests/blk_write_label_test)
-endif()
-
 # The kernel's log, written to a file on the partition that machine keeps its
 # boot log on (#915): bootstrap_bundle_log again.
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
@@ -546,28 +539,7 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(servers/hal_server)
 endif()
 
-# block_device_server on x86-64 (#520), and the first task here that moves a
-# byte with a device.
-#
-# 🔑 IT IS NOT HERE FOR ITSELF.  #432's done-when asks that a driver run against
-# a real IOMMU domain and that an out-of-domain DMA be blocked and reported --
-# and nothing in this target's bundle does DMA at all.  hal_server enumerates
-# devices and reads their BARs; the only callers of device_dma_alloc in the tree
-# are this server's two modules and ext_server.  So the IOMMU could be built,
-# programmed and read back while the property it exists to provide stayed
-# undemonstrable for want of anything to demonstrate it on.
-#
-# ⚠️ And the obvious substitute does not work.  The MSI doorbell #457 makes a
-# device write IS a DMA write, but both vendors exclude it: a single-DWORD write
-# to FEEx_xxxxh is an interrupt request, "not subjected to DMA remapping (even
-# if translation structures specify a mapping for this range)".  See the
-# citations in <cpu/iommu_backend.h>.
-#
-# Nothing was holding it out but this file.  Every library it links is already
-# above the gate -- libdl and libmodload came across with #423 precisely because
-# four servers were waiting on them, and this is one of the four.
 if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
-  add_subdirectory(servers/block_device_server)
   # Two tasks racing one I/O range, on purpose (#538): the presence that
   # twenty green boots cannot be.
   add_subdirectory(tests/io_claim_race)
@@ -609,6 +581,10 @@ if(OSFMK_BUILD_KERNEL AND NOT UROS_USERLAND_ARCH_OK)
   add_subdirectory(tests/blkq_test)
   # And the partitions of those disks: by what names, for whom, and until when (#967).
   add_subdirectory(tests/volume_test)
+  # #968: and all of them, whatever the board has, read back in every boot.
+  add_subdirectory(tests/disk_test)
+  # And the driver of one killed while it is in use (#968).
+  add_subdirectory(tests/driver_killed_test)
 endif()
 
 # A capability for one PCI function claims it and no other of its class, and
@@ -860,7 +836,8 @@ endif()
 # for the same reason: superseded by block_device_server/virtio_blk
 # (virtio_blk.so), the only thing the bundle ever shipped.
 
-# Build modular block device server
+# Build modular block device server: i386's alone (#968).  x86-64's disks are
+# chora's, each controller driven by a task of its own (#773).
 if(OSFMK_BUILD_BLOCK_SERVER)
   add_subdirectory(servers/block_device_server)
 endif()

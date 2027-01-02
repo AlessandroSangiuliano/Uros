@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #968
+Takes out: bootstrap's wait for "/" before it reads there a program that is not in the bundle: it looks at once, before ext_server has mounted anything, and the program is not started
+Run: --entry 14 600 -smp 4
+Expect: bootstrap: /mach_servers/[a-z_]+ is not in the bundle, and no ext_server is there
+
+diff --git a/uros/src/servers/bootstrap/x86_64/boot_files.c b/uros/src/servers/bootstrap/x86_64/boot_files.c
+index c7420f21b..364f5d16b 100644
+--- a/uros/src/servers/bootstrap/x86_64/boot_files.c
++++ b/uros/src/servers/bootstrap/x86_64/boot_files.c
+@@ -92,7 +92,8 @@ boot_disk_open(const char *path, struct file *fp)
+ 	if (strncmp(path, BOOT_DEVICE "/", device + 1) != 0)
+ 		return FS_NO_ENTRY;
+ 	path += device;
+-	if (!served && somebody_mounts()) {
++	/* ablations/968-root-not-waited-for.patch */
++	if (!served && somebody_mounts() && name_server_port == MACH_PORT_DEAD) {
+ 		if (name_server_port == MACH_PORT_NULL)
+ 			name_server_port = bootstrap_name_server_port();
+ 		printf("%s: %s is not in the bundle: read once \"/\" is served (#968)\n",

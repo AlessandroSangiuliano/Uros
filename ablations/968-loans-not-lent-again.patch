@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #968
+Takes out: the loans made again to the driver that comes after one that died: it is asked for what is in buffers that it was never lent
+Run: --entry 91 300 -smp 4
+Expect: driver_killed_test: \[[23]\] .* -- WRONG
+
+diff --git a/uros/src/lib/libblk/blk_by_queue.c b/uros/src/lib/libblk/blk_by_queue.c
+index 6b45e1277..32d1a32b6 100644
+--- a/uros/src/lib/libblk/blk_by_queue.c
++++ b/uros/src/lib/libblk/blk_by_queue.c
+@@ -204,7 +204,8 @@ lent_again(struct blk_dev *dev, struct blk_queue *q)
+ 	kern_return_t	kr = KERN_SUCCESS;
+ 	unsigned int	i;
+ 
+-	for (i = 0; kr == KERN_SUCCESS && i < dev->bd_n_lent; i++)
++	/* ablations/968-loans-not-lent-again.patch */
++	for (i = 0; kr == KERN_SUCCESS && i < dev->bd_n_lent && 0; i++)
+ 		kr = blk_queue_lend(q, dev->bd_lent[i].region, &dev->bd_lent[i].number);
+ 	return kr;
+ }

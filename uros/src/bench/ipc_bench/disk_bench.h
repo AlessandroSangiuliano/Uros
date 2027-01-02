@@ -26,9 +26,9 @@
 #include <mach/port.h>
 
 /*
- * Run disk I/O benchmarks.  Discovers ahci_driver and ext2_server via
- * netname_look_up.  Skips silently if servers are not available.
+ * Run disk I/O benchmarks: on a raw partition, and on the root's file system.
+ * What is not served is said and skipped.
  */
-void bench_disk_run(mach_port_t host_port, mach_port_t clock_port);
+void bench_disk_run(mach_port_t clock_port);
 
 #endif /* DISK_BENCH_H */

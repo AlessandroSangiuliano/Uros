@@ -82,6 +82,16 @@ struct blk_dev *blk_open_cap(mach_port_t name_server_port, mach_port_t device_po
 			     const char *name, int wait);
 
 /*
+ * 🔑 A DISK'S DRIVER MAY DIE, AND ANOTHER BE STARTED IN ITS PLACE, while a device is open
+ * (#968).  Where it is served by a queue that is this library's to see to: the same disk or
+ * partition is opened again by its name, what was lent is lent again, and what had not been
+ * answered is asked again.  Whoever called waits for as long as it takes, and is told
+ * nothing.  Only when there is no driver to come -- the HAL has given up on it, or it was
+ * stopped on request -- does a call fail, with KERN_TERMINATED; and the next one looks
+ * again.
+ */
+
+/*
  * blk_read_only — whether what blk_open_cap() opened is not to be written: a partition that
  * its disk's table says is another system's, and that this task's manifest does not let it
  * write (CAP_OP_VOLUME_OTHERS, #967).

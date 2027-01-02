@@ -14,7 +14,7 @@
  * it again the sizes cannot say, since a probe puts back what it wrote: the
  * HAL counts its writes, and is asked for the count before and after (#1125).
  * ⚠️ That second one matters more than it looks: the probe writes to the
- * device, and hal_rescan is a public RPC that block_device_server calls on
+ * device, and hal_rescan is a public RPC, which i386's block server calls on
  * every boot.  A probe on that path would disable the decoding of a disk that
  * is in use.
  *
@@ -61,13 +61,14 @@
 #include <mach/cap_types.h>
 #include <sa_mach.h>
 #include <mach_init.h>			/* name_server_port */
-#include <servers/netname.h>
+#include <servers/netname_wait.h>
 #include <libcap.h>			/* cap_request() */
 #include "hal_server.h"			/* struct hal_device_info */
 #include "hal.h"			/* the user half of hal.defs */
 #include "device_master.h"		/* device_claim, device_mmio_map */
 
 #define MAX_DEVS	HAL_MAX_DEVICES
+#define HAL_THERE_MS	30000u		/* for the HAL to check in */
 
 /*
  * The card of run-x86_64.sh --high-bar: QEMU's ivshmem (1af4:1110), of two
@@ -224,6 +225,25 @@ check_sizes(int n)
 	    "the base or the size is wrong");
 }
 
+/* The driver that the HAL started for each device, and how many times (#964). */
+struct driver_seen {
+	int	state, starts;
+};
+
+static struct driver_seen	driver_before[MAX_DEVS], driver_after[MAX_DEVS];
+
+static void
+drivers_now(const struct hal_device_info *dev, int n, struct driver_seen *d)
+{
+	int	i;
+
+	for (i = 0; i < n; i++)
+		if (hal_get_driver_state(hal_port, dev[i].bus, dev[i].slot,
+					 dev[i].func, &d[i].state, &d[i].starts)
+		    != KERN_SUCCESS)
+			d[i].state = d[i].starts = -1;
+}
+
 /*
  * ── The rescan, which must not touch anything ────────────────────────
  */
@@ -233,10 +253,11 @@ check_rescan(int n_before)
 	kern_return_t	kr;
 	int		n_after, n_common, i;
 	unsigned int	b;
-	int		changed = 0, replaced = 0;
+	int		changed = 0, replaced = 0, driven = 0, moved = 0;
 	unsigned int	scans = 0, writes = 0, scans_after = 0;
 	unsigned int	writes_after = 0;
 
+	drivers_now(before, n_before, driver_before);
 	kr = hal_scan_counts(hal_port, &scans, &writes);
 	if (kr == KERN_SUCCESS)
 		kr = hal_rescan(hal_port);
@@ -340,6 +361,35 @@ check_rescan(int n_before)
 		    writes_after == writes,
 		    "the HAL wrote in devices that it had measured already, "
 		    "and a disk in use stops while it is measured");
+
+	/*
+	 * And the drivers that the HAL started, it leaves running: a scan finds
+	 * their devices again, and starts nothing on them.  A driver may die, or
+	 * be started, by itself meanwhile, and is then said: crash_probe's does
+	 * (#964), up to its limit.
+	 */
+	drivers_now(after, n_after, driver_after);
+	for (i = 0; i < n_after; i++) {
+		driven += driver_before[i].state == HAL_DRIVER_RUNNING;
+		if (driver_before[i].state != HAL_DRIVER_RUNNING ||
+		    (driver_after[i].state == driver_before[i].state &&
+		     driver_after[i].starts == driver_before[i].starts))
+			continue;
+		printf("hal_bar:   %02u:%02u.%u's driver was in state %d after "
+		       "%d start(s) and is now in %d after %d\n", after[i].bus,
+		       after[i].slot, after[i].func, driver_before[i].state,
+		       driver_before[i].starts, driver_after[i].state,
+		       driver_after[i].starts);
+		moved++;
+	}
+	if (driven == 0) {
+		printf("hal_bar: [13] NOT ASKED — the HAL runs no driver on this "
+		       "board\n");
+		return;
+	}
+	printf("hal_bar: %d device(s) have a driver of the HAL's\n", driven);
+	arm("[13] a rescan leaves every driver running, and starts none again",
+	    moved == 0, "a driver was ended or started across a rescan");
 }
 
 /*
@@ -643,10 +693,13 @@ main(void)
 	printf("hal_bar: started — what the HAL says about BARs, and whether "
 	       "one above four gigabytes can be reached\n");
 
-	kr = netname_look_up(name_server_port, "", "hal", &hal_port);
+	/* Waited for: bootstrap starts one program after another and waits for
+	 * none of them, and the HAL has a bus to scan before it checks in. */
+	kr = netname_wait_for(name_server_port, "hal", HAL_THERE_MS, &hal_port);
 	if (kr != KERN_SUCCESS) {
-		printf("hal_bar: WRONG — no \"hal\" in the name server (kr=%d) "
-		       "— 0 of 0 arms passed\n", kr);
+		printf("hal_bar: WRONG — no \"hal\" in the name server in %u s "
+		       "(0x%x)\n", HAL_THERE_MS / 1000, kr);
+		printf("hal_bar: 0 of 1 arms passed -- WRONG\n");
 		return 1;
 	}
 

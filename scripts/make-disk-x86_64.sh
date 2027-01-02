@@ -21,25 +21,23 @@
 # everything it boots is in RAM.
 #
 # So the arrangement the user described -- GRUB loads the kernel and the bundle
-# from the disk like an initrd, the bundle starts the main servers including
-# the block device server, and that server then loads the rest of the system
-# from the same disk -- existed on NEITHER target.  Three harnesses, and each
-# of them had something else doing half the job: QEMU's loader on i386, a CD on
-# x86-64, RAM on the bare-metal ISO.
+# from the disk like an initrd, the bundle starts what it takes to reach a
+# disk, and the rest of the system is loaded from there -- existed on NEITHER
+# target.  Three harnesses, and each of them had something else doing half the
+# job: QEMU's loader on i386, a CD on x86-64, RAM on the bare-metal ISO.
 #
-# This is that arrangement, built for the first time.  One disk, one partition,
-# no CD, nothing handed to QEMU but the drive.
+# This is that arrangement, built for the first time.  No CD, nothing handed to
+# QEMU but the drives.
 #
-# ── One partition, two readers ───────────────────────────────────────
+# ── The boot disk, and the root's ────────────────────────────────────
 #
-# /boot/...        is read by GRUB, in real mode, through the BIOS
-# /mach_servers/.. is read by the block device server, in a task, through
-#                  virtio_blk.so
+# The boot disk has /boot, which GRUB reads in real mode, through the BIOS, and
+# nobody after it: a chora serves it, and its table is an MBR, whose partition is
+# not of Uros's type, so that it may be read there and not written (#967).
 #
-# The same ext2, read twice by two pieces of software that share no code and
-# do not know about each other.  That is deliberate and it is the point: a
-# filesystem this kernel's ext_server writes is one an independent reader can
-# still make sense of, and the boot proves it before the kernel is even loaded.
+# The root is on the first AHCI disk, a partition by the name of uros-root in a
+# GPT.  /mach_servers on it has what bootstrap loads once it is mounted: what
+# bootstrap.conf names and the bundle does not hold (#968).
 #
 # ── Why the GRUB modules live INSIDE core.img ────────────────────────
 #
@@ -105,7 +103,7 @@ GRUB_LIB="${UROS_GRUB_I386_PC:-/usr/lib/grub/i386-pc}"
 IMG_MB=64
 SECT=512
 PART_START=2048
-PART_LABEL=mach_servers
+PART_LABEL=uros_boot
 
 # Which GRUB menu entry boots, read from the environment the way the ISO rule
 # in mach_kernel/CMakeLists.txt reads it, so --entry N keeps working unchanged.
@@ -138,9 +136,12 @@ BOOT_FILES="$BOOTDIR/mach_kernel
 	$SBIN/boot_probe
 	$BUILD/bootstrap.bundle"
 
-# What lives under /mach_servers, read by the block device server once the
-# bundle has started it.  This is the half of the disk the kernel reads.
+# What lives under /mach_servers on the AHCI disks: ext_server asks its inode
+# cache about it (#912).
 DISK_SERVERS="cow_test"
+# And on the root alone: what bootstrap.conf names and the bundle does not hold,
+# so that every boot of the default list loads a program from there (#968).
+ROOT_SERVERS="notify_forge_test"
 
 # What lives at the root of the first AHCI disk, which is what ext_server mounts
 # at /, read by exec_server when a program asks for it by path (#421).  hello_exec
@@ -200,7 +201,7 @@ for f in $BOOT_FILES; do
 	}
 done
 
-for s in $DISK_SERVERS $ROOT_PROGRAMS; do
+for s in $DISK_SERVERS $ROOT_SERVERS $ROOT_PROGRAMS; do
 	[ -f "$SBIN/$s" ] || {
 		echo "make-disk-x86_64: $SBIN/$s is missing — build first" >&2
 		exit 1
@@ -280,11 +281,6 @@ echo "set default=$BOOT_ENTRY" > "$WORK/entry.cfg"
 	echo "cd /boot/grub"
 	echo "write $GRUB_CFG grub.cfg"
 	echo "write $WORK/entry.cfg entry.cfg"
-	echo "mkdir /mach_servers"
-	echo "cd /mach_servers"
-	for s in $DISK_SERVERS; do
-		echo "write $SBIN/$s $s"
-	done
 } | debugfs -w -f /dev/stdin "$PART_IMG" >/dev/null 2>&1
 
 # ── Where GRUB looks for grub.cfg, and why there is nothing else here ──
@@ -347,35 +343,17 @@ dd if="$GRUB_LIB/boot.img" of="$DISK" bs=1 count=440 conv=notrunc status=none
 dd if="$WORK/core.img" of="$DISK" bs="$SECT" seek=1 conv=notrunc status=none
 dd if="$PART_IMG" of="$DISK" bs="$SECT" seek="$PART_START" conv=notrunc status=none
 
-# ── The second disk, on the other controller (#432) ──────────────────
+# ── The disks with the file systems, on the other controller ─────────
 #
-# 🔴 IT EXISTS SO THAT A DRIVER THE IOMMU CAN POLICE HAS SOMETHING TO READ.
-# QEMU's `virtio-blk-pci' is a transitional device, and `iommu_platform=on' --
-# the property that makes a virtio device honour the IOMMU at all -- is
-# refused on anything but a modern-only one:
+# Two of them, on two ports of the one AHCI controller: a driver that holds n
+# ports and is only ever shown one is a driver whose port handling is untested.
+# No GRUB and no /boot: neither is ever booted from.
 #
-#   VIRTIO_F_IOMMU_PLATFORM was supported by neither legacy nor transitional
-#   device
-#
-# Our virtio driver is the legacy interface and cannot talk to a modern-only
-# device, so it cannot be placed behind the IOMMU.  AHCI is an ordinary PCI
-# bus master with nothing to negotiate, which is what #432's staging said from
-# the start.
-#
-# ⚠️ No GRUB and no /boot: this disk is never booted from.  It carries a
-# filesystem because the read-back self-test in block_device.c checks the
-# bytes it finds against the partition table it parsed, and an ext2
-# superblock written by mke2fs is the external oracle that check needs.
-# 🔑 TWO OF THEM, ON TWO PORTS OF THE ONE CONTROLLER.
-#
-# One would exercise a controller with a disk; two exercise the PORT ARRAY,
-# which is the half that was capped at four for no reason anybody wrote down
-# and is now capped at what PxPI can express.  A driver that holds n ports and
-# is only ever shown one is a driver whose port handling is untested.
-#
-# ⚠️ Different labels, because the read-back self-test prints the label it
-# finds and two disks with the same one would make a wrong port look right.
-#
+# Each has a GPT, and its partitions are of Uros's type, which is what a driver
+# serves to be written (#967).  What mounts them goes by their names, in
+# bootstrap.conf: uros-root at /, disk2 at /mnt/disk2.
+UROS_TYPE=7f12d6f7-a523-48bb-b52c-4902db1c0058
+
 # #537: and the disk suite's files on the first, the root ext_server mounts, when
 # this build's bootstrap.conf names ipc_bench -- the disk follows the
 # configuration, as the bundle does (#584).  The same files make-disk-image.sh
@@ -391,34 +369,24 @@ if grep -Eq '^(-[A-Za-z] +)*ipc_bench ' "$BUILD/src/servers/bootstrap/bootstrap.
 	BENCH_FILES="hello.txt bench.dat bench_4m.dat bench_large.dat bench_rand.dat"
 fi
 
-# 🔴 #596: AND ON THE FIRST DISK A THIRD PARTITION, `c', THAT NOBODY OPENS.
-#
-# cap_test [14] writes a block through physical addresses and reads it back,
-# and [27] offers its writes, and both did it on ahci0a -- ext_server's root,
-# mounted, on every full boot -- because the only rule they had was "not the
-# boot disk".  They now write where nobody else holds the partition, which
-# the block server answers (DEV_GET_HOLDERS), and on this target nothing was
-# left: virtio_blk0a is the boot disk and every AHCI partition is mounted.
-# So one is made for it, in the slot that makes it `c': ext_server mounts
-# ahci0a, ahci0b, ahci1a and ahci1b by name, so a `b' would be its
-# /mnt/disk1, and default_pager opens disk0c, which here is virtio's and
-# absent.  Slot 2 stays empty; the block server names a partition by its
-# slot.  Small, and ext2 for the reason the others are: the block server's
-# read-back self-test checks a superblock, and says the filesystem half did
-# not run on a partition without one.
+# #596: and on the first disk another partition, `scratch', that nobody mounts, for
+# whoever writes on a disk to see what comes of it.  Small, and with an ext2, which
+# says whose bytes those are to whoever finds them.
 SCRATCH_MB=2
 SCRATCH_PART="$WORK/ahci-scratch.img"
-# #711: and a megabyte that no partition holds, between `a' and `c'.  A block
-# number that wraps puts a transfer BEFORE the partition it was asked on, and
-# before `c' there was `a', the root ext_server mounts: cap_test's [36] aims the
-# writes that a tree without the bounds check would let through, and they must
-# land where nothing lives.
+# #711: and a megabyte that no partition holds, between the root and that one.  A
+# block number that wraps puts a transfer BEFORE the partition it was asked on, and
+# before `scratch' there was the root: it must land where nothing lives.
 SCRATCH_GAP_MB=1
+# And one after them all, for the table's second copy.
+TABLE_MB=1
 
 ahci_disk_n=0
 for AHCI_DISK in $AHCI_DISKS; do
 	ahci_disk_n=$(( ahci_disk_n + 1 ))
 	AHCI_LABEL="ahci_test$ahci_disk_n"
+	AHCI_NAME=uros-root
+	[ $ahci_disk_n = 1 ] || AHCI_NAME="disk$ahci_disk_n"
 	AHCI_PART="$WORK/ahci-part$ahci_disk_n.img"
 	AHCI_MB=16
 	[ $ahci_disk_n = 1 ] && [ -n "$BENCH_FILES" ] && AHCI_MB=48
@@ -451,6 +419,9 @@ for AHCI_DISK in $AHCI_DISKS; do
 			echo "write $SBIN/$s $s"
 		done
 		if [ $ahci_disk_n = 1 ]; then
+			for s in $ROOT_SERVERS; do
+				echo "write $SBIN/$s $s"
+			done
 			# The disk's pools, which the HAL reads under "/" (#964).
 			echo "mkdir /mach_servers/modules"
 			# Each pool made once: misc holds two modules (#964).
@@ -476,16 +447,14 @@ for AHCI_DISK in $AHCI_DISKS; do
 	} | debugfs -w -f /dev/stdin "$AHCI_PART" >/dev/null 2>&1
 
 	rm -f "$AHCI_DISK"
-	truncate -s "$(( AHCI_MB + AHCI_GAP_MB + AHCI_EXTRA_MB ))M" "$AHCI_DISK"
+	truncate -s "$(( AHCI_MB + AHCI_GAP_MB + AHCI_EXTRA_MB + TABLE_MB ))M" "$AHCI_DISK"
 	SCRATCH_START=$(( (AHCI_MB + AHCI_GAP_MB) * 1024 * 1024 / SECT ))
 	SCRATCH_SECTS=$(( AHCI_EXTRA_MB * 1024 * 1024 / SECT ))
-	# Entries named by partition, so that the scratch one is the third
-	# whatever comes before it (#596).
 	{
-		echo "label: dos"
-		echo "${AHCI_DISK}1 : start=$PART_START, size=$AHCI_PART_SECTS, type=83"
+		echo "label: gpt"
+		echo "start=$PART_START, size=$AHCI_PART_SECTS, type=$UROS_TYPE, name=\"$AHCI_NAME\""
 		[ "$AHCI_EXTRA_MB" = 0 ] ||
-			echo "${AHCI_DISK}3 : start=$SCRATCH_START, size=$SCRATCH_SECTS, type=83"
+			echo "start=$SCRATCH_START, size=$SCRATCH_SECTS, type=$UROS_TYPE, name=\"scratch\""
 	} | sfdisk --quiet "$AHCI_DISK"
 	dd if="$AHCI_PART" of="$AHCI_DISK" bs="$SECT" seek="$PART_START" \
 		conv=notrunc status=none
@@ -498,15 +467,15 @@ for AHCI_DISK in $AHCI_DISKS; do
 			seek="$SCRATCH_START" conv=notrunc status=none
 	fi
 
-	echo "make-disk-x86_64: $AHCI_DISK — no grub, one ext2 partition at"
+	echo "make-disk-x86_64: $AHCI_DISK — no grub, a GPT with $AHCI_NAME, an ext2 at"
 	echo "                  LBA $PART_START (label $AHCI_LABEL), AHCI port $(( ahci_disk_n - 1 ))"
 	if [ $ahci_disk_n = 1 ] && [ -n "$BENCH_FILES" ]; then
 		echo "                  ${AHCI_MB} MB, with ipc_bench's disk files at / (#537): $BENCH_FILES"
 	fi
 	[ "$AHCI_EXTRA_MB" = 0 ] ||
-		echo "                  and partition c at LBA $SCRATCH_START, ${AHCI_EXTRA_MB} MB of ext2 (label ahci_scratch) that nobody opens: cap_test's scratch writes (#596),"
+		echo "                  and scratch at LBA $SCRATCH_START, ${AHCI_EXTRA_MB} MB of ext2 (label ahci_scratch) that nobody mounts (#596),"
 	[ "$AHCI_GAP_MB" = 0 ] ||
-		echo "                  after ${AHCI_GAP_MB} MB that no partition holds, where a wrapped block number on c would land (#711)"
+		echo "                  after ${AHCI_GAP_MB} MB that no partition holds, where a wrapped block number of scratch's would land (#711)"
 done
 echo "make-disk-x86_64: $DISK — bootable, grub core at LBA 1 ($CORE_SECTS sectors),"
 echo "                  one ext2 partition at LBA $PART_START (label $PART_LABEL) holding:"
@@ -514,6 +483,3 @@ for f in $BOOT_FILES; do
 	echo "                  /boot/$(basename "$f")"
 done
 echo "                  /boot/grub/grub.cfg, /boot/grub/entry.cfg (default=$BOOT_ENTRY)"
-for s in $DISK_SERVERS; do
-	echo "                  /mach_servers/$s"
-done

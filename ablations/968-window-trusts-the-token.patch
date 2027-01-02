@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #968
+Takes out: who shows a disk's capability, from its driver's question of the kernel: the token's own owner is asked about in the place of the sender, and a token is good for whoever has its bytes (#747)
+Run: --entry 14 600 -smp 4
+Expect: fork_cap_test: \[4\] WRONG
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..1611c8b20 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -973,7 +973,8 @@ blkq_S_open(mach_port_t volume, unsigned int ops, blkq_cap_t cap, mach_port_t *w
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	memset(g, 0, sizeof *g);
+ 	g->cap = cap;
+-	g->presenter = sender;
++	/* ablations/968-window-trusts-the-token.patch */
++	g->presenter = g->cap.owner;
+ 	g->type = v->number == 0 ? RESOURCE_BLK_DEVICE : RESOURCE_VOLUME;
+ 	g->op = ops;
+ 	/* Before it is verified: what is revoked after moves the epoch past this. */

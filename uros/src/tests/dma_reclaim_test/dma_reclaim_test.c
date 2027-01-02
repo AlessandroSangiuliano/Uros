@@ -109,7 +109,7 @@
 #include <mach_init.h>			/* name_server_port */
 #include <mach/cap_types.h>
 #include <libcap.h>			/* cap_request */
-#include <hal_state.h>			/* HAL_DEV_* */
+#include <hal_device.h>			/* struct hal_device_info, HAL_DEV_* */
 #include "device_master.h"		/* the user half of device_master.defs */
 #include "hal.h"			/* the user half of hal.defs */
 #include <servers/netname.h>
@@ -640,6 +640,110 @@ claim_the_bridge(void)
 
 	bridge_claim_cap = tok.cap_id;
 	return 1;
+}
+
+/*
+ * ── [23] to [25]: what the HAL records of a driver's word (#513, #533) ──
+ *
+ * block_device_server asked these of itself, at each boot of this target, until
+ * it left it (#968).  This task is a registered driver, so whatever the HAL can
+ * check about the REPORTER passes, and what is left to refuse a report is the
+ * kernel's answer about the DEVICE.
+ *
+ * [23] is asked before the claim, of a device that nobody holds.  The refusal is
+ * confirmed by a reading, for a call that failed for some other reason returns an
+ * error too; and by whose the HAL says that the device is.
+ */
+static void
+the_hal_takes_nobodys_word(void)
+{
+	unsigned int	state = (unsigned int)-1, mine = 1;
+	kern_return_t	kr;
+
+	kr = hal_report_probe(hal_port, 0, 0, 0, driver_port, HAL_DEV_BOUND);
+	(void) hal_get_device_state(hal_port, 0, 0, 0, &state);
+	(void) hal_is_device_held_by(hal_port, 0, 0, 0, driver_port, &mine);
+	printf("dma_reclaim:     0:0.0 reported bound by a driver that has not "
+	       "claimed it: kr=%d; the HAL says %u of it, and that it is %s\n",
+	       (int)kr, state, mine ? "this task's" : "not this task's");
+	arm(23, "the HAL asks the kernel, and takes no driver's word",
+	    kr != KERN_SUCCESS && state == HAL_DEV_UNCLAIMED && mine == 0);
+}
+
+/* How many of the devices that the HAL knows it says are bound. */
+static unsigned int
+bound_devices(void)
+{
+	const struct hal_device_info	*dev;
+	vm_offset_t			buf = 0;
+	mach_msg_type_number_t		bytes = 0;
+	unsigned int			n = 0, i, state, bound = 0;
+
+	if (hal_list_devices(hal_port, &buf, &bytes, &n) != KERN_SUCCESS)
+		return 0;
+	dev = (const struct hal_device_info *)buf;
+	for (i = 0; i < n && (i + 1) * sizeof *dev <= bytes; i++)
+		bound += hal_get_device_state(hal_port, dev[i].bus, dev[i].slot,
+					      dev[i].func, &state) == KERN_SUCCESS
+			 && state == HAL_DEV_BOUND;
+	if (bytes != 0)
+		(void) vm_deallocate(mach_task_self(), buf, bytes);
+	return bound;
+}
+
+/*
+ * And with the claim held.  [24] is a value that a client set, and all the others
+ * as nobody set them, and the device this driver's and not whoever's asks; [25] is
+ * a scan, which has no driver to say and must leave the one that it finds: the
+ * registry used to be written over whole by each.
+ */
+static void
+the_hal_keeps_what_it_was_told(void)
+{
+	unsigned int	state = (unsigned int)-1, after = (unsigned int)-1;
+	unsigned int	before = bound_devices(), bound, mine = 0, anothers = 1;
+	kern_return_t	kr, scan;
+
+	kr = hal_report_probe(hal_port, 0, 0, 0, driver_port, HAL_DEV_BOUND);
+	(void) hal_get_device_state(hal_port, 0, 0, 0, &state);
+	bound = bound_devices();
+	(void) hal_is_device_held_by(hal_port, 0, 0, 0, driver_port, &mine);
+	(void) hal_is_device_held_by(hal_port, 0, 0, 0, name_server_port,
+				     &anothers);
+	printf("dma_reclaim:     0:0.0 reported bound by the task that holds it: "
+	       "kr=%d; the HAL says %u of it, that it is %s and %s, and that %u "
+	       "devices are bound where %u were\n", (int)kr, state,
+	       mine ? "this task's" : "not this task's",
+	       anothers ? "another's as well" : "nobody else's", bound, before);
+	arm(24, "the HAL says what a driver told it, and of no other device",
+	    kr == KERN_SUCCESS && state == HAL_DEV_BOUND && before == 0
+	    && bound == 1 && mine == 1 && anothers == 0);
+	scan = hal_rescan(hal_port);
+	(void) hal_get_device_state(hal_port, 0, 0, 0, &after);
+	printf("dma_reclaim:     a rescan: kr=%d; the HAL says %u of 0:0.0\n",
+	       (int)scan, after);
+	arm(25, "a rescan leaves a bound device bound",
+	    scan == KERN_SUCCESS && state == HAL_DEV_BOUND && after == state);
+}
+
+/*
+ * [26]: how often what is no device was refused is a question about nothing.  It was
+ * answered as data, that nothing had been refused and nothing confined it (#599).
+ * block_device_server's AHCI module asked it, on every machine, until x86-64 had it no
+ * more (#968).
+ */
+static void
+no_device_has_faults(void)
+{
+	natural_t	confined = 0, count = 0, lost = 0, undrained = 0;
+	vm_address_t	at = 0;
+	kern_return_t	kr;
+
+	kr = device_dma_faults(device_port, 0x10000, &confined, &count, &at, &lost,
+			       &undrained);
+	printf("dma_reclaim:     the faults of 0x10000, which is no device's number: "
+	       "kr=%d\n", (int)kr);
+	arm(26, "what is no device has no faults to be told", kr == KERN_INVALID_ARGUMENT);
 }
 
 /* What the bridge reaches now, DEVICE_DMA_*; -1 when the kernel would not say. */
@@ -2471,6 +2575,12 @@ main(int argc, char **argv)
 
 		arm(4, "the HAL released the dead driver's device",
 		    was_bound && state == HAL_DEV_UNCLAIMED);
+		if (state == HAL_DEV_UNCLAIMED)
+			the_hal_takes_nobodys_word();
+		else
+			printf("dma_reclaim: [23] NOT ASKED — 0:0.0 is "
+			       "somebody's\n");
+		no_device_has_faults();
 
 		/*
 		 * 🔴 [5] IS THREE OBSERVATIONS AND THE FIRST ONE IS THE POINT.
@@ -2551,6 +2661,7 @@ main(int argc, char **argv)
 
 		/* #599 [7]: while the claim is held. */
 		if (claimed) {
+			the_hal_keeps_what_it_was_told();
 			a_claim_takes_its_grants();
 			while_a_claim_ends();		/* #610: [9] to [18] */
 		} else {
@@ -2558,6 +2669,8 @@ main(int argc, char **argv)
 			       "NOT ASKED, the bridge was not claimed\n");
 			printf("dma_reclaim: [9] to [18] NOT ASKED — nor was it "
 			       "to be claimed again (#610)\n");
+			printf("dma_reclaim: [24] and [25] NOT ASKED — nor to be "
+			       "said bound\n");
 		}
 	} else {
 		printf("dma_reclaim: [4] and [5] cannot run: no HAL — "

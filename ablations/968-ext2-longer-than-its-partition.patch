@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #968
+Takes out: half of the partition `scratch' from the table that make-disk-x86_64.sh writes, and not from the ext2 that it puts there: who mounted it would be refused the blocks of its second half
+Run: --entry 14 600 -smp 4
+Expect: disk_test: \[4\] .* -- WRONG
+
+diff --git a/scripts/make-disk-x86_64.sh b/scripts/make-disk-x86_64.sh
+index e6f0057e1..024c6d0b3 100755
+--- a/scripts/make-disk-x86_64.sh
++++ b/scripts/make-disk-x86_64.sh
+@@ -454,7 +454,7 @@ for AHCI_DISK in $AHCI_DISKS; do
+ 		echo "label: gpt"
+ 		echo "start=$PART_START, size=$AHCI_PART_SECTS, type=$UROS_TYPE, name=\"$AHCI_NAME\""
+ 		[ "$AHCI_EXTRA_MB" = 0 ] ||
+-			echo "start=$SCRATCH_START, size=$SCRATCH_SECTS, type=$UROS_TYPE, name=\"scratch\""
++			echo "start=$SCRATCH_START, size=$(( SCRATCH_SECTS / 2 )), type=$UROS_TYPE, name=\"scratch\""
+ 	} | sfdisk --quiet "$AHCI_DISK"
+ 	dd if="$AHCI_PART" of="$AHCI_DISK" bs="$SECT" seek="$PART_START" \
+ 		conv=notrunc status=none

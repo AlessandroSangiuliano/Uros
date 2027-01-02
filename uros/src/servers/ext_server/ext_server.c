@@ -85,7 +85,6 @@
  */
 static int ext2_verbose = 0;
 #include "vfs_flipc.h"                   /* fast-path protocol (#232) */
-#include "ahci_batch.h"
 #include "device_master.h"
 
 /* MIG stub — generated from mach_port.defs */

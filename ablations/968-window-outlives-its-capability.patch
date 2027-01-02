@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #968
+Takes out: the second look at the capability that a window was opened with: withdrawn, or at the end of its time, it is asked about no more, and the window goes on
+Run: --queue-disks --entry 87 200 -smp 4
+Expect: blkq_test: (AHCI|virtio) \[16\] .* -- WRONG
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..bd5d00cb1 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -152,7 +152,8 @@ grant_holds(struct grant *g)
+ 	uint32_t	now = (uint32_t)urmach_cap_epoch();
+ 	kern_return_t	kr;
+ 
+-	if (__atomic_load_n(&g->epoch, __ATOMIC_ACQUIRE) == now)
++	/* ablations/968-window-outlives-its-capability.patch */
++	if (__atomic_load_n(&g->epoch, __ATOMIC_ACQUIRE) == now || g->refused == KERN_SUCCESS)
+ 		return KERN_SUCCESS;
+ 	pthread_mutex_lock(&grants_lock);
+ 	if (g->refused == KERN_SUCCESS)

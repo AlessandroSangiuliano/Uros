@@ -18,8 +18,8 @@
 #   - Diskless, and unable to reach a disk, but with --log.  GRUB loads the
 #     kernel, bootstrap and the bundle into RAM.  The bundle is the build's
 #     bootstrap-nodisk (target bootstrap_bundle_nodisk): the servers and tests
-#     that drive no device, and no block server, no AHCI module, nothing that
-#     writes a block (#596) or claims a device where the disks are somebody's.
+#     that drive no device, and no driver of a disk, nothing that writes a
+#     block or claims a device where the disks are somebody's.
 #     With --bench-only it is name_server and ipc_bench alone, the way #332
 #     measures.
 #
@@ -34,9 +34,9 @@
 #                 instead of all of them
 #   --log         the bundle that REACHES a disk, for a machine that keeps its
 #                 boot log on one (#915): bootstrap-log, the diskless one with
-#                 the AHCI driver and the block server started with -W, which
-#                 hands out a write right for the partition labelled
-#                 UROS_LOG_LABEL (UROSLOG) and for no other
+#                 chora's AHCI driver, which lets another system's partition be
+#                 read and not written (#967), but for the one that the build's
+#                 UROS_LOG_VOLUME names (part:UROSLOG)
 #   -o OUT.iso    where the ISO goes (default: the build directory)
 #   --kernel      another kernel in the image, as /boot/NAME -- a build with an
 #                 ablation, say; NAME is letters, digits, '.', '_' or '-'
@@ -135,8 +135,8 @@ MKLOG=$(mktemp "${TMPDIR:-/tmp}/uros-baremetal-mkrescue.XXXXXX")
 trap 'rm -rf "$TREE" "$MKLOG"' EXIT
 mkdir -p "$TREE/boot/grub"
 
-# The bundle: nothing in it reaches a disk, but for --log's, whose block server
-# writes to the one partition its label names (#915).
+# The bundle: nothing in it reaches a disk, but for --log's, which writes to the
+# one partition that the build names (#915).
 if [ "$BENCH_ONLY" = 1 ]; then
 	conf=$TREE/bootstrap.conf
 	printf 'name_server name_server\n-H ipc_bench ipc_bench%s\n' "${BENCH_SUITES:+ $BENCH_SUITES}" > "$conf"
@@ -147,7 +147,7 @@ elif [ "$LOG" = 1 ]; then
 	ninja -C "$BUILD" bootstrap_bundle_log >/dev/null || {
 		echo "make-baremetal: the build could not make bootstrap-log.bundle" >&2; exit 1; }
 	cp "$BUILD/bootstrap-log.bundle" "$TREE/boot/bootstrap.bundle"
-	CONTENTS="bootstrap-log ($(sed -n 's/^\(-[A-Za-z] \)*\([a-z_]*\) .*/\2/p' "$BUILD/src/servers/bootstrap/bootstrap-log.conf" | tr '\n' ' ' | sed 's/ $//'); the block server's line: $(grep 'block_device_server' "$BUILD/src/servers/bootstrap/bootstrap-log.conf"))"
+	CONTENTS="bootstrap-log ($(sed -n 's/^\(-[A-Za-z] \)*\([a-z_]*\) .*/\2/p' "$BUILD/src/servers/bootstrap/bootstrap-log.conf" | tr '\n' ' ' | sed 's/ $//'); what is written: $(grep 'ext_server_log' "$BUILD/src/servers/bootstrap/bootstrap-log.conf"))"
 else
 	ninja -C "$BUILD" bootstrap_bundle_nodisk >/dev/null || {
 		echo "make-baremetal: the build could not make bootstrap-nodisk.bundle" >&2; exit 1; }

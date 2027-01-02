@@ -9,8 +9,17 @@ if(NOT UROS_BUILD_MUSL)
   return()
 endif()
 
+# blkq.defs, user half: [4] opens a partition by it (#747).
+set(UROS_MIG_USERLAND_INCLUDES
+    -I${UROS_ARCH_INCLUDE}
+    -I${CMAKE_SOURCE_DIR}/src/mach_kernel)
+set(_FCT_OUT ${CMAKE_CURRENT_BINARY_DIR}/mig)
+set(FCT_BLKQ_GENERATED)
+add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/lib/libblk/blkq.defs ${_FCT_OUT}
+                        FCT_BLKQ)
+
 add_executable(fork_cap_test_bin
-  fork_cap_test.c
+  fork_cap_test.c ${FCT_BLKQ_GENERATED}
 )
 
 add_dependencies(fork_cap_test_bin mig_mach_public_headers musl_extproj)
@@ -29,6 +38,10 @@ target_compile_options(fork_cap_test_bin PRIVATE
 # musl's headers first; libcap's and libmach's come with uros_libc after them.
 target_include_directories(fork_cap_test_bin BEFORE PRIVATE
   ${MUSL_PREFIX}/include
+)
+target_include_directories(fork_cap_test_bin PRIVATE
+  ${_FCT_OUT}
+  ${CMAKE_SOURCE_DIR}/src/lib/libblk
 )
 
 target_link_libraries(fork_cap_test_bin PRIVATE

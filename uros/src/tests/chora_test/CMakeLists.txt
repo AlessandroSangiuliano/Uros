@@ -50,7 +50,7 @@ add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/chora/chora.defs
                         ${_CT_OUT} CT_CHORA)
 list(APPEND CT_MIG_GENERATED ${CT_CHORA_GENERATED})
 
-add_executable(chora_test_bin chora_test.c ${CT_MIG_GENERATED})
+add_executable(chora_test_bin chora_test.c kill_by_name.c ${CT_MIG_GENERATED})
 
 target_compile_options(chora_test_bin PRIVATE
   ${UROS_ARCH_FLAGS} -std=gnu11 -fno-builtin

@@ -74,6 +74,13 @@ struct blkq_about {
 	uint32_t	keeps_writes;	/* in a cache of its own until a flush */
 	uint32_t	is;		/* BLKQ_A_DISK, or one of the two after it */
 	char		serial[24];	/* the disk's */
+	uint64_t	identity;	/* cap_name_hash() of the name that says which it
+					 * is, "partuuid:ID" of a partition and "serial:S"
+					 * of a disk, by whatever name it was found; 0
+					 * where it has none */
+	uint32_t	device;		/* that its driver has: bus << 8 | slot << 3 |
+					 * function */
+	uint32_t	unused;
 };
 
 /*
@@ -82,8 +89,8 @@ struct blkq_about {
  * Uros's, or somebody else's, and that is only read without CAP_OP_VOLUME_OTHERS.
  */
 enum { BLKQ_A_DISK, BLKQ_UROS_VOLUME, BLKQ_ANOTHERS_VOLUME };
-_Static_assert(sizeof(struct blkq_about) == 56,
-	       "blkq.defs carries it as seven words of 64 bits");
+_Static_assert(sizeof(struct blkq_about) == 72,
+	       "blkq.defs carries it as nine words of 64 bits");
 
 typedef struct blkq_about	blkq_about_t;
 typedef struct uros_cap		blkq_cap_t;

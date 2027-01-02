@@ -54,6 +54,7 @@ target_include_directories(dma_reclaim_test_server PRIVATE
   ${_DR_OUT}
   ${CMAKE_SOURCE_DIR}/src/lib/libcap
   ${CMAKE_SOURCE_DIR}/src/servers/hal_server
+  ${CMAKE_SOURCE_DIR}/src/lib/libpci
   ${CMAKE_SOURCE_DIR}/uapi
   ${CMAKE_SOURCE_DIR}/src/lib/libpthreads
   ${CMAKE_BINARY_DIR}/generated/include

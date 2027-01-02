@@ -38,8 +38,10 @@ virtio_disk_attach(struct driver *d)
 	return 0;
 }
 
-/* A virtio disk by the modern interface alone: 1040h and what it is, 2 (§4.1.2). */
-CHORA_DRIVES(CHORA_DRIVES_PCI_ID(0x1af4, 0x1042));
+/* A virtio disk by its modern interface: 1040h and what it is, 2 (§4.1.2); or 1001h, one
+ * with the legacy interface beside it (§4.1.2.1), as QEMU's are unless they are told not. */
+CHORA_DRIVES(CHORA_DRIVES_PCI_ID(0x1af4, 0x1042),
+	     CHORA_DRIVES_PCI_ID(0x1af4, 0x1001));
 
 const struct chora_module_ops virtio_disk_chora_ops = {
 	.name		= "virtio_disk",

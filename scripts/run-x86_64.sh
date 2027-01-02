@@ -297,7 +297,7 @@ PANIC_RE='panic\(cpu|cpu [0-9]+ backtrace \(addr2line'
 # as one that answers it, so each arm that can decline names `NOT ASKED' beside
 # its own PASS — and NOT as a bare alternative, which would let the FIRST test
 # to decline, hundreds of lines early, be read as the end of the boot.
-DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|volume_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|xfile_large: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
+DONE_RE='boot_probe: the 64-bit boot image is running|No bootstrap code loaded with the kernel|no handler|cow_test: [0-9]+ of [0-9]+ arms passed|chora_test: [0-9]+ of [0-9]+ arms passed|fb_test: [0-9]+ of [0-9]+ arms passed|(ahci|virtio_blk)_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of its disks passed|virtio_net_probe@[0-9a-f:.]+: [0-9]+ of [0-9]+ questions of the card passed|time_test: [0-9]+ of [0-9]+ arms passed|flipc_test: [0-9]+ of [0-9]+ arms passed|blkq_test: [0-9]+ of [0-9]+ arms passed|volume_test: [0-9]+ of [0-9]+ arms passed|xfile_unkept: [0-9]+ of [0-9]+ arms passed|xfile_large: [0-9]+ of [0-9]+ arms passed|driver_killed_test: [0-9]+ of [0-9]+ arms passed|dma_stop_test: [0-9]+ of [0-9]+ arms passed|display_test: [0-9]+ of [0-9]+ arms passed|gpu_test: [0-9]+ of [0-9]+ arms passed|gpustat: ended|=== Benchmark complete ===|Assertion failed|panic\(cpu'
 
 # 🔴 A KERNEL SELF-TEST'S SUMMARY ENDS ONLY A BOOT WHOSE LAST THING IT IS
 # (#1065).
@@ -1331,11 +1331,6 @@ must_report 'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passe
 	'It asks the HAL for QEMU'"'"'s edu (--edu), and where there is not one it says so at once; with it, it waits for the names of its drivers, for the answer of each and for its death, and at most five seconds for each transfer, so silence is a stop inside the HAL, cap_server or the kernel'"'"'s end of a claim (#619).' \
 	'dma_stop_test'
 
-# #1125: its last line, which disks-attached.sh holds to the disks' images.
-must_report 'blk: read-back self-test on' 'blk: read back [0-9]* partition(s), [0-9]* with an ext2' \
-	'The block server reads three sectors of each partition through its driver, one partition after the other, and says after the last how many hold a file system, so silence is a read that never came back: the driver'"'"'s wait for its disk, or the kernel'"'"'s delivery of the interrupt that ends it.' \
-	"the block server's read-back"
-
 must_report 'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
 	'It asks the HAL for the display device, claims it, asks the kernel for the framebuffer and maps it, fills the screen, prints eight lines, waits 300 ms and reads every pixel back, unmaps it and maps it again; it waits for the HAL'"'"'s name, for ten seconds at most for the name and for the answer of the task beside it, and for two for a line to be on the screen (#1125), so silence is a stop inside the HAL, cap_server or the kernel'"'"'s device master and console (#499).  Without a display device, or with gpu_server registered, it says NOT ASKED and counts 0 of 0.'
 
@@ -1424,15 +1419,15 @@ must_report 'mount_test (die): started' 'mount_test (die): dying' \
 must_report 'netname_test: started' 'netname_test: [0-9]* of [0-9]* arms passed' \
 	'It is the only client of the name server on this target (#426), so its silence means the RPC surface went quiet rather than that one arm disagreed -- and it runs second in the bundle, before the three programs that fault and kill threads on purpose, precisely so that a failure here cannot be blamed on them.'
 
-# 🔴 #778: BOOTSTRAP'S STAGE 2 MUST END WITH THE BOOT DISK.  Every program it
-# loads after stage 2 comes off disk0a -- ext_server, xfile_test, hal_bar_test,
-# io_claim_race, taskpanic_load -- and each pair below opens only on its own
-# first line, so a boot whose stage 2 never ended lost all five without a word
-# and was passed: #697's A/B, the boot disk's MBR read timed out, four boots of
-# four.  The wait is on the same pair, in expected_reports().
-must_report "bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
-	'Bootstrap waited for the boot disk'"'"'s partition and never got it, so none of the programs it loads from the boot disk after stage 2 started, and no pair of theirs ever opened to ask (#778).' \
-	"bootstrap's stage 2"
+# 🔴 #778: WHAT BOOTSTRAP LOADS FROM THE ROOT MUST BE LOADED.  A program that the
+# bundle does not hold is read once "/" is served (#968), and every program after it
+# in the list waits for that: each pair below opens only on its own first line, so
+# a boot whose root never came would lose them all without a word and be passed.
+# It was so of the boot disk that bootstrap read before (#697's A/B, four boots of
+# four).  The wait is on the same pair, in expected_reports().
+must_report 'bootstrap: /mach_servers/[a-z_0-9]* is not in the bundle' 'bootstrap: /mach_servers/[a-z_0-9]* is read from "/"' \
+	'Bootstrap waited for the root'"'"'s file system to be served and never read from it the program that the bundle does not hold, so neither that program nor any after it in the list was started, and no pair of theirs ever opened to ask (#778, #968).' \
+	"a program from the root"
 
 # #995: bootstrap makes, as it starts, the four notifications it does not ask
 # for, on its servers' notification port and on its trusted one, and says
@@ -1698,7 +1693,7 @@ must_report 'pthread_test: starting' '\[mach_print: cut at 255 bytes\]' \
 must_report 'fault_test: started' 'fault_test: [0-9]* of [0-9]* arms passed' \
 	'It is the last thing a bundle boot does, so it is also what tells this script the run is over (#489) -- a fault_test that starts and says nothing leaves the machine idling until the watchdog, which used to be reported as the run failing rather than as this test not answering.'
 
-# #1117: fperr_test's two instances, blk_write_label_test and hello_world were
+# #1117: fperr_test's two instances, a test since gone (#968) and hello_world were
 # in bundles with no pair, which scripts/bundle-pairs.py now finds of any
 # program a bundle starts; ci/job.sh and the merge test ask it before they boot.
 # fperr_test's arms end on PASS, NOT ASKED or FAIL, its own word for a failure,
@@ -1709,8 +1704,6 @@ must_report 'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKE
 must_report 'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
 	'The same with SIMD'"'"'s division by zero, whose #XF is a precise fault (#515).' \
 	'fperr_test (SIMD arm)'
-must_report 'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
-	'It waits for the block server to publish the log'"'"'s label, then asks every partition for a write open, which only the labelled one may give (#915); silence is a wait that never ended.'
 must_report 'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
 	'bootstrap starts it, and it prints one line and ends.  The line goes to char_server'"'"'s terminal, which most builds have not, so bootstrap'"'"'s two lines are its pair: a hello_world that never ends would otherwise pass by omission.' \
 	hello_world
@@ -1719,13 +1712,13 @@ must_report 'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' tas
 #
 # 🔥 cap_test crossed in #495 and was in NEITHER list for exactly one run,
 # which was enough: it started, printed two arms, went into a poll for a block
-# device server this target does not have, and the run ended and called itself
+# device server that this target did not have, and the run ended and called itself
 # finished without it.  The verdict named five programs and cap_test was not
 # among them -- passed by omission, which is the thing the note above act_test
 # says this file exists to prevent, arriving again the next time the bundle
 # grew.  🔑 Adding to the bundle and adding to these lists are one change.
 must_report 'cap_test: starting' 'cap_test: \(ALL TESTS PASSED\|SOME TESTS FAILED\)' \
-	'Its device arms poll for a block_device_server partition that has not crossed to this target, so its silence is indistinguishable from a run that ended early -- and the arms after them ([6]-[10]) test MIG and kernel refusals that need no device at all (#495).'
+	'Its last arms wait for exec_server, proc_server and the root, so its silence is indistinguishable from a run that ended early (#495).'
 
 # 🔑 Added in the same change as the bundle entry, which is the lesson #495
 # left here: cap_test went into the bundle and into neither list, and one run
@@ -1753,7 +1746,7 @@ must_report 'hal_bar: started' 'hal_bar: [0-9]* of [0-9]* arms passed' \
 
 # 🔑 A SERVER, so its last sentence is not a count of arms but the line it
 # prints before it starts serving (#498).  `ready' is printed only after the
-# mandatory mount of ahci0a succeeded, so it is also the proof that it mounted.
+# mandatory mount of the root succeeded, so it is also the proof that it mounted.
 #
 # ⚠️ The loop that ENDS the run closes this pair on its death as well, and this
 # one does not.  Stopping the wait when it dies keeps a dead ext_server from
@@ -1797,13 +1790,21 @@ must_report '=== ext2 filesystem server' 'ext2: inode table\( NOT ASKED\|: .*\(a
 	'ext_server writes inside that file'"'"'s block so that its inode alone is flushed, and reads it back (#912).  No line means it was never asked.'
 
 # #921: the CD drive DISK_ARGS puts on ahci0's port 2 is told apart by its
-# signature.  A module that took it for a disk fails the board check as well,
+# signature.  A driver that took it for a disk fails the board check as well,
 # with three disks for two; this pair is what says why.
-must_report 'ahci: HBA reset OK' 'ahci: port 2: an ATAPI device' \
-	'The AHCI module reads each port'"'"'s signature once the device is ready, and the empty CD drive on port 2 is an ATAPI device, which it does not drive (#921).  No line means the drive was never told apart: taken for a disk, or never found.' 'ahci'
+must_report 'ahci_disks@[^ ]*: AHCI ' 'ahci_disks@[^ ]*: port 2: no ATA disk, its signature is 0xeb140101' \
+	'The AHCI driver reads each port'"'"'s signature once the device is ready, and the empty CD drive on port 2 is an ATAPI device, which it does not drive (#921).  No line means the drive was never told apart: taken for a disk, or never found.' 'ahci'
+
+# #968: the driver of a disk killed while it is in use.
+must_report 'driver_killed_test: started' 'driver_killed_test: [0-9]* of [0-9]* arms passed' \
+	'Whatever it waits for it gives thirty seconds, so silence is a request that neither the driver that was killed nor the one that came after it answered, and that nobody gave up on.'
+
+# #968: every disk that a driver serves, read back, and its partitions.
+must_report 'disk_test: started' 'disk_test: [0-9]* disk(s) of [0-9]* controller(s): [0-9]* of [0-9]* arms passed' \
+	'It waits for each driver of the HAL'"'"'s, and for each partition that a table has, thirty seconds and no longer, so silence is a driver that does not answer who asks it, or a read that nobody answered.'
 
 must_report '=== ext2 filesystem server' 'ext2: ready, entering message loop' \
-	'It mounts ahci0a and serves it (#498).  Every way out of main() before that line is a failure -- a device it could not open, a capability it was refused, a superblock it could not read -- and each of them ends the task rather than printing a verdict.'
+	'It mounts the root and serves it (#498).  Every way out of main() before that line is a failure -- a device it could not open, a capability it was refused, a superblock it could not read -- and each of them ends the task rather than printing a verdict.'
 
 # 🔑 Two roles of one binary, with a prefix each, so that one of them stopping
 # dead cannot be covered by the other one finishing (#498).  Either may decline
@@ -2797,11 +2798,10 @@ uros_conditions_open
 # shellcheck disable=SC2086
 # ── The boot disk (#520) ──────────────────────────────────────────────
 #
-# 🔑 IT IS THE ONLY THING QEMU IS GIVEN.  GRUB lives in this image's MBR and
-# reads the kernel and the bundle out of its one ext2 partition; the block
-# device server then reads /mach_servers off the SAME partition, through
-# virtio_blk.so, once the bundle has started it.  There is no -cdrom, no
-# -kernel and no -initrd: nothing outside the disk takes part in the boot.
+# 🔑 NOTHING OUTSIDE THE DISKS TAKES PART IN THE BOOT.  GRUB lives in this image's
+# MBR and reads the kernel and the bundle out of its one ext2 partition; the
+# bundle's drivers find the root on the AHCI disk below.  There is no -cdrom, no
+# -kernel and no -initrd.
 #
 # ⚠️ Which is why `-boot d' is gone.  It was here because the disk had an MBR
 # with no boot code and QEMU, preferring the hard disk, would stop at "Booting
@@ -2814,9 +2814,15 @@ uros_conditions_open
 #
 # 🔴 EXCEPT a second AHCI disk named by UROS_X86_64_AHCI2_IMAGE (#498).  That
 # is a disk ANOTHER boot wrote -- typically the one i386 leaves after reading
-# this target's file and writing its own -- and it is attached as it is: the
-# bytes on it are the evidence, so it is never the build's to recreate.  The
-# disk builder is told to make the first AHCI disk only.
+# this target's file and writing its own: the bytes on it are the evidence, so it
+# is never the build's to recreate, nor this run's to write.  The disk builder is
+# told to make the first AHCI disk only.
+#
+# #966: and what is on it, the file system of its first partition, is given to the
+# machine as i386 left it in a partition named disk2 of a GPT's, by which name
+# ext_server mounts it.  i386's disks have an MBR, which has no names.  What this
+# run writes is on that copy, and is given to i386 by disk_image.py's
+# first-partition.
 #
 # #1130: a run in a slot makes its images in a directory of its slot's, inside
 # the build: the build's own are a run's that has the machine to itself, and a
@@ -2839,6 +2845,8 @@ no_disks()
 	     "nothing was booted" >&2
 	exit 2
 }
+
+AHCI_DISK2=
 if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
 	if [ ! -f "$UROS_X86_64_AHCI2_IMAGE" ]; then
 		echo "run-x86_64.sh: UROS_X86_64_AHCI2_IMAGE=$UROS_X86_64_AHCI2_IMAGE" \
@@ -2847,6 +2855,18 @@ if [ -n "${UROS_X86_64_AHCI2_IMAGE:-}" ]; then
 	fi
 	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img" \
 		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
+	AHCI_DISK2=$DISKDIR/disk-another-boots.img
+	python3 "$REPO/scripts/disk_image.py" first-partition \
+		"$UROS_X86_64_AHCI2_IMAGE" "$DISKDIR/another-boots.part" &&
+	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
+		"$DISKDIR/another-boots.part" "$AHCI_DISK2" uros disk2 || {
+		echo "run-x86_64.sh: what $UROS_X86_64_AHCI2_IMAGE has in its first" \
+		     "partition could not be given to the machine (#966)" >&2
+		exit 2
+	}
+	rm -f "$DISKDIR/another-boots.part"
+	echo "run-x86_64.sh: the second AHCI disk is $AHCI_DISK2, with what is in" \
+	     "the first partition of $UROS_X86_64_AHCI2_IMAGE (#498, #966)" >&2
 elif [ -n "$SLOT" ]; then
 	UROS_X86_64_AHCI_DISKS="$DISKDIR/disk-x86_64-ahci.img $DISKDIR/disk-x86_64-ahci2.img" \
 		"$REPO/scripts/make-disk-x86_64.sh" >&2 || no_disks
@@ -2859,22 +2879,23 @@ fi
 # them has GRUB in its MBR, and which one boots is not a thing to leave to
 # enumeration order.
 #
-# The second disk is on ich9-ahci, the same controller i386 has used since
-# #224, and it is here for #432: `virtio-blk-pci' is a transitional device and
-# QEMU refuses `iommu_platform=on' on anything but a modern-only one, so the
-# legacy virtio driver cannot be placed behind the IOMMU at all.  AHCI is an
-# ordinary bus master with nothing to negotiate.
+# The disks with the file systems are on ich9-ahci, the same controller i386 has
+# used since #224, and it is here for #432: QEMU refuses `iommu_platform=on' on a
+# virtio device with the legacy interface beside the modern one, as the boot disk
+# is, so that one's DMA goes round the IOMMU.  AHCI is an ordinary bus master with
+# nothing to negotiate.
 #
-# The disk on port 1 is ahci1a, which ext_server mounts at /mnt/disk2 -- the
-# disk xfile_test writes and the host reads back after the run (#498).  Named
-# once, because the check below has to open the same file qemu was given.
+# The disk on port 1 has the partition disk2, which ext_server mounts at
+# /mnt/disk2 -- the disk xfile_test writes and the host reads back after the run
+# (#498).  Named once, because the check below has to open the same file qemu was
+# given.
 #
 # #921: and on port 2 an empty CD drive, an ATAPI device as lapsus's Marvell
 # had one on port 7, which the AHCI module took for a disk.  It is not one, and
 # two checks say so: the board check below counts ide-hd only, so it requires
 # exactly two disks of this controller, and a must_report pair requires the
 # module's own line about port 2.
-AHCI_DISK2=${UROS_X86_64_AHCI2_IMAGE:-$DISKDIR/disk-x86_64-ahci2.img}
+AHCI_DISK2=${AHCI_DISK2:-$DISKDIR/disk-x86_64-ahci2.img}
 DISK_ARGS="-drive file=$DISKDIR/disk-x86_64.img,if=none,id=urosdisk,format=raw
 	-device virtio-blk-pci,drive=urosdisk,bootindex=0
 	-device ich9-ahci,id=ahci0
@@ -2982,7 +3003,7 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	python3 "$REPO/scripts/disk_image.py" first-partition \
 		"$AHCI_DISK2" "$DISKDIR/queue-disk3.img" &&
 	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
-		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros disk2 &&
+		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros queue2 &&
 	case $QUEUE_ROOT in
 	ahci)	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
 			"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-fourth.img" uros fourth 20480 ;;
@@ -3029,14 +3050,29 @@ fi
 # lost the AHCI controller were passed.  What this command line puts on the
 # board goes into the run's conditions, read off the arguments qemu is given
 # -- the caller's too -- and the verdict requires each controller attached with
-# its disks once the block server has started; scripts/disks-attached.sh says
+# its disks once what drives them has started; scripts/disks-attached.sh says
 # why the requirement is not read off the boot.
 # shellcheck disable=SC2086
-DISKS_ON_BOARD=$(uros_board_disks $DISK_ARGS "$@")
+DISKS_ON_BOARD=$(uros_board_disks $DISK_ARGS $PROBE_ARGS "$@")
 # #1125: and the file systems on them, which its read-back must find.  Before
 # the boot, which writes on some.
 # shellcheck disable=SC2086
-EXT2_ON_BOARD=$(uros_board_ext2 "$REPO/scripts" $DISK_ARGS "$@")
+EXT2_ON_BOARD=$(uros_board_ext2 "$REPO/scripts" $DISK_ARGS $PROBE_ARGS "$@")
+
+# A name that two partitions have is the first's whose driver starts, and where they
+# are two drivers' the one that is mounted changes from a boot to the next: entry 88's
+# second disk was called disk2, as the AHCI controller's, and lost to it in two boots
+# of two on victus.  The disks of volume_test have two such on purpose (#967, #968).
+if [ -z "${VOLUME_DISKS:-}" ]; then
+	# shellcheck disable=SC2046,SC2086
+	TWICE=$(python3 "$REPO/scripts/disk_image.py" names-twice \
+		$(uros_board_images $DISK_ARGS $PROBE_ARGS "$@")) || exit 2
+	[ -z "$TWICE" ] || {
+		echo "run-x86_64.sh: two partitions of the board's disks have one name," \
+		     "and whose it is would change from boot to boot: $TWICE" >&2
+		exit 2
+	}
+fi
 
 # The tree again, the image made (#587).
 TREE_AT_IMAGE=$(uros_tree_look)
@@ -3377,7 +3413,7 @@ missing_keyed_reports() {
 # whose [grace] ends only when its callback has run.
 expected_reports() {
 	"$@" \
-		"bootstrap: stage-2: waiting for 'disk0a'" "bootstrap: stage-2: 'disk0a' acquired" \
+		'bootstrap: /mach_servers/[a-z_0-9]* is not in the bundle' 'bootstrap: /mach_servers/[a-z_0-9]* is read from "/"' \
 		'callout_test: starting' 'callout_test: [0-9]* of [0-9]* arms passed' \
 		'idle_tick_test: starting' 'idle_tick_test: [0-9]* of [0-9]* arms passed' \
 		'idle_print_test: starting' 'idle_print_test: [0-9]* of [0-9]* arms passed' \
@@ -3392,7 +3428,7 @@ expected_reports() {
 		'fault_test: started'   'fault_test: [0-9]* of [0-9]* arms passed' \
 		'fperr_test: x87 arm starting' 'fperr_test: x87 arm \(PASS\|NOT ASKED\|FAIL\)' \
 		'fperr_test: SIMD arm starting' 'fperr_test: SIMD arm \(PASS\|NOT ASKED\|FAIL\)' \
-		'blk_write_label_test: started' 'blk_write_label_test: \([0-9]* of [0-9]* arms passed\|NOT ASKED\)' \
+		'disk_test: started'    'disk_test: [0-9]* disk(s) of [0-9]* controller(s): [0-9]* of [0-9]* arms passed' \
 		'bootstrap: loading .*/hello_world' "bootstrap: '.*/hello_world' task terminated" \
 		'act_test: started'     'act_test: [0-9]* of [0-9]* arms passed' \
 		'msg_server_test: started' 'msg_server_test: [0-9]* of [0-9]* arms passed' \
@@ -3403,11 +3439,11 @@ expected_reports() {
 		'pci_function_test: started' 'pci_function_test: [0-9]* of [0-9]* arms passed' \
 		'pci_group_test: started' 'pci_group_test: [0-9]* of [0-9]* arms passed' \
 		'fb_test: started' 'fb_test: [0-9]* of [0-9]* arms passed' \
-		'blk: read-back self-test on' 'blk: read back [0-9]* partition(s), [0-9]* with an ext2' \
 		'dma_stop_test: started' 'dma_stop_test: [0-9]* of [0-9]* arms passed' \
 		'flipc_test: started'   'flipc_test: [0-9]* of [0-9]* arms passed' \
 		'blkq_test: started'    'blkq_test: [0-9]* of [0-9]* arms passed' \
 		'volume_test: started'  'volume_test: [0-9]* of [0-9]* arms passed' \
+		'driver_killed_test: started' 'driver_killed_test: [0-9]* of [0-9]* arms passed' \
 		'bootstrap: loading .*/flipc_bench' 'flipc_bench: [0-9]* of [0-9]* ways with the data that was written' \
 		'driver_port_test: started' 'driver_port_test: [0-9]* of [0-9]* arms passed' \
 		'driver_port_test: child: started' 'driver_port_test: child: [0-9]* of [0-9]* arms passed' \
@@ -3682,6 +3718,13 @@ if [ -n "${VOLUME_DISKS:-}" ] && grep -aq '^volume_test: [0-9]* of [0-9]* arms p
 	python3 "$REPO/scripts/volume_disks.py" check "$DISKDIR" 2>&1 | tee -a "$LOG" || true
 fi
 
+# #968: and what driver_killed_test said to be on the disk when its driver died is there.
+KILLED_PAGES=$(sed -n 's/^driver_killed_test: \/mnt\/disk2\/killed.dat has \([0-9]*\) pages.*/\1/p' "$LOG" | tail -n 1)
+if [ -n "$KILLED_PAGES" ]; then
+	python3 "$REPO/scripts/driver-killed-check.py" "$AHCI_DISK2" /killed.dat "$KILLED_PAGES" 2>&1 \
+		| tee -a "$LOG" || true
+fi
+
 # ⚠️ Appended, not prepended, and that is not a preference: the verdict tests
 # `head -1 "$LOG"' for qemu's own refusal to start, so a header would answer
 # that question with our own text and the refusal would stop being detectable.
@@ -3777,7 +3820,7 @@ if [ "$CUT_SHORT" = 1 ]; then
 	echo
 	echo "=== verdict ==="
 	# 🔴 A CONTROLLER THAT NEVER ATTACHED IS THE FINDING, NOT THE SILENCE AFTER
-	# IT (#591).  ext_server's first mount waits for ahci0a with no timeout, so
+	# IT (#591).  ext_server's first mount waits for the root with no timeout, so
 	# a boot that lost the AHCI controller goes quiet instead of ending, and
 	# this called it a wedge.  Named first, the cut after it as what came next
 	# -- as --judge on this log names it, asking the controllers before the
@@ -3804,7 +3847,7 @@ if [ "$CUT_SHORT" = 1 ]; then
 	elif [ "$DISKS_RC" = 1 ]; then
 		echo "  then:   NOTHING ARRIVED for ${SECS}s, after ${RUN_SECONDS}s of running."
 		echo "          What reads a missing controller's disks waits for them:"
-		echo "          ext_server's first mount waits for ahci0a with no timeout."
+		echo "          ext_server's first mount waits for the root with no timeout."
 	else
 		echo "  FAILED: NOTHING ARRIVED for ${SECS}s, after ${RUN_SECONDS}s of running."
 		echo "          The watchdog measures progress, not wall time, so this says"

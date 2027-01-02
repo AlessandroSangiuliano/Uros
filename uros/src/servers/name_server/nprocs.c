@@ -289,6 +289,26 @@ watch_watcher(mach_port_t notify, const char *key)
 	(void)mach_port_deallocate(mach_task_self(), previous);
 }
 
+static void netname_remove(mach_port_t name);
+
+/*
+ * #968: whether whoever had `port' has let go of it for good.
+ *
+ * 🔑 A RECORD OF A PORT THAT IS DEAD IS NOBODY'S, and is taken for none.  The
+ * kernel's notice of the death takes it out, and comes behind the requests that
+ * were sent before it: a driver that was started in the place of one that died
+ * was refused the names that it had, as another's, and whoever looked one up was
+ * given a dead right for an answer.
+ */
+static boolean_t
+has_died(mach_port_t port)
+{
+    mach_port_type_t type = 0;
+
+    return mach_port_type(mach_task_self(), port, &type) == KERN_SUCCESS &&
+	   (type & MACH_PORT_TYPE_DEAD_NAME) != 0;
+}
+
 static boolean_t
 netname_find(netname_name_in_t key, name_record_t *thisp, name_record_t **prevp)
 {
@@ -298,6 +318,13 @@ netname_find(netname_name_in_t key, name_record_t *thisp, name_record_t **prevp)
 	 this != NULL;
 	 this = *(prev = &this->next))
 	if (strcmp(this->key, key) == 0) {
+	    mach_port_t dead = has_died(this->name) ? this->name :
+			       has_died(this->sig) ? this->sig : MACH_PORT_NULL;
+
+	    if (dead != MACH_PORT_NULL) {
+		netname_remove(dead);
+		return FALSE;
+	    }
 	    *thisp = this;
 	    *prevp = prev;
 	    return TRUE;
@@ -678,6 +705,22 @@ mount_remove(mach_port_t name)
 	    prev = &this->next;
 }
 
+/* The mount at exactly `prefix'; one whose server has died is none (#968). */
+static mount_record_t
+mount_at(netname_name_in_t prefix)
+{
+    mount_record_t this;
+
+    for (this = mounts; this != NULL; this = this->next)
+	if (strncmp(this->prefix, prefix, sizeof(this->prefix)) == 0) {
+	    if (!has_died(this->port) && !has_died(this->sig))
+		return this;
+	    mount_remove(has_died(this->port) ? this->port : this->sig);
+	    return NULL;
+	}
+    return NULL;
+}
+
 kern_return_t
 do_netname_check_in_mount(mach_port_t server, netname_name_in_t prefix,
 			  mach_port_t sig, mach_port_t port,
@@ -713,9 +756,8 @@ do_netname_check_in_mount(mach_port_t server, netname_name_in_t prefix,
 	return kr;
 
     /* Reject duplicates (caller should check_out_mount first). */
-    for (this = mounts; this != NULL; this = this->next)
-	if (strncmp(this->prefix, prefix, sizeof(this->prefix)) == 0)
-	    return NETNAME_MOUNT_EXISTS;
+    if (mount_at(prefix) != NULL)
+	return NETNAME_MOUNT_EXISTS;
 
     this = (mount_record_t) malloc(sizeof *this);
     if (this == NULL)
@@ -767,17 +809,26 @@ kern_return_t
 do_netname_look_up_mount(mach_port_t server, netname_path_in_t path,
 			 mach_port_t *out_port, netname_name_t out_matched)
 {
-    mount_record_t this, best = NULL;
-    size_t best_len = 0;
+    mount_record_t this, best;
+    size_t best_len;
 
     /* Longest-prefix wins; first hit on equal length is fine since we
-     * reject duplicates at check_in time. */
-    for (this = mounts; this != NULL; this = this->next) {
-	size_t mlen = mount_prefix_match(path, this->prefix);
-	if (mlen > best_len) {
-	    best     = this;
-	    best_len = mlen;
+     * reject duplicates at check_in time.  One whose server has died is none,
+     * as in mount_at(), and the path is then another's: of the mount that it
+     * was made over (#968). */
+    for (;;) {
+	best = NULL;
+	best_len = 0;
+	for (this = mounts; this != NULL; this = this->next) {
+	    size_t mlen = mount_prefix_match(path, this->prefix);
+	    if (mlen > best_len) {
+		best     = this;
+		best_len = mlen;
+	    }
 	}
+	if (best == NULL || (!has_died(best->port) && !has_died(best->sig)))
+	    break;
+	mount_remove(has_died(best->port) ? best->port : best->sig);
     }
 
     if (best == NULL) {
@@ -1516,11 +1567,11 @@ do_netname_notify_mount(mach_port_t server, netname_name_in_t prefix,
     if (prefix[0] != '/')
 	return NETNAME_NOT_YOURS;	/* as a check-in of it would be */
 
-    for (this = mounts; this != NULL; this = this->next)
-	if (strncmp(this->prefix, prefix, sizeof(this->prefix)) == 0) {
-	    notify_watcher_with(notify, this->port, NETNAME_NOTIFY_MOUNT_MSID);
-	    return NETNAME_SUCCESS;
-	}
+    this = mount_at(prefix);
+    if (this != NULL) {
+	notify_watcher_with(notify, this->port, NETNAME_NOTIFY_MOUNT_MSID);
+	return NETNAME_SUCCESS;
+    }
 
     w = (watcher_record_t) malloc(sizeof *w);
     if (w == NULL)

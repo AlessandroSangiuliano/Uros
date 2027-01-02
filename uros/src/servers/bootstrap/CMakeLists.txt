@@ -125,12 +125,14 @@ list(APPEND BOOTSTRAP_SOURCES parse_args.c)
 if(UROS_TARGET_ARCH STREQUAL "i386")
   list(APPEND BOOTSTRAP_SOURCES
     i386/boot_dep.c
+    i386/boot_files.c
     i386/set_regs.c
     i386/formats.c
   )
 else()
   list(APPEND BOOTSTRAP_SOURCES
     x86_64/boot_dep.c
+    x86_64/boot_files.c		# what the bundle has not is under "/" (#968)
     x86_64/set_regs.c
     x86_64/formats.c
   )
@@ -181,8 +183,6 @@ target_include_directories(bootstrap_server PRIVATE
   ${CMAKE_SOURCE_DIR}/src/mach_kernel
   # Top-level include
   ${CMAKE_SOURCE_DIR}/include
-  # Issue #185: stage-2 reads via BDS (libblk) gated by Uros caps (libcap)
-  ${CMAKE_SOURCE_DIR}/src/lib/libblk
   ${CMAKE_SOURCE_DIR}/src/lib/libcap
   # libgpu_console (#199 prep) — printf mirror to gpu_server
   ${CMAKE_SOURCE_DIR}/src/lib/libgpu_console
@@ -195,7 +195,10 @@ target_include_directories(bootstrap_server PRIVATE
 target_link_libraries(bootstrap_server PRIVATE
   -Wl,--start-group
   libsa_fs
-  libblk
+  # What the bundle has not (boot_files.c): i386's is on a disk, whose blocks
+  # libsa_fs reads through libblk, and x86-64's is a file under "/" (#968), by
+  # messages: with a channel it would keep one of the mount's few for good.
+  $<IF:$<STREQUAL:${UROS_TARGET_ARCH},i386>,libblk,libvfs-mach>
   libcap
   libgpu_console
   libnetname
@@ -269,14 +272,14 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(_SBIN   ${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/sbin)
   set(_MOD    ${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/modules)
 
-  # The lines that are NOT here are the point: i386's bootstrap.conf names
-  # hal_server, block_device_server, default_pager, ext_server and a dozen
-  # more, and bootstrap would go looking for each of them in turn.  It names
-  # what has crossed: the name server, the task that asks the kernel for a
-  # fault (#467), the task that takes its own threads out of calls they will
-  # not finish (#475), the task that forks with copy-on-write (#407), and --
-  # since #495 -- the first server of the fleet plus the only program on
-  # either target that asks it for a capability and checks the answer.
+  # What is mounted, and where, by the names in the disks' tables (#967), which
+  # make-disk-x86_64.sh gives them: nothing here knows which controller a disk is
+  # on.  Each is waited for, as its driver starts beside the rest (#966).
+  set(_ROOT_MOUNTS " -P part:uros-root:/ -P part:disk2:/mnt/disk2")
+
+  # The lists of this target name what drives no disk by itself: the HAL gives
+  # every controller to a chora with the module that declares it, out of the
+  # bundle's pools, and i386's block_device_server is in none of them (#968).
   #
   # ⚠️ The ORDER is load-bearing rather than tidy, and it is least-damage
   # first.  fault_test faults on purpose and act_test kills a thread on
@@ -334,17 +337,16 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # means presenting a capability for its class -- and that is further up
   # still.
   #
-  # 🔴 AND BEFORE block_device_server, because the first of the two also exits
-  # holding the WHOLE DMA region table.  Behind the block server it would be
-  # taking slots from the one task on this target that moves bytes with a
-  # device.
+  # The first of the two exits holding all of the DMA region table that one
+  # task may, a quarter of it (#535): the disks' drivers, which the HAL has
+  # started by then, have their buffers out of the rest.
   #
   # 🔴 NEITHER LINE CARRIES `-w', AND IT WAS TRIED FIRST.  bootstrap blocks on
   # a `-w' entry until it sends bootstrap_completed() or dies, which gave the
   # ordering the experiment needs -- and gave this pair the power to stop the
   # whole boot.  A run was caught where the holder was waiting on an RPC to a
   # HAL that was waiting for a processor (#522), bootstrap was waiting on the
-  # holder, and block_device_server was never started at all.  The two now meet
+  # holder, and the block server was never started at all.  The two now meet
   # by NAME instead, each registering a port and waiting for the other's, so
   # every consequence of one of them hanging stays inside the pair.
   #
@@ -371,19 +373,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # run.  Last means every other verdict is already in the log when it does,
   # and the blame cannot land anywhere else.
   #
-  # ⚠️ IT WAS MOVED TO THE BOOT DISK AND MOVED BACK (#520, #521).  Loading it
-  # through the block device server works -- it was seen to load from
-  # /mach_servers and run every one of its arms -- but not reliably: when the
-  # load overlaps cap_test's own use of that server, a task faults with no
-  # exception server and the boot degrades.  Two runs each way, and the
-  # difference was three extra reads' worth of delay.
-  #
-  # A default that fails one time in two is worse than one that does not
-  # exercise a path: a red line nobody can rely on is how a suite stops being
-  # read.  So the disk is built and attached on every boot -- the block device
-  # server probes it, finds the partition and publishes it, which is more
-  # coverage than the nothing it had -- and the load moves back here until #521
-  # is answered.
+  # A program that the bundle does not hold is read from the root, once it is
+  # mounted (bootstrap's boot_files.c, #968): notify_forge_test is one, in every
+  # boot of this list, which make-disk-x86_64.sh puts in the root's /mach_servers.
   #
   # cap_server (#495) is THIRD, and it is the first entry here that is a
   # server rather than a program that finishes: it is placed right after the
@@ -409,21 +401,6 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # needs cap_server up already blocks until it is.  A second guard over the
   # same race hides which one is holding.
   #
-  # block_device_server is LAST, and after hal_server rather than merely at the
-  # end (#520).  Two rules point the same way for once:
-  #
-  #   - it needs the HAL.  It looks "hal" up in the name server and calls
-  #     hal_register_driver, so ahead of hal_server it would find nothing.
-  #
-  #   - it is the entry most likely to end the run, which is where cow_test's
-  #     rule puts a thing.  It is the first task on this target that touches a
-  #     device with DMA: it loads a plug-in, probes PCI, allocates wired pages,
-  #     programs a controller and takes an interrupt.  Last means every other
-  #     verdict is already in the log when it does.
-  #
-  # ⚠️ It EXITS when it finds no partitions, and that is correct rather than a
-  # failure -- there is nothing to serve.  What it must not do is exit quietly:
-  # see the note in block_server.c on #400.
   # ipc_bench, OFF by default -- and MEASURED, not assumed (#552 done-when 8).
   #
   # 🔴 THE ANSWER IS NO, AND THE REASON IS NOT THE COST.
@@ -475,9 +452,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   set(UROS_BUNDLE_IPC_BENCH_SUITES "" CACHE STRING
       "Which ipc_bench suites the full x86-64 bundle runs (empty: all)")
   if(UROS_BUNDLE_IPC_BENCH AND UROS_BUNDLE_IPC_BENCH_SUITES)
-    set(_IPC_BENCH_LINE "-H ipc_bench ipc_bench ${UROS_BUNDLE_IPC_BENCH_SUITES}\n")
+    set(_IPC_BENCH_LINE "-H -D ipc_bench ipc_bench ${UROS_BUNDLE_IPC_BENCH_SUITES}\n")
   elseif(UROS_BUNDLE_IPC_BENCH)
-    set(_IPC_BENCH_LINE "-H ipc_bench ipc_bench\n")
+    set(_IPC_BENCH_LINE "-H -D ipc_bench ipc_bench\n")
   else()
     set(_IPC_BENCH_LINE "")
   endif()
@@ -508,16 +485,11 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # when somebody asks for it is a server whose regressions are found by the
   # next person who asks.
   #
-  # It mounts ahci0a as / and, when present, ahci1a as /mnt/disk2 -- the two
-  # AHCI disks make-disk-x86_64.sh builds for #432, each an ext2 written by
-  # mke2fs.  Those are the names it has always looked for on i386; nothing here
-  # chooses them.
+  # It mounts what _ROOT_MOUNTS says: the partitions of the two AHCI disks that
+  # make-disk-x86_64.sh builds, each an ext2 written by mke2fs.
   #
-  # ⚠️ LAST of the entries that print through the kernel's console, by
-  # cow_test's rule: it is the first task on this target to do filesystem I/O
-  # through block_device_server, so it is the one most likely to end the run.
-  # It stays ahead of char_server for that entry's own reason -- char_server
-  # takes COM1, and everything before it has already been printed.
+  # ⚠️ Ahead of char_server for that entry's own reason -- char_server takes
+  # COM1, and everything before it has already been printed.
   #
   # ⚠️ It never exits: it mounts, prints `ext2: ready' and serves.  So
   # run-x86_64.sh's pair for it closes on that line OR on its death, and judges
@@ -762,7 +734,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   option(UROS_BUNDLE_USH "The x86-64 bundle boots to ush on the serial line" OFF)
   if(UROS_BUNDLE_USH)
     file(GENERATE OUTPUT ${_CONF}
-         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\npipe_server pipe_server\n-D char_server char_server\nush ush\n")
+         CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server${_ROOT_MOUNTS}\n-H proc_server proc_server\npipe_server pipe_server\n-D char_server char_server\nush ush\n")
   elseif(UROS_BUNDLE_PS2 AND OSFMK_BUILD_CHAR_SERVER)
     # #1057: char_server with the 8042's modules, and nothing that talks over
     # the line or takes the processors, for ush's reason above.  input_test
@@ -772,7 +744,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
          CONTENT "name_server name_server\ncap_server cap_server\n-D char_server char_server\ninput_test input_test 4 8\n")
   else()
   file(GENERATE OUTPUT ${_CONF}
-       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff${_HAL_DISPLAY_LEAVE}\n${_GPU_SERVER_LINE}-D pci_function_test pci_function_test\n-D pci_apart_test pci_apart_test holder\n-D pci_apart_test pci_apart_test check\n-D pci_group_test pci_group_test holder\n-D pci_group_test pci_group_test check\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D block_device_server block_device_server\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
+       CONTENT "name_server name_server\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\n-D irq_claim_test irq_claim_test\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\n-H -D cap_test cap_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff${_HAL_DISPLAY_LEAVE}\n${_GPU_SERVER_LINE}-D pci_function_test pci_function_test\n-D pci_apart_test pci_apart_test holder\n-D pci_apart_test pci_apart_test check\n-D pci_group_test pci_group_test holder\n-D pci_group_test pci_group_test check\n-D driver_port_test driver_port_test\n-D irq_claim_test irq_claim_test msi\n-D dma_reclaim_test dma_reclaim_test holder\n-D dma_reclaim_test dma_reclaim_test check\n-D disk_test disk_test\n-D hal_bar_test hal_bar_test\n-D io_claim_race io_claim_race a\n-D io_claim_race io_claim_race b\n-D ext_server ext_server${_ROOT_MOUNTS}\nxfile_test xfile_test read /mnt/disk2/from_i386.dat\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nmount_test mount_test\nmount_test mount_test die\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\nnotify_forge_test notify_forge_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}${_IPC_BENCH_LINE}")
   endif()
   endif()
 
@@ -804,10 +776,6 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/cap_test.cmf")
   set(_DMARECLAIM_CMF
     "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/dma_reclaim_test.cmf")
-  # #511: the task that drives the disks, which had no policy file and
-  # therefore never reached the manifest check at all.
-  set(_BDS_CMF
-    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/block_device_server.cmf")
   # #511: the test that owns the network card.  Without its manifest cap_server
   # refuses the card's capability and the test says WRONG (#590).
   set(_IRQ_CMF
@@ -855,17 +823,16 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # where irq_claim_test owns the network card.  This one runs what a chora
   # needs -- cap_server for its port, exec_server to load it and the HAL to
   # start one on each device, with chora's image from this bundle (#964) --
-  # then the disk and the root, and chora_test last, so that its last line
-  # ends the run (run-x86_64.sh).  The HAL's line leaves the display and the
-  # disk's controller to others here (#970, #914): the card and edu are its
-  # choras'.  chora_test's line has -H, the
+  # then the root, and chora_test last, so that its last line ends the run
+  # (run-x86_64.sh).  The HAL's line leaves the display to others here (#970).
+  # chora_test's line has -H, the
   # master host port, for its [10] to find the card's chora among the tasks
   # and kill it, as an administrator would (#964).
   # #973: modload_test before it, waited for (-w): libmodload is how a chora
   # fetches its module, and the test's two pools are in the bundle.
   set(_CHORA_CONF ${CMAKE_CURRENT_BINARY_DIR}/chora.conf)
   file(GENERATE OUTPUT ${_CHORA_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x03 --leave 0x010601\n-D block_device_server block_device_server\n-D ext_server ext_server\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x03\n-D ext_server ext_server${_ROOT_MOUNTS}\n-w modload_test modload_test\n-H -D chora_test chora_test\n")
   # #970: bootfb's own list, which the GRUB entry that gives bootstrap
   # `-f bootfb.conf' reads: what a chora needs -- cap_server for its port,
   # exec_server to load it and the HAL to start one on each device -- then
@@ -907,9 +874,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # controller to a chora with ahci_probe, and every virtio disk of the modern
   # interface alone to one with virtio_blk_probe, and they touch the disks that
   # carry their serial numbers (run-x86_64.sh --probe-disks) and no other.  No
-  # server drives a disk here, and no root is mounted.  The probes are in a pool of
-  # their own, which the HAL's line has it look in (#965).  In the lists above the
-  # bundle's ahci_disks is kept from the disk's controller by --leave 0x010601.
+  # root is mounted here.  The probes are in a pool of their own, which the HAL's
+  # line has it look in (#965).
   set(_DISKS_CONF ${CMAKE_CURRENT_BINARY_DIR}/disks.conf)
   file(GENERATE OUTPUT ${_DISKS_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03 --pool 0x01=probe\n")
@@ -924,7 +890,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # it is a program of musl, which waits for that one on its way to main() -- and
   # flipc_test last, whose last line ends the run once flipc_bench's has come too.
   if(UROS_BUILD_MUSL)
-    set(_FLIPC_BENCH_LINES "cap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff --leave 0x03\n-D block_device_server block_device_server\n-D ext_server ext_server\n-H proc_server proc_server\nflipc_bench flipc_bench -k\n")
+    set(_FLIPC_BENCH_LINES "cap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server${_ROOT_MOUNTS}\n-H proc_server proc_server\nflipc_bench flipc_bench -k\n")
     set(_FLIPC_BENCH_FILE "flipc_bench:${_SBIN}/flipc_bench")
     set(_FLIPC_BENCH_DEP flipc_bench_bin)
   else()
@@ -950,7 +916,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # #965: and a file system over them, which GRUB entry 88 reads: ext_server mounts the disks
   # of --queue-root, two of them whole, by their serial numbers, and of the second its
   # partition, by its name (#967); the fourth's it is not to mount.  xfile_test writes on the
-  # second; musl_test asks of the root what it asks of the block server's; and what a sync of
+  # second; musl_test asks of the root what it asks of the default list's; and what a sync of
   # the third says, whose disk does not empty its own cache, is asked last.
   if(UROS_BUILD_MUSL)
     set(_BLKFS_MUSL_LINE "musl_test musl_test\n")
@@ -959,13 +925,18 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   endif()
   set(_BLKFS_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkfs.conf)
   file(GENERATE OUTPUT ${_BLKFS_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:disk2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3 -P part:fourth:/mnt/disk1\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:queue2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3 -P part:fourth:/mnt/disk1\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
   # #725: and one of 5 GiB whose first four have no room, which GRUB entry 90 reads, with the
   # disks of --queue-root large: xfile_test writes in it, past them, and then up to the
   # largest size that a file may have, and beyond.
   set(_LARGE_CONF ${CMAKE_CURRENT_BINARY_DIR}/large.conf)
   file(GENERATE OUTPUT ${_LARGE_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:large:/mnt/disk2\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\nxfile_test xfile_test large /mnt/disk2/large.dat\n")
+  # #968: the driver of the root's disk killed, while a file is written, a partition is
+  # written and read, and a disk of another driver's is read, which GRUB entry 91 reads.
+  set(_KILLED_CONF ${CMAKE_CURRENT_BINARY_DIR}/killed.conf)
+  file(GENERATE OUTPUT ${_KILLED_CONF}
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff\n-D ext_server ext_server${_ROOT_MOUNTS}\n-H -D driver_killed_test driver_killed_test\n")
   file(GENERATE OUTPUT ${_FBPANIC_CONF}
        CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x010601\n-H fbpanic fbpanic\n")
   file(GENERATE OUTPUT ${_BOOTFB_CONF}
@@ -988,9 +959,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             blkfs.conf:${_BLKFS_CONF}
             volumes.conf:${_VOLUMES_CONF}
             large.conf:${_LARGE_CONF}
+            killed.conf:${_KILLED_CONF}
             cap_test.cmf:${_CAPTEST_CMF}
             dma_reclaim_test.cmf:${_DMARECLAIM_CMF}
-            block_device_server.cmf:${_BDS_CMF}
             bootstrap.cmf:${_BOOTSTRAP_CMF}
             hal_server.cmf:${_HAL_CMF}
             irq_claim_test.cmf:${_IRQ_CMF}
@@ -1044,19 +1015,16 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             # the HAL, whose device list gives it a line no device raises.
             driver_port_test:${_SBIN}/driver_port_test
             modules/hal/pci_scan.so:${_MOD}/hal/pci_scan.so
-            block_device_server:${_SBIN}/block_device_server
-            # #427: last, and after the block server on purpose.  It
-            # issues a hal_rescan, and the state a rescan that touched
-            # devices would damage is the one where two controllers are
-            # BOUND -- so running it before them would be asking the
-            # question when the answer cannot be wrong.
+            # #427: after the HAL.  It issues a hal_rescan, and the
+            # state a rescan that touched devices would damage is the
+            # one where the disks' controllers are BOUND, as the HAL's
+            # drivers have them by then.
             hal_bar_test:${_SBIN}/hal_bar_test
             # #538: ONE image for two lines, like dma_reclaim_test above --
             # the roles differ by argv.  The race only claims and releases a
-            # range nobody drives (COM3), so it can sit anywhere; here, after
-            # the last driver has claimed its own.  Arm [4] (#577) asks about
-            # virtio-blk's window and waits for that claim itself rather than
-            # trusting this position.
+            # range nobody drives (COM3), so it can sit anywhere.  Arm [4]
+            # (#577) asks about virtio-blk's window and waits for its
+            # driver's claim itself.
             io_claim_race:${_SBIN}/io_claim_race
             ext_server:${_SBIN}/ext_server
             # ⚠️ One entry for two configuration lines, like dma_reclaim_test:
@@ -1072,41 +1040,22 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             proc_server:${_SBIN}/proc_server
             pipe_server:${_SBIN}/pipe_server
             sig_test:${_SBIN}/sig_test
-            # #981: after the HAL and pipe_server, both of which it sends a
-            # forged notification; it waits for their names itself.
-            notify_forge_test:${_SBIN}/notify_forge_test
+            # notify_forge_test is on the root (#968), after the HAL and
+            # pipe_server, both of which it sends a forged notification
+            # (#981); it waits for their names itself.
             # #430: in a list of its own.
             flipc_test:${_SBIN}/flipc_test
             blkq_test:${_SBIN}/blkq_test
             blkq_test.cmf:${CMAKE_BINARY_DIR}/export/uros/${UROS_TARGET_ARCH}/user/manifests/blkq_test.cmf
             volume_test:${_SBIN}/volume_test
             volume_test.cmf:${CMAKE_BINARY_DIR}/export/uros/${UROS_TARGET_ARCH}/user/manifests/volume_test.cmf
+            # #968: after the HAL, which it asks for the disks' drivers.
+            disk_test:${_SBIN}/disk_test
+            disk_test.cmf:${CMAKE_BINARY_DIR}/export/uros/${UROS_TARGET_ARCH}/user/manifests/disk_test.cmf
+            driver_killed_test:${_SBIN}/driver_killed_test
+            driver_killed_test.cmf:${CMAKE_BINARY_DIR}/export/uros/${UROS_TARGET_ARCH}/user/manifests/driver_killed_test.cmf
             ${_FLIPC_BENCH_FILE}
             taskpanic_load:${_SBIN}/taskpanic_load
-            # ⚠️ BOTH drivers now, and ahci.so is here for #432 rather than
-            # for its own sake.  It was left out under #520 because
-            # modload_load_class() loads whatever is in the class and that
-            # issue's staging said one driver at a time.
-            #
-            # 🔴 What brought it back is a fact about QEMU, not a change of
-            # mind: `virtio-blk-pci' is a TRANSITIONAL device, and
-            # `iommu_platform=on' -- the property that makes a virtio device
-            # honour the IOMMU at all -- is refused on anything but a
-            # modern-only one.  QEMU says so on the command line:
-            #
-            #   VIRTIO_F_IOMMU_PLATFORM was supported by neither legacy nor
-            #   transitional device
-            #
-            # Our virtio driver is the legacy interface -- I/O port BAR0,
-            # config at 0x14 -- so it cannot talk to a modern-only device and
-            # therefore cannot be placed behind the IOMMU.  #432 needs a
-            # driver whose DMA the hardware actually polices, and AHCI is an
-            # ordinary PCI bus master with no opt-in to negotiate.
-            #
-            # 🔑 Which is what #432's own staging said from the start: "one
-            # driver at a time, starting with AHCI".
-            modules/block/virtio_blk.so:${_MOD}/block/virtio_blk.so
-            modules/block/ahci.so:${_MOD}/block/ahci.so
             # #963: the test of the HAL's choras, and a module of the network
             # class no chora is told to load, which a chora that loaded its
             # class would load too.  chora_probe, the card's module, is on the
@@ -1155,7 +1104,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
     # its output changed, so the bundle went on shipping a stale manifest while
     # the export tree held the new one.  The symptom was a policy denial for a
     # line the source file plainly contained.
-    DEPENDS mkbundle ${_CAPTEST_CMF} ${_DMARECLAIM_CMF} ${_BDS_CMF}
+    DEPENDS mkbundle ${_CAPTEST_CMF} ${_DMARECLAIM_CMF}
             ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_IRQ_CMF} ${_EXT_CMF}
             ${_MOUNT_TEST_CMF} ${_PROC_CMF} ${_PCIFN_CMF} ${_FB_TEST_CMF} ${_DISPLAY_TEST_CMF}
             ${_HAL_BAR_CMF}
@@ -1163,7 +1112,6 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             dma_reclaim_test_server cap_server_bin pthread_test_server
             cap_test_server dl_test_bin fault_test_bin fperr_test_bin act_test_bin cow_test_bin hal_server hal_pci_scan_module
             msg_server_test_bin
-            block_device_server virtio_blk_module ahci_module
             hal_bar_test_server io_claim_race_bin ext_server_bin xfile_test_bin
             mount_test_bin taskpanic_load_bin
             ${_CHAR_DEP}
@@ -1172,6 +1120,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             notify_forge_test_bin flipc_test_bin ${_FLIPC_BENCH_DEP}
             blkq_test_bin
             volume_test_bin
+            disk_test_bin
+            driver_killed_test_bin
             pci_function_test_bin
             pci_apart_test_bin
             pci_group_test_bin
@@ -1194,22 +1144,21 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             virtio_blk_probe_module virtio_net_probe_module
             ahci_disks_module virtio_disk_module
             ${_DISKS_CONF} ${_NET_CONF} ${_FLIPC_CONF} ${_BLKQ_CONF} ${_BLKFS_CONF}
-            ${_VOLUMES_CONF} ${_LARGE_CONF}
+            ${_VOLUMES_CONF} ${_LARGE_CONF} ${_KILLED_CONF}
             host_bridge_one_too_long_module host_bridge_wrong_ops_module
             edu_again_module crash_update_module
             ${_BOOTFB_CONF} ${_FB_CONF} ${_STOP_CONF} bootfb_module bootfb_test_bin display_test_bin
             ${_FBPANIC_CONF} fbpanic_bin
             ${_GPU_DEP}
-    COMMENT "Bundle: bootstrap.conf + 15 tasks + hal_server + block_device_server + ext_server"
+    COMMENT "Bundle: the lists, the servers and the tests, and chora's modules"
     VERBATIM)
 
   add_custom_target(bootstrap_bundle ALL DEPENDS ${_BUNDLE})
 
   # 🔴 AND A BUNDLE THAT CANNOT REACH A DISK, FOR A REAL MACHINE (#595).
   #
-  # The bundle above starts block_device_server with the AHCI and virtio
-  # drivers, and its tests write scratch blocks (cap_test [14] and [27], #596)
-  # and claim the interrupts, BARs, I/O ports and DMA of the devices they find.
+  # The bundle above has the HAL start the disks' drivers, and its tests claim
+  # the interrupts, BARs, I/O ports and DMA of the devices they find.
   # Under QEMU those devices are QEMU's; on omen they are the owner's disks and
   # controllers.  This one keeps what drives no device: the IPC, thread,
   # activation, fault, FPU, loader and copy-on-write tests, cap_server, the HAL
@@ -1263,44 +1212,51 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   # ── A real machine that keeps its boot log on a disk (#915) ───────────
   #
   # lapsus clears its memory when it resets, so ramoops keeps nothing there,
-  # and its log has to go to a disk: one partition, an ext2 labelled
-  # UROS_LOG_LABEL, on a machine whose other disks are somebody's.  So this is
-  # the bundle above and the block server, started with -W: a write right only
-  # for the partition with that label (blk_write_label_test checks it), and
-  # ext_server mounting that partition at /log by its label, under a manifest
-  # that grants it that partition and that path alone; and bootlog, second
-  # after the name server so that it reads the kernel's log as early as it can,
-  # writing it to /log/boot-N.txt.  The AHCI driver alone, as lapsus has no
-  # virtio.
+  # and its log has to go to a disk: one partition with an ext2, by its name,
+  # UROS_LOG_VOLUME, on a machine whose other disks are somebody's.  So this is
+  # the bundle above and what drives a disk, chora and ahci_disks; ext_server
+  # mounting that partition at /log, under a manifest that grants it that one and
+  # that path alone; and bootlog, second after the name server so that it reads the
+  # kernel's log as early as it can, writing it to /log/boot-N.txt.  The AHCI
+  # driver alone, as lapsus has no virtio.
   #
-  # 🔑 The block server LAST, and its clients ahead of it, waiting for the
-  # names they want: with a line after it bootstrap enters stage 2 and waits
-  # for "disk0a", and "disk0" is the first disk with a device present, whose
-  # partitions on lapsus are Windows's -- none of them published, so stage 2
-  # would wait for ever.
-  set(UROS_LOG_LABEL "UROSLOG" CACHE STRING
-      "The ext2 label of the partition a real machine keeps its boot log on (#915)")
+  # 🔑 What keeps the other disks as they are is what keeps them anywhere (#967): a
+  # partition that its table does not say is Uros's is only read, but by who has a
+  # line for it by its name.  disk_test asks it of each, and writes none.
+  #
+  # The name is one of the volume's, as its driver publishes them: "part:" and what a
+  # GPT calls it, or "partuuid:" and its identifier, which on a disk with an MBR is the
+  # disk's signature and the partition's number, partuuid:1a2b3c4d-01.
+  set(UROS_LOG_VOLUME "part:UROSLOG" CACHE STRING
+      "The name of the partition that a real machine keeps its boot log on (#915)")
   set(_LOG_BUNDLE ${CMAKE_BINARY_DIR}/bootstrap-log.bundle)
   set(_LOG_CONF   ${CMAKE_CURRENT_BINARY_DIR}/bootstrap-log.conf)
-  set(_BWL_CMF
-    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/blk_write_label_test.cmf")
-  # ext_server under a name of its own, ext_server_log, so that cap_server
-  # reads a manifest of its own: the partition with the label, and /log.
-  set(_EXT_LOG_MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/ext_server_log.manifest)
-  configure_file(${CMAKE_SOURCE_DIR}/src/servers/ext_server/ext_server_log.manifest.in
-                 ${_EXT_LOG_MANIFEST} @ONLY)
-  set(_EXT_LOG_CMF
-    "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/ext_server_log.cmf")
-  add_custom_command(
-    OUTPUT ${_EXT_LOG_CMF}
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-            "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests"
-    COMMAND $<TARGET_FILE:mkmanifest> -o ${_EXT_LOG_CMF} ${_EXT_LOG_MANIFEST}
-    DEPENDS mkmanifest ${_EXT_LOG_MANIFEST}
-    COMMENT "mkmanifest: ext_server_log.manifest -> ext_server_log.cmf"
-    VERBATIM)
+  # ext_server and disk_test under names of their own, so that cap_server reads
+  # manifests of their own: that partition, and /log.
+  set(_LOG_CMFS)
+  foreach(_M ext_server_log:servers/ext_server disk_test_log:tests/disk_test)
+    string(REPLACE ":" ";" _M ${_M})
+    list(GET _M 0 _WHO)
+    list(GET _M 1 _FROM)
+    set(_LOG_MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/${_WHO}.manifest)
+    set(_LOG_CMF
+      "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests/${_WHO}.cmf")
+    configure_file(${CMAKE_SOURCE_DIR}/src/${_FROM}/${_WHO}.manifest.in
+                   ${_LOG_MANIFEST} @ONLY)
+    add_custom_command(
+      OUTPUT ${_LOG_CMF}
+      COMMAND ${CMAKE_COMMAND} -E make_directory
+              "${CMAKE_BINARY_DIR}/export/${EXPORT_PLATFORM}/${UROS_TARGET_ARCH}/user/manifests"
+      COMMAND $<TARGET_FILE:mkmanifest> -o ${_LOG_CMF} ${_LOG_MANIFEST}
+      DEPENDS mkmanifest ${_LOG_MANIFEST}
+      COMMENT "mkmanifest: ${_WHO}.manifest -> ${_WHO}.cmf"
+      VERBATIM)
+    list(APPEND _LOG_CMFS ${_LOG_CMF})
+  endforeach()
+  list(GET _LOG_CMFS 0 _EXT_LOG_CMF)
+  list(GET _LOG_CMFS 1 _DISK_LOG_CMF)
   file(GENERATE OUTPUT ${_LOG_CONF}
-       CONTENT "name_server name_server\nbootlog bootlog /log\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x01 --leave 0x00ff\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}-D ext_server_log ext_server -p label:${UROS_LOG_LABEL}:/log\nblk_write_label_test blk_write_label_test ${UROS_LOG_LABEL}\n-D block_device_server block_device_server -W ${UROS_LOG_LABEL}\n")
+       CONTENT "name_server name_server\nbootlog bootlog /log\n-w netname_test netname_test\nboot_ports_test boot_ports_test none\n-D boot_ports_test boot_ports_test device\n-H -D boot_ports_test boot_ports_test both\ncap_server cap_server\npthread_test pthread_test\nmsg_server_test msg_server_test\ndl_test dl_test\nfault_test fault_test\nfperr_test fperr_test x87\nfperr_test fperr_test sse\n-H act_test act_test\n-H cow_test cow_test\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff\n-H proc_server proc_server\npipe_server pipe_server\nsig_test sig_test\n${_MUSL_LINE}-H taskpanic_load taskpanic_load\n${_CHAR_LINE}-D ext_server_log ext_server -P ${UROS_LOG_VOLUME}:/log\n-D disk_test_log disk_test ${UROS_LOG_VOLUME}\n")
   add_custom_command(
     OUTPUT ${_LOG_BUNDLE}
     COMMAND $<TARGET_FILE:mkbundle> -o ${_LOG_BUNDLE}
@@ -1308,9 +1264,8 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             bootstrap.cmf:${_BOOTSTRAP_CMF}
             hal_server.cmf:${_HAL_CMF}
             proc_server.cmf:${_PROC_CMF}
-            block_device_server.cmf:${_BDS_CMF}
-            blk_write_label_test.cmf:${_BWL_CMF}
             ext_server_log.cmf:${_EXT_LOG_CMF}
+            disk_test_log.cmf:${_DISK_LOG_CMF}
             name_server:${_SBIN}/name_server
             netname_test:${_SBIN}/netname_test
             boot_ports_test:${_SBIN}/boot_ports_test
@@ -1329,15 +1284,15 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             pipe_server:${_SBIN}/pipe_server
             sig_test:${_SBIN}/sig_test
             taskpanic_load:${_SBIN}/taskpanic_load
-            blk_write_label_test:${_SBIN}/blk_write_label_test
             ext_server:${_SBIN}/ext_server
             bootlog:${_SBIN}/bootlog
-            block_device_server:${_SBIN}/block_device_server
-            modules/block/ahci.so:${_MOD}/block/ahci.so
+            disk_test:${_SBIN}/disk_test
+            chora:${_SBIN}/chora
+            modules/disk/ahci_disks.so:${_MOD}/disk/ahci_disks.so
             ${_CHAR_FILES}
             ${_MUSL_FILES}
-    DEPENDS mkbundle ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_PROC_CMF} ${_BDS_CMF}
-            ${_BWL_CMF} ${_EXT_LOG_CMF} ext_server_bin bootlog_bin
+    DEPENDS mkbundle ${_BOOTSTRAP_CMF} ${_HAL_CMF} ${_PROC_CMF}
+            ${_LOG_CMFS} ext_server_bin bootlog_bin
             name_server_bin netname_test_bin boot_ports_test_bin cap_server_bin pthread_test_server
             msg_server_test_bin dl_test_bin fault_test_bin fperr_test_bin
             act_test_bin cow_test_bin hal_server hal_pci_scan_module
@@ -1345,9 +1300,9 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
             ${_CHAR_DEP}
             ${_MUSL_DEP}
             exec_server_bin proc_server_bin pipe_server_bin sig_test_bin
-            blk_write_label_test_bin block_device_server ahci_module
+            disk_test_bin chora_bin ahci_disks_module
             ${_LOG_CONF}
-    COMMENT "Bundle for a real machine that keeps its boot log on the partition labelled ${UROS_LOG_LABEL} (#915)"
+    COMMENT "Bundle for a real machine that keeps its boot log on ${UROS_LOG_VOLUME} (#915)"
     VERBATIM)
   add_custom_target(bootstrap_bundle_log DEPENDS ${_LOG_BUNDLE})
 endif()

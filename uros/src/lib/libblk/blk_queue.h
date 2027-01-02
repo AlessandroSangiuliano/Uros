@@ -100,8 +100,8 @@ kern_return_t	blk_wait(struct blk_queue *q, struct blk_request *r);
 void		blk_queue_wakes(const struct blk_queue *q, uint32_t *driver,
 				uint32_t *mine);
 
-/* And how often a thread slept its time out, a second, when what it slept for had come:
- * never, unless a disk takes just as long. */
+/* And how often a thread slept its time out, a tenth of a second, when what it slept for had
+ * come: never, unless a disk takes just as long. */
 uint32_t	blk_queue_overslept(const struct blk_queue *q);
 
 #endif /* _BLK_QUEUE_H_ */

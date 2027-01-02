@@ -1,9 +1,8 @@
 Kind: ablation
 Issue: #533
-Over: 533-widen-another-driver-holds-it.patch
-Takes out: hal_registry_held_by()'s comparison of the port (7ca28c1d) -- a device any driver holds is said to be held by whoever asks, and over the widen, another driver's record read after the refusal, the block server's refusal arm must say the HAL recorded the device as its own
+Takes out: hal_registry_held_by()'s comparison of the port (7ca28c1d) -- a device that any driver holds is said to be held by whoever asks
 Run: --entry 14 600 -smp 4
-Expect: blk: WRONG — the HAL refused this server's claim on 0:0\.0 \(kr=5\) and recorded the device as this server's
+Expect: dma_reclaim: \[24\] the HAL says what a driver told it, and of no other device +FAIL
 
 diff --git a/uros/src/servers/hal_server/hal_registry.c b/uros/src/servers/hal_server/hal_registry.c
 index 0d2c3b9a3..2ba9c10e7 100644

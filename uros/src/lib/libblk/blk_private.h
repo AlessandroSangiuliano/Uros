@@ -27,7 +27,8 @@
 struct blk_lent {
 	vm_address_t	va;
 	vm_size_t	bytes;
-	uint32_t	number;		/* what the queue calls it */
+	uint64_t	region;		/* what the kernel calls it, */
+	uint32_t	number;		/* and the queue */
 	vm_address_t	*pages;		/* where each page of it lies, for a message */
 };
 

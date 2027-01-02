@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #968
+Takes out: the question whether a notice of no senders is the kernel's (#713): whoever has a right to a window ends it for everybody by saying so
+Run: --queue-disks --entry 87 200 -smp 4
+Expect: blkq_test: (AHCI|virtio) \[18\] .* -- WRONG
+
+diff --git a/uros/src/lib/libdriver/disk.c b/uros/src/lib/libdriver/disk.c
+index 5e38a8b27..a54effc23 100644
+--- a/uros/src/lib/libdriver/disk.c
++++ b/uros/src/lib/libdriver/disk.c
+@@ -1260,8 +1260,8 @@ parked_again(struct driver_disk *k)
+ boolean_t
+ driver_disks_demux(mach_msg_header_t *in, mach_msg_header_t *out)
+ {
+-	if (in->msgh_id == MACH_NOTIFY_NO_SENDERS &&
+-	    urmach_notification_from_kernel(in)) {
++	/* ablations/968-anyones-notice-ends-a-window.patch */
++	if (in->msgh_id == MACH_NOTIFY_NO_SENDERS) {
+ 		struct window	*w = window_of(in->msgh_local_port);
+ 
+ 		/* It alone: those made from it have holders of their own. */

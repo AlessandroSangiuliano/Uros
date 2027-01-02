@@ -217,6 +217,30 @@ driver_lent_begin(struct driver *d, struct driver_lent *b, uint64_t op,
 	return kr;
 }
 
+kern_return_t
+driver_lent_carry(struct driver *d, struct driver_lent *b, int into,
+		  uint64_t offset, uint32_t bytes, vm_address_t at)
+{
+	const uint64_t	op = into ? CAP_OP_DMA_DEVICE_WRITE : CAP_OP_DMA_DEVICE_READ;
+	kern_return_t	kr = KERN_SUCCESS;
+
+	/* In the order that cannot wrap. */
+	if (bytes == 0 || offset > b->bytes || bytes > b->bytes - offset)
+		return KERN_INVALID_ARGUMENT;
+	while (kr == KERN_SUCCESS && bytes != 0) {
+		const uint32_t	in = (uint32_t)(offset % PAGE);
+		const uint32_t	here = bytes < PAGE - in ? bytes : (uint32_t)PAGE - in;
+
+		kr = device_dma_copy_lent(d->master_device, d->bdf,
+					  b->pages[offset / PAGE] + in, (natural_t)op,
+					  (char *)&b->cap, sizeof b->cap, at, here);
+		offset += here;
+		at += here;
+		bytes -= here;
+	}
+	return kr;
+}
+
 /*
  * With the lock held: whether the buffer of the name `region' is one that the kernel
  * waits for, and the device has nothing of any loan of it in its hands.

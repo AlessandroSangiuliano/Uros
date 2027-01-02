@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #968
+Takes out: that a scan leaves the record of a device that it finds again: the record is written over, and who had said that the device was its own is forgotten (#427, #533)
+Run: --entry 14 600 -smp 4
+Expect: dma_reclaim: \[25\] a rescan leaves a bound device bound +FAIL
+
+diff --git a/uros/src/servers/hal_server/hal_registry.c b/uros/src/servers/hal_server/hal_registry.c
+index 0d2c3b9a3..b5bcd4eac 100644
+--- a/uros/src/servers/hal_server/hal_registry.c
++++ b/uros/src/servers/hal_server/hal_registry.c
+@@ -108,6 +108,8 @@ hal_registry_add(const struct hal_device_info *dev)
+ 		 * The caller still hears EXISTING, so #173 keeps its property:
+ 		 * a rescan over a stable bus fires no hal_device_added.
+ 		 */
++		/* ablations/968-rescan-forgets-the-driver.patch */
++		registry[existing].state = HAL_DEV_UNCLAIMED;
+ 		return HAL_REGISTRY_ADD_EXISTING;
+ 	}
+ 

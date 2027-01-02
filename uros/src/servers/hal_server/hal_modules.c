@@ -104,6 +104,7 @@ struct pool_module {
 struct pool {
 	char			name[MODULE_NAME_MAX];
 	int			disk;		/* the disk's, not the bundle's */
+	int			read;		/* asked for already */
 	int			listed;		/* bootstrap, or the disk, listed it */
 	int			n;
 	struct pool_module	mods[HAL_POOL_MODULES];
@@ -111,6 +112,35 @@ struct pool {
 
 static struct pool	pools[HAL_MAX_POOLS];
 static int		n_pools;
+
+/* The bundle's are read on the HAL's loop and the disk's on a thread of its own
+ * (disk_reader()): each has the pools that it reads, and the table's end is the one
+ * thing that is both's. */
+static pthread_mutex_t	pools_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* The pool `name', the disk's or the bundle's: the one that there is, or a new one,
+ * with nothing in it yet; NULL when there is no room. */
+static struct pool *
+pool_of(const char *name, int disk)
+{
+	struct pool	*p = NULL;
+	int		i;
+
+	pthread_mutex_lock(&pools_lock);
+	for (i = 0; i < n_pools && p == NULL; i++)
+		if (pools[i].disk == disk && strcmp(pools[i].name, name) == 0)
+			p = &pools[i];
+	if (p == NULL && n_pools < HAL_MAX_POOLS &&
+	    strlen(name) < sizeof pools[0].name) {
+		p = &pools[n_pools];
+		memset(p, 0, sizeof *p);
+		strcpy(p->name, name);
+		p->disk = disk;
+		n_pools++;
+	}
+	pthread_mutex_unlock(&pools_lock);
+	return p;
+}
 
 /*
  * The choras the HAL started, one per device (#964): the task's port, which
@@ -127,15 +157,17 @@ static struct chora_record {
 	struct hal_device_info	dev;
 	char			pool[MODULE_NAME_MAX];
 	char			file[MODULE_NAME_MAX];
-	int			disk;		/* its module from the disk's pool */
 	mach_port_t		task;		/* MACH_PORT_NULL while none runs */
 	int			state;		/* HAL_DRIVER_* */
 	int			starts;		/* every start */
 	int			quick;		/* starts in a row that died soon */
 	tvalspec_t		started;	/* its last start, by the clock */
 	unsigned int		ticket;		/* the restart it waits for */
-	vm_offset_t		given;		/* its module from an update, */
-	mach_msg_type_number_t	given_len;	/* kept for every start: or 0 */
+	vm_offset_t		given;		/* its module, from an update or
+						 * from the disk, kept for every
+						 * start; or 0: the bundle's */
+	mach_msg_type_number_t	given_len;
+	int			updated;	/* an update gave it */
 } choras[HAL_MAX_CHORAS];
 
 /*
@@ -206,8 +238,8 @@ static int disk_file(const char *path, vm_offset_t *data,
 
 /*
  * The module `file' of the pool `pool', as bytes, for a chora (#964): from
- * bootstrap, which serves the bundle's pools, or from the disk's.  0, or -1
- * said.
+ * bootstrap, which serves the bundle's pools, or from the disk's, on the thread
+ * that reads those alone.  0, or -1 said.
  */
 static int
 module_fetch(const char *pool, const char *file, int disk, vm_offset_t *data,
@@ -333,7 +365,7 @@ hal_now(tvalspec_t *t)
  * port -- the driver's port, never the master port -- and loaded by exec_server
  * from chora's image, with a manifest naming this one function, which
  * exec_server cuts to the HAL's `delegatable' line.  It is given the module's
- * bytes, read again here and checked again for `dev', on a port of its own
+ * bytes, had again here and checked again for `dev', on a port of its own
  * whose name is its fifth argument.  It is recorded and its death asked
  * before its thread runs, so that the HAL hears of every end.  A start is
  * counted as it begins: one that fails is a chora that died soon.
@@ -343,7 +375,6 @@ chora_launch(struct chora_record *r)
 {
 	const struct hal_device_info	*dev = &r->dev;
 	const char			*pool = r->pool, *file = r->file;
-	int				disk = r->disk;
 	static const char	envp_blob[] = "";
 	char			argv_blob[3 * MODULE_NAME_MAX + 32];
 	char			module[MODULE_NAME_MAX], where[16], boxname[16];
@@ -401,17 +432,21 @@ chora_launch(struct chora_record *r)
 
 	/*
 	 * The module the chora will be given, and what it declares, again: the
-	 * bytes an update gave, which the record keeps, or the pool's, fetched.
+	 * bytes that the record keeps, an update's or the disk's, or those of the
+	 * bundle's pool, fetched.
+	 *
+	 * 🔴 NEVER FROM THE DISK HERE (#968).  This is the HAL's loop, and the chora
+	 * that it starts may be the one that the disk waits for.
 	 */
 	if (r->given != 0) {
 		mod = r->given;
 		mod_len = r->given_len;
-	} else if (module_fetch(pool, file, disk, &mod, &mod_len) != 0)
+	} else if (module_fetch(pool, file, 0, &mod, &mod_len) != 0)
 		return -1;
 	if (module_score((const void *)mod, mod_len, dev) <= 0) {
 		printf("hal: %s/%s, as %s, does not declare %s: no chora is "
-		       "started (#964)\n", pool, file, r->given != 0 ?
-		       "an update gave it" : disk ? "the disk gives it now" :
+		       "started (#964)\n", pool, file, r->updated ?
+		       "an update gave it" : r->given != 0 ? "the disk gave it" :
 		       "bootstrap gives it now", where);
 		if (r->given == 0)
 			(void)vm_deallocate(mach_task_self(), mod, mod_len);
@@ -490,13 +525,14 @@ chora_launch(struct chora_record *r)
 }
 
 /*
- * A chora for `dev', told the module `file' of the pool `pool', from the disk
- * when `disk' (#964): 0 when it is started, -1 said.  Its record keeps what a
- * restart needs; a first start that fails leaves no record.
+ * A chora for `dev', told the module `file' of the pool `pool' (#964): 0 when it
+ * is started, -1 said.  One of the disk's comes with its bytes, `data', which are
+ * this function's from here on.  Its record keeps what a restart needs; a first
+ * start that fails leaves no record.
  */
 static int
 chora_start(const struct hal_device_info *dev, const char *pool,
-	    const char *file, int disk)
+	    const char *file, vm_offset_t data, mach_msg_type_number_t len)
 {
 	struct chora_record	*r = NULL;
 	int			i;
@@ -507,21 +543,22 @@ chora_start(const struct hal_device_info *dev, const char *pool,
 	if (r == NULL) {
 		printf("hal: all %d choras' slots are taken (#964)\n",
 		       HAL_MAX_CHORAS);
-		return -1;
-	}
-	if (strlen(pool) >= sizeof r->pool || strlen(file) >= sizeof r->file)
-		return -1;
-	memset(r, 0, sizeof *r);
-	r->used = 1;
-	r->dev = *dev;
-	strcpy(r->pool, pool);
-	strcpy(r->file, file);
-	r->disk = disk;
-	if (chora_launch(r) != 0) {
+	} else if (strlen(pool) < sizeof r->pool &&
+		   strlen(file) < sizeof r->file) {
 		memset(r, 0, sizeof *r);
-		return -1;
+		r->used = 1;
+		r->dev = *dev;
+		strcpy(r->pool, pool);
+		strcpy(r->file, file);
+		r->given = data;
+		r->given_len = len;
+		if (chora_launch(r) == 0)
+			return 0;
+		memset(r, 0, sizeof *r);
 	}
-	return 0;
+	if (data != 0)
+		(void)vm_deallocate(mach_task_self(), data, len);
+	return -1;
 }
 
 /*
@@ -677,8 +714,8 @@ chora_died(struct chora_record *r)
 	       "started again (#964)\n", where);
 }
 
-void
-hal_modules_restart_due(const mach_msg_header_t *in)
+static void
+restart_due(const mach_msg_header_t *in)
 {
 	const struct restart_msg	*m = (const struct restart_msg *)in;
 	struct chora_record		*r;
@@ -981,8 +1018,8 @@ hal_driver_update(unsigned int bus, unsigned int slot, unsigned int func,
 		(void)vm_deallocate(mach_task_self(), r->given, r->given_len);
 	r->given = data;
 	r->given_len = len;
+	r->updated = 1;
 	(void)snprintf(r->file, sizeof r->file, "%s.so", name);
-	r->disk = 0;
 	printf("hal: the driver of %s is updated on request: %s/%s, %u bytes "
 	       "given (#964)\n", where, r->pool, r->file, (unsigned)len);
 
@@ -1257,18 +1294,15 @@ pool_read(const char *name)
 	mach_msg_type_number_t	names_count = 0;
 	const char		*q;
 	kern_return_t		kr;
-	int			i;
 
-	for (i = 0; i < n_pools; i++)
-		if (!pools[i].disk && strcmp(pools[i].name, name) == 0)
-			return &pools[i];
-	if (n_pools >= HAL_MAX_POOLS || strlen(name) >= sizeof class_buf) {
+	p = pool_of(name, 0);
+	if (p == NULL) {
 		printf("hal: no room to read the pool %s\n", name);
 		return NULL;
 	}
-	p = &pools[n_pools++];
-	memset(p, 0, sizeof *p);
-	strcpy(p->name, name);
+	if (p->read)
+		return p;
+	p->read = 1;
 	strcpy(class_buf, name);
 
 	kr = bootstrap_list_modules(bootstrap_port, class_buf, &names,
@@ -1328,55 +1362,23 @@ pool_read(const char *name)
 static int
 disk_file(const char *path, vm_offset_t *data, mach_msg_type_number_t *len)
 {
-	vfs_stat_t	st;
-	vfs_fd_t	fd;
-	vm_offset_t	buf = 0;
-	uint64_t	done = 0;
-	ssize_t		r;
+	vm_size_t	bytes;
+	kern_return_t	kr = vfs_read_whole(path, CHORA_GIVEN_MODULE_MAX, data,
+					    &bytes);
 
-	*data = 0;
-	*len = 0;
-	fd = vfs_open(path, VFS_O_RDONLY, 0);
-	if (fd == VFS_FD_INVALID) {
-		printf("hal: %s would not open (#964)\n", path);
-		return -1;
-	}
-	if (vfs_fstat(fd, &st) != 0) {
-		printf("hal: %s: no size (#964)\n", path);
-		(void)vfs_close(fd);
-		return -1;
-	}
-	if (st.st_size == 0 || st.st_size > CHORA_GIVEN_MODULE_MAX ||
-	    vm_allocate(mach_task_self(), &buf, (vm_size_t)st.st_size, TRUE)
-	    != KERN_SUCCESS) {
-		printf("hal: %s: %llu bytes, no module's size (#964)\n", path,
-		       (unsigned long long)st.st_size);
-		(void)vfs_close(fd);
-		return -1;
-	}
-	while (done < st.st_size) {
-		r = vfs_read(fd, (char *)buf + done, (size_t)(st.st_size - done));
-		if (r <= 0)
-			break;
-		done += (uint64_t)r;
-	}
-	(void)vfs_close(fd);
-	if (done != st.st_size) {
-		printf("hal: %s: %llu of its %llu bytes read (#964)\n", path,
-		       (unsigned long long)done, (unsigned long long)st.st_size);
-		(void)vm_deallocate(mach_task_self(), buf, (vm_size_t)st.st_size);
-		return -1;
-	}
-	*data = buf;
-	*len = (mach_msg_type_number_t)done;
-	return 0;
+	*len = (mach_msg_type_number_t)bytes;
+	if (kr == KERN_SUCCESS)
+		return 0;
+	printf("hal: %s was not read: 0x%x (#964)\n", path, kr);
+	return -1;
 }
 
 /*
  * #964: the disk's pool `name', HAL_DISK_POOLS<name>/, read the first time it
  * is asked for, as the bundle's is: each file of it, a module whose
  * declaration is read and kept.  A pool the disk does not have is one with
- * no module, and said.  NULL when there is no room for it, said.
+ * no module, and said.  NULL when there is no room for it, said.  The thread's
+ * that reads the disk alone.
  */
 static struct pool *
 pool_read_disk(const char *name)
@@ -1388,17 +1390,14 @@ pool_read_disk(const char *name)
 	vfs_fd_t		fd;
 	int			i, n;
 
-	for (i = 0; i < n_pools; i++)
-		if (pools[i].disk && strcmp(pools[i].name, name) == 0)
-			return &pools[i];
-	if (n_pools >= HAL_MAX_POOLS || strlen(name) >= sizeof pools[0].name) {
+	p = pool_of(name, 1);
+	if (p == NULL) {
 		printf("hal: no room to read the disk's pool %s\n", name);
 		return NULL;
 	}
-	p = &pools[n_pools++];
-	memset(p, 0, sizeof *p);
-	strcpy(p->name, name);
-	p->disk = 1;
+	if (p->read)
+		return p;
+	p->read = 1;
 	p->listed = 1;
 
 	(void)snprintf(dir, sizeof dir, "%s%s", HAL_DISK_POOLS, name);
@@ -1519,7 +1518,7 @@ hal_module_report(const struct hal_device_info *dev)
 			break;
 		}
 		printf("%s: %s/%s declares it, %s\n", at, c.pool, c.module,
-		       chora_start(dev, c.pool, c.module, 0) == 0 ?
+		       chora_start(dev, c.pool, c.module, 0, 0) == 0 ?
 		       "and its chora is started" :
 		       "and its chora could not be started");
 		break;
@@ -1583,45 +1582,137 @@ hal_modules_disk_watch(void)
 }
 
 /*
- * #964: "/" is served: each device that waited is decided from the disk's
- * pools, and started as one from the bundle's would be, with the bytes read
- * from the disk.
+ * #964: "/" is served: each device that waited is decided from the disk's pools, and
+ * started as one from the bundle's would be, with the bytes read from the disk.
+ *
+ * 🔴 AND THEY ARE READ ON A THREAD OF THEIR OWN (#968).  The driver of the disk that
+ * "/" is on may die while they are, and whoever serves "/" then waits for the one
+ * that the HAL is to start: by its loop, which waits for no disk therefore.  That
+ * thread chooses the module and has its bytes, and gives the loop what it found, by
+ * a message on the port that its restarts come on.
  */
+#define HAL_DISK_READ_ID	29641
+
+struct disk_found {
+	int				n;
+	struct {
+		struct hal_device_info		dev;
+		struct hal_module_choice	c;
+		vm_offset_t			data;
+		mach_msg_type_number_t		len;
+	}				of[HAL_MAX_WAITING];
+};
+
+struct disk_read_msg {
+	mach_msg_header_t	head;
+	struct disk_found	*found;
+};
+
+static struct disk_found	*being_read;	/* one at a time */
+
+static void *
+disk_reader(void *arg)
+{
+	struct disk_found	*f = arg;
+	struct disk_read_msg	m;
+	int			i;
+
+	for (i = 0; i < f->n; i++)
+		if (hal_module_for(&f->of[i].dev, &f->of[i].c, 1) ==
+		    HAL_MODULE_ONE &&
+		    module_fetch(f->of[i].c.pool, f->of[i].c.module, 1,
+				 &f->of[i].data, &f->of[i].len) != 0)
+			f->of[i].data = 0;
+	memset(&m, 0, sizeof m);
+	m.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+	m.head.msgh_size = sizeof m;
+	m.head.msgh_remote_port = restart_port;
+	m.head.msgh_id = HAL_DISK_READ_ID;
+	m.found = f;
+	(void)mach_msg(&m.head, MACH_SEND_MSG, sizeof m, 0, MACH_PORT_NULL,
+		       MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	return NULL;
+}
+
 void
 hal_modules_disk_served(void)
 {
-	struct hal_module_choice	c;
-	char				at[48];
-	int				i;
+	struct disk_found	*f;
+	pthread_t		th;
+	int			i;
 
-	printf("hal: \"/\" is served: the disk's pools are read for %d "
-	       "device(s) (#964)\n", n_waiting);
-	for (i = 0; i < n_waiting; i++) {
-		const struct hal_device_info *dev = &waiting[i];
+	f = malloc(sizeof *f);
+	if (f != NULL && being_read == NULL && MACH_PORT_VALID(restart_port)) {
+		memset(f, 0, sizeof *f);
+		f->n = n_waiting;
+		for (i = 0; i < n_waiting; i++)
+			f->of[i].dev = waiting[i];
+		being_read = f;
+		if (pthread_create(&th, NULL, disk_reader, f) == 0) {
+			(void)pthread_detach(th);
+			printf("hal: \"/\" is served: the disk's pools are read "
+			       "for %d device(s) (#964)\n", n_waiting);
+			n_waiting = 0;
+			return;
+		}
+		being_read = NULL;
+	}
+	free(f);
+	printf("hal: \"/\" is served, and nobody to read the disk's pools: %d "
+	       "device(s) have no driver (#964)\n", n_waiting);
+	n_waiting = 0;
+}
+
+/* What the thread found, on the loop. */
+static void
+disk_was_read(struct disk_found *f)
+{
+	char	at[48];
+	int	i;
+
+	for (i = 0; i < f->n; i++) {
+		const struct hal_device_info	*dev = &f->of[i].dev;
+		const struct hal_module_choice	*c = &f->of[i].c;
 
 		device_at(dev, at, sizeof at);
-		switch (hal_module_for(dev, &c, 1)) {
+		switch (c->verdict) {
 		case HAL_MODULE_ONE:
 			printf("%s: %s/%s, on the disk, declares it, %s\n", at,
-			       c.pool, c.module,
-			       chora_start(dev, c.pool, c.module, 1) == 0 ?
+			       c->pool, c->module, f->of[i].data != 0 &&
+			       chora_start(dev, c->pool, c->module,
+					   f->of[i].data, f->of[i].len) == 0 ?
 			       "and its chora is started" :
 			       "and its chora could not be started");
 			break;
 		case HAL_MODULE_TIE:
 			printf("%s: %s/%s and %s/%s, on the disk, declare it "
 			       "alike, and the HAL chooses neither\n", at,
-			       c.pool, c.module, c.pool, c.rival);
+			       c->pool, c->module, c->pool, c->rival);
 			break;
 		case HAL_MODULE_NONE:
 			printf("%s: no module of %s, in the bundle or on the "
-			       "disk, declares it\n", at, c.pool);
+			       "disk, declares it\n", at, c->pool);
 			break;
 		default:
 			printf("%s: its pool on the disk, %s, could not be "
-			       "read\n", at, c.pool);
+			       "read\n", at, c->pool);
 			break;
 		}
 	}
-	n_waiting = 0;
+	being_read = NULL;
+	free(f);
+}
+
+/* A message on the HAL's own port: what a thread of its has done, or a restart's
+ * delay that is over.  The HAL alone holds a right to send there. */
+void
+hal_modules_own_message(const mach_msg_header_t *in)
+{
+	const struct disk_read_msg	*m = (const struct disk_read_msg *)in;
+
+	if (in->msgh_id == HAL_DISK_READ_ID && in->msgh_size >= sizeof *m &&
+	    being_read != NULL && m->found == being_read)
+		disk_was_read(m->found);
+	else
+		restart_due(in);
 }

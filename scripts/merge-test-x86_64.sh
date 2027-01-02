@@ -218,7 +218,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #   blkq      the harness's verdict, of entry 87's blkq.conf, and blkq_test's fifteen
 #             questions of the queues that chora serves disks by, asked of an AHCI
 #             controller's and of virtio's and passed, all thirty (#965)
-#   volumes   the harness's verdict, of entry 89's volumes.conf, and volume_test's ten
+#   volumes   the harness's verdict, of entry 89's volumes.conf, and volume_test's eleven
 #             questions of the partitions of chora's disks, all passed; and what the
 #             host reads on those disks after the boot, where another system's
 #             partitions are what they were (#967)
@@ -228,6 +228,10 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             xfile_test wrote on the second, was told of the third that a sync
 #             of it had not reached the disk, and was asked both -- where a disk
 #             is not mounted it says NOT ASKED, and "harness" would pass it (#965)
+#   killed    the harness's verdict, of entry 91's killed.conf: the driver of a disk was
+#             killed while a file and a partition of it were written, and started again
+#             each time, whoever wrote was refused nothing, and the host read on the disk
+#             what was said to be there (#968)
 #   large     the harness's verdict, of entry 90's large.conf: xfile_test wrote in a
 #             file system of 5 GiB past its first four, and the host read it back
 #             there; and a file was made as large as one may be, and no larger (#725)
@@ -263,7 +267,7 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             capability for one function, which the HAL's own claim on the bus
 #             would hide from the test (#982)
 #   highbar   what "harness" asks, with a card whose memory is above 4 GiB
-#             (--high-bar): hal_bar_test's twelve arms passed, and among them
+#             (--high-bar): hal_bar_test's thirteen arms passed, and among them
 #             the two that read at both ends of that memory what the host
 #             wrote there -- what "harness" would pass a test that found no
 #             region up there and said NOT ASKED (#1125)
@@ -559,6 +563,10 @@ ENTRIES="
 89 volumes --volume-disks_--iommu_amd
 90 large --queue-root_large
 90 large --queue-root_large 1
+91 killed
+91 killed - 1
+91 killed --iommu_intel
+91 killed --iommu_amd
 68 chora --testdev_--iommu_intel_--edu
 68 chora --testdev_--iommu_intel_--edu 1
 68 chora --testdev_--edu_--q35
@@ -1373,6 +1381,10 @@ chora_commands() {	# log
 # queues' lock would leave waiting for ever (#821).  And
 # never libdriver's line that the kernel placed a buffer past the reach it
 # was told, which would be the kernel's promise broken.
+# #968: and where the kernel said that it refused the device, that it knows of each
+# refusal, and had read out of the engine one that nobody asked about while the
+# driver's processor was busy (#599, #686): the AHCI module's questions, until x86-64
+# had it no more.
 chora_dma() {	# entry full-log
 	local p='edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: ' kind='0x[0-9a-f]{1,8}'
 	local low='0x[0-9a-f]{1,7}' refused='on a device nothing confines' rt='a DMA round trip of 4096 bytes through the device.s buffer'
@@ -1388,6 +1400,10 @@ chora_dma() {	# entry full-log
 		grep -aqE "${p}a DMA buffer within 20 bits, where nothing is free: refused, 0x[0-9a-f]+" "$2" &&
 		grep -aqE "${p}after it, a DMA buffer within 28 bits again: given, at device address $low([^0-9a-f]|\$)" "$2" &&
 		! grep -aq 'the kernel placed a DMA buffer at device address' "$2" || return 1
+	if grep -aqE "${p}before its first buffer the device was told to read memory at 0x[0-9a-f]+, and was refused it" "$2"; then
+		grep -aqE "${p}8 reads of what it was not given, .*, and 0 reads that the kernel knows nothing of" "$2" &&
+			grep -aqE "${p}one more, and 2\^32 cycles of its driver.s processor before the kernel was asked \(0x0\): " "$2" || return 1
+	fi
 	grep -aoE "${p}$rt, at device address $kind: every byte came back, $refused" "$2" | tail -n 1 | grep -oE '0x[0-9a-f]+: every' | cut -d: -f1 | grep .
 }
 
@@ -1424,16 +1440,16 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		NOTE="$(grep -aoE 'flipc_test: [0-9]+ of [0-9]+ arms passed' "$f" | tail -n 1); $(grep -aoE 'flipc_bench: [0-9]+ of [0-9]+ ways' "$f" | tail -n 1) with their data" ;;
 	# #965: a question that was not asked has the count say so.
 	blkq)	harness_ended "$h" &&
-		grep -aq 'blkq_test: 30 of 30 arms passed' "$f" &&
-		NOTE="blkq_test: 30 of 30 arms passed" ;;
+		grep -aq 'blkq_test: 36 of 36 arms passed' "$f" &&
+		NOTE="blkq_test: 36 of 36 arms passed" ;;
 	# #967: and what the host read on the disks afterwards.
 	volumes) harness_ended "$h" &&
-		grep -aq 'volume_test: 10 of 10 arms passed' "$f" &&
+		grep -aq 'volume_test: 11 of 11 arms passed' "$f" &&
 		grep -aq '^volume-disks: .* before the boot: the same' "$f" &&
 		grep -aq '^volume-disks: what volume_test wrote, .*: there' "$f" &&
-		NOTE="volume_test: 10 of 10 arms passed; other systems' partitions as they were" ;;
+		NOTE="volume_test: 11 of 11 arms passed; other systems' partitions as they were" ;;
 	blkfs)	harness_ended "$h" &&
-		[ "$(grep -acE "^blk: '(serial:UROS-(ROOT|DISK3)|part:disk2)' is open .* by its queue" "$f")" = 3 ] &&
+		[ "$(grep -acE "^blk: '(serial:UROS-(ROOT|DISK3)|part:queue2)' is open .* by its queue" "$f")" = 3 ] &&
 		grep -aqE "^ext2: (part:fourth is another system's, and is not mounted|the file system has [0-9]+ blocks of its device's, and there are [0-9]+ )" "$f" &&
 		! grep -aq 'ext2: mount registered at "/mnt/disk1"' "$f" &&
 		grep -aq 'ext2: mount registered at "/"' "$f" &&
@@ -1441,6 +1457,12 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aqE 'xfile_unkept: ([0-9]+) of \1 arms passed' "$f" &&
 		grep -aqE 'xfile-verify: ([0-9]+) of \1 checks passed' "$f" &&
 		NOTE="ext_server's three disks by their queues; $(grep -aoE 'xfile_write: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1), $(grep -aoE 'xfile_unkept: [0-9]+ of [0-9]+ arms' "$f" | tail -n 1), $(grep -aoE 'xfile-verify: [0-9]+ of [0-9]+ checks' "$f" | tail -n 1)" ;;
+	# #968: whoever used the disk was refused nothing while its driver was killed, and the
+	# host has read on it what was said to be there.
+	killed)	harness_ended "$h" &&
+		grep -aqE '^driver_killed_test: 6 of 6 arms passed' "$f" &&
+		grep -aqE '^driver-killed-check: 2 of 2 checks passed' "$f" &&
+		NOTE="$(grep -aoE 'driver_killed_test: .* killed: .*' "$f" | tail -n 1 | sed 's/^driver_killed_test: //' | tr -d '\r')" ;;
 	# #725: written past 4 GiB, read back there by the host, and no file made larger than
 	# one may be.
 	large)	harness_ended "$h" &&
@@ -1582,7 +1604,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 	# #1125: a region above 4 GiB, as the HAL reports it and the kernel
 	# maps it, with what the host wrote in it at both ends.
 	highbar) harness_ended "$h" && flag_took "$e" "$f" &&
-		grep -aq 'hal_bar: 12 of 12 arms passed' "$f" ;;
+		grep -aq 'hal_bar: 13 of 13 arms passed' "$f" ;;
 	# #1181: devices that nothing keeps apart go to one task, and a claim
 	# does not reach what keeps the others apart.  The boot's line is asked
 	# for with one number twice: a function that did not take what it offers

@@ -33,7 +33,13 @@
  *       from it, and the others are served;
  *  [13] a client that dies leaves nothing, with requests under way;
  *  [14] who asks whether a request is over keeps nobody's answer from who sleeps for it;
- *  [15] a queue that is closed gives back the capabilities that were asked for it.
+ *  [15] a queue that is closed gives back the capabilities that were asked for it;
+ *  [16] a window lasts as long as the capability that it was opened with, which is withdrawn,
+ *       or has a time to live;
+ *  [17] a window has eight buffers at the most, and those that it has are not lost to a
+ *       ninth; and what is no buffer of whoever lends it is none;
+ *  [18] a window ends when nobody has a right to it, and not when somebody who has one says
+ *       so in the kernel's words.
  *
  * And it says what a read costs.
  */
@@ -47,6 +53,8 @@
 #include <mach/mach_host.h>
 #include <mach/mach_traps.h>
 #include <mach/message.h>
+#include <mach/ndr.h>
+#include <mach/notify.h>
 #include <mach/thread_switch.h>
 #include <mach_init.h>			/* name_server_port */
 #include <device/device_types.h>	/* D_READ_ONLY and the others */
@@ -173,15 +181,27 @@ use_disk(const char *name, unsigned int depth, unsigned int pages, struct used *
 static void
 who_may(const struct kind *k)
 {
-	mach_port_t	w[4] = { 0, 0, 0, 0 };
+	mach_port_t	w[5] = { 0, 0, 0, 0, 0 }, disk = MACH_PORT_NULL;
 	struct blkq_about is;
 	struct used	u;
-	kern_return_t	other, more, none, reads, wrote = KERN_SUCCESS, kr;
+	struct uros_cap	nothing;
+	kern_return_t	other, more, none, reads, wrote = KERN_SUCCESS, kr, made, only;
 	int		ok;
 
 	other = open_as(k->fast, k->slow, ALL, ALL, &w[0]);
 	more = open_as(k->fast, k->fast, ALL, CAP_OP_BLK_READ, &w[1]);
 	none = open_as(k->fast, k->fast, 0, ALL, &w[2]);
+	/* One that nobody issued; and a window that only writes. */
+	memset(&nothing, 0, sizeof nothing);
+	made = netname_look_up(name_server_port, "", (char *)k->fast, &disk);
+	if (made == KERN_SUCCESS) {
+		made = blkq_open(disk, ALL, nothing, &w[4]);
+		(void) mach_port_deallocate(mach_task_self(), disk);
+	}
+	only = use_disk_for(CAP_OP_BLK_WRITE, k->fast, 4, 1, &u);
+	if (only == KERN_SUCCESS)
+		only = one(&u, BLK_READ, 0, PAGE, 0);
+	let_go(&u);
 	reads = window_on(k->fast, CAP_OP_BLK_READ, &w[3]);
 	memset(&is, 0, sizeof is);
 	kr = reads == KERN_SUCCESS ? use(w[3], 4, 1, &u) : reads;
@@ -191,17 +211,19 @@ who_may(const struct kind *k)
 		wrote = one(&u, BLK_WRITE, 0, PAGE, 0);
 		let_go(&u);
 	}
-	ok = other == KERN_NO_ACCESS && more == KERN_NO_ACCESS
-	     && none == KERN_INVALID_ARGUMENT && reads == KERN_SUCCESS
+	ok = other == KERN_NO_ACCESS && more == KERN_NO_ACCESS && made == KERN_NO_ACCESS
+	     && only == KERN_NO_ACCESS && none == KERN_INVALID_ARGUMENT
+	     && reads == KERN_SUCCESS
 	     && kr == KERN_SUCCESS && wrote == D_READ_ONLY
 	     && is.blocks * is.block_bytes == 32u << 20 && is.ops == CAP_OP_BLK_READ;
 	arm(ok);
 	printf("blkq_test: %s [1] a disk of %llu blocks of %u bytes, %u requests at a time "
-	       "of %u bytes at the most: opened with another's capability 0x%x, to write "
-	       "with one to read 0x%x, for nothing 0x%x; and to read 0x%x, where a read is "
-	       "0x%x and a write 0x%x%s\n", k->what, (unsigned long long)is.blocks,
-	       is.block_bytes, is.depth, is.most_bytes, other, more, none, reads, kr,
-	       wrote, ok ? "" : " -- WRONG");
+	       "of %u bytes at the most\n", k->what, (unsigned long long)is.blocks,
+	       is.block_bytes, is.depth, is.most_bytes);
+	printf("blkq_test: %s [1] opened with another's capability 0x%x, with none 0x%x, to "
+	       "write with one to read 0x%x, for nothing 0x%x; to read 0x%x, a read 0x%x and a "
+	       "write 0x%x; to write, a read 0x%x%s\n", k->what, other, made, more, none, reads,
+	       kr, wrote, only, ok ? "" : " -- WRONG");
 }
 
 /* ---- [2] ---- */
@@ -1102,6 +1124,173 @@ given_back(const struct kind *k)
 		(void) mach_port_deallocate(mach_task_self(), w);
 }
 
+/* ---- [16] ---- */
+
+#define LIVES_MS	400
+
+/* A window that reads while its capability is good, and what a read is once it is not: the
+ * capability withdrawn by whoever asked for it, or `lives_ms' over.  How long after is in
+ * *late, from when it was not good any more. */
+static kern_return_t
+outlived(const struct kind *k, uint32_t lives_ms, kern_return_t *before, int64_t *late)
+{
+	mach_port_t	disk = MACH_PORT_NULL, w = MACH_PORT_NULL;
+	struct uros_cap	cap;
+	struct used	u;
+	kern_return_t	kr, now = KERN_FAILURE;
+	int64_t		t0 = 0, until;
+
+	*before = KERN_FAILURE;
+	*late = 0;
+	memset(&u, 0, sizeof u);
+	kr = netname_wait_for(name_server_port, k->fast, THERE_MS, &disk);
+	if (kr == KERN_SUCCESS)
+		kr = cap_request(RESOURCE_BLK_DEVICE, cap_name_hash(k->fast),
+				 CAP_OP_BLK_READ, lives_ms, &cap);
+	if (kr == KERN_SUCCESS) {
+		t0 = now_us();
+		kr = blkq_open(disk, CAP_OP_BLK_READ, cap, &w);
+	}
+	if (disk != MACH_PORT_NULL)
+		(void) mach_port_deallocate(mach_task_self(), disk);
+	if (kr == KERN_SUCCESS)
+		kr = use(w, 2, 1, &u);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	*before = one(&u, BLK_READ, 0, PAGE, 0);
+	until = t0 + lives_ms * 1000;
+	if (lives_ms == 0) {
+		(void) cap_revoke(cap.cap_id);
+		until = now_us();
+	}
+	while (now_us() < until)
+		rest(10);
+	do {
+		now = one(&u, BLK_READ, 0, PAGE, 0);
+		*late = now_us() - until;
+	} while (now == KERN_SUCCESS && lives_ms != 0 && *late < 5000000 && (rest(10), 1));
+	let_go(&u);
+	return now;
+}
+
+static void
+as_long_as_its_capability(const struct kind *k)
+{
+	kern_return_t	good[2], after[2];
+	int64_t		late[2];
+	int		ok;
+
+	after[0] = outlived(k, 0, &good[0], &late[0]);
+	after[1] = outlived(k, LIVES_MS, &good[1], &late[1]);
+	ok = good[0] == KERN_SUCCESS && after[0] != KERN_SUCCESS && good[1] == KERN_SUCCESS
+	     && after[1] != KERN_SUCCESS;
+	arm(ok);
+	printf("blkq_test: %s [16] a window read, 0x%x, and read once its capability was "
+	       "withdrawn, 0x%x; another's of %d ms, 0x%x, and 0x%x %lld ms after its end%s\n",
+	       k->what, good[0], after[0], LIVES_MS, good[1], after[1],
+	       (long long)late[1] / 1000, ok ? "" : " -- WRONG");
+}
+
+/* ---- [17] ---- */
+
+static void
+eight_at_the_most(const struct kind *k)
+{
+	struct used	u;
+	struct buffer	b[BLKQ_BUFFERS];
+	struct uros_cap	disks, its;
+	uint32_t	number[BLKQ_BUFFERS], none = 0;
+	uint64_t	bytes;
+	unsigned int	i, n = 0, good = 0, got = 0;
+	kern_return_t	kr = use_disk(k->fast, 4, 1, &u), ninth = KERN_FAILURE,
+			no_buffer = KERN_FAILURE;
+	int		ok;
+
+	/* The window has one already. */
+	for (i = 0; kr == KERN_SUCCESS && i < BLKQ_BUFFERS; i++) {
+		if (buffer_get(&b[i], 1) != KERN_SUCCESS)
+			break;
+		got++;
+		ninth = blk_queue_lend(u.q, b[i].region, &number[i]);
+		if (ninth != KERN_SUCCESS)
+			break;
+		n++;
+	}
+	for (i = 0; i < n; i++) {
+		struct used	v = { u.q, b[i], number[i] };
+
+		good += one(&v, BLK_READ, i * 8, PAGE, 0) == KERN_SUCCESS;
+	}
+	/* And in the place of one, a capability of this task's for something else. */
+	if (kr == KERN_SUCCESS && n != 0) {
+		(void) blk_queue_take_back(u.q, number[0]);
+		no_buffer = cap_request(RESOURCE_BLK_DEVICE, cap_name_hash(k->slow),
+					CAP_OP_BLK_READ, 0, &disks);
+		if (no_buffer == KERN_SUCCESS)
+			no_buffer = cap_derive_for(&disks, CAP_OP_BLK_READ, 0,
+						   blk_queue_window(u.q), &its);
+		if (no_buffer == KERN_SUCCESS) {
+			no_buffer = blkq_lend(blk_queue_window(u.q), its, &none, &bytes);
+			(void) cap_revoke(disks.cap_id);
+		} else
+			kr = no_buffer;
+	}
+	ok = kr == KERN_SUCCESS && n == BLKQ_BUFFERS - 1 && got == BLKQ_BUFFERS
+	     && ninth == KERN_NO_SPACE && good == n && no_buffer != KERN_SUCCESS;
+	arm(ok);
+	printf("blkq_test: %s [17] %u buffers lent to a window that had one (0x%x), and one more "
+	       "0x%x; %u of them read into after it; and a capability for a disk lent as one, "
+	       "0x%x%s\n", k->what, n, kr, ninth, good, no_buffer, ok ? "" : " -- WRONG");
+	let_go(&u);
+	for (i = 0; i < got; i++)
+		(void) buffer_put(&b[i]);
+}
+
+/* ---- [18] ---- */
+
+/* The kernel's notice as it lays it out, and this task its sender.  The window is asked
+ * something after it, at the same port, so that the notice has been read by then. */
+static void
+a_notice_of_ours(const struct kind *k)
+{
+	struct {
+		mach_msg_header_t	head;
+		NDR_record_t		ndr;
+		natural_t		count;
+	}		n;
+	struct used	u;
+	uint64_t	bytes = 0;
+	uint32_t	number = 0;
+	kern_return_t	kr = use_disk(k->fast, 4, 1, &u), sent = KERN_FAILURE;
+	kern_return_t	asked_after = KERN_FAILURE, after = KERN_FAILURE;
+	struct uros_cap	nothing;
+	int		ok;
+
+	if (kr == KERN_SUCCESS)
+		kr = one(&u, BLK_READ, 0, PAGE, 0);
+	if (kr == KERN_SUCCESS) {
+		memset(&n, 0, sizeof n);
+		n.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+		n.head.msgh_size = sizeof n;
+		n.head.msgh_remote_port = blk_queue_window(u.q);
+		n.head.msgh_id = MACH_NOTIFY_NO_SENDERS;
+		n.ndr = NDR_record;
+		n.count = 1;
+		sent = mach_msg(&n.head, MACH_SEND_MSG, sizeof n, 0, MACH_PORT_NULL,
+				MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		memset(&nothing, 0, sizeof nothing);
+		asked_after = blkq_lend(blk_queue_window(u.q), nothing, &number, &bytes);
+		after = one(&u, BLK_READ, 0, PAGE, 0);
+	}
+	ok = kr == KERN_SUCCESS && sent == KERN_SUCCESS && asked_after != KERN_SUCCESS
+	     && asked_after != MACH_SEND_INVALID_DEST && after == KERN_SUCCESS;
+	arm(ok);
+	printf("blkq_test: %s [18] a window (0x%x) told that nobody has a right to it, by who "
+	       "has one (0x%x): asked something after it, 0x%x, and read, 0x%x%s\n", k->what,
+	       kr, sent, asked_after, after, ok ? "" : " -- WRONG");
+	let_go(&u);
+}
+
 /* ---- what it costs ---- */
 
 #define READS		2000
@@ -1169,9 +1358,12 @@ main(int argc, char **argv)
 		dies(k, (int)i);
 		asked_beside(k);
 		given_back(k);
+		as_long_as_its_capability(k);
+		eight_at_the_most(k);
+		a_notice_of_ours(k);
 		costs(k);
 	}
 	printf("blkq_test: %d of %d arms passed%s\n", passed, asked,
-	       passed == asked && asked == 30 ? "" : " -- WRONG");
+	       passed == asked && asked == 36 ? "" : " -- WRONG");
 	return 0;
 }

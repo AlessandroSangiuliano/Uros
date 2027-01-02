@@ -319,18 +319,19 @@ uros_other_qemus() {
 }
 
 # uros_board_disks [qemu argument ...] — the disk controllers a command line
-# puts on the board, each with the disks on it and the block server's driver
-# for it, in the words scripts/disks-attached.sh reads (#591):
+# puts on the board, each with the disks on it and what drives it, by the name
+# of the block server's driver, in the words scripts/disks-attached.sh reads
+# (#591):
 #
 #	virtio-blk-pci with 1 disk (virtio_blk), ich9-ahci with 2 disks (ahci)
 #
 # or "none".  The verdicts require each one attached, with exactly that many
-# disks, once the block server has started.
+# disks, once what drives them has started.
 #
 # 🔑 Read off the arguments qemu is given, not written beside them: a list kept
 # by hand next to the -device lines would not ask for a controller added to
-# them and left out of it, and nothing would say so.  Only the two kinds the
-# block server has a driver for are known here, and a controller with no disk
+# them and left out of it, and nothing would say so.  Only the two kinds that
+# there is a driver for are known here, and a controller with no disk
 # on it is named without one -- there is nothing on it to read, so nothing to
 # require.
 uros_board_disks() {

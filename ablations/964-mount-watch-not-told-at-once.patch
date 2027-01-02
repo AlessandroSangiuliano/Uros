@@ -6,15 +6,15 @@ Expect: mount_test: \[33\] WRONG — a watcher of "/": 0x10004003, not told its 
 Note: [33] asks netname_wait_mount() only once "/" has been told at once, so that this arm ends with a WRONG and not with a wait.
 
 diff --git a/uros/src/servers/name_server/nprocs.c b/uros/src/servers/name_server/nprocs.c
-index 237973c6..9f7b541e 100644
+index 866ee8ff7..131ce1dd7 100644
 --- a/uros/src/servers/name_server/nprocs.c
 +++ b/uros/src/servers/name_server/nprocs.c
-@@ -884,7 +884,7 @@ do_netname_notify_mount(mach_port_t server, netname_name_in_t prefix,
-     if (prefix[0] != '/')
+@@ -1559,7 +1559,7 @@ do_netname_notify_mount(mach_port_t server, netname_name_in_t prefix,
  	return NETNAME_NOT_YOURS;	/* as a check-in of it would be */
  
--    for (this = mounts; this != NULL; this = this->next)
-+    for (this = mounts; 0 && this != NULL; this = this->next)
- 	if (strncmp(this->prefix, prefix, sizeof(this->prefix)) == 0) {
- 	    notify_watcher_with(notify, this->port, NETNAME_NOTIFY_MOUNT_MSID);
- 	    return NETNAME_SUCCESS;
+     this = mount_at(prefix);
+-    if (this != NULL) {
++    if (0 && this != NULL) {
+ 	notify_watcher_with(notify, this->port, NETNAME_NOTIFY_MOUNT_MSID);
+ 	return NETNAME_SUCCESS;
+     }

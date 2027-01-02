@@ -8,6 +8,7 @@ project(libsa_fs C)
 # Core filesystem abstraction
 set(SA_FS_SOURCES
   file_system.c
+  open_file.c
   page_cache.c
   page_cache_selftest.c
 )

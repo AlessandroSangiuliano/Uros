@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #968
+Takes out: the libvfs without a channel that bootstrap has: it reads a program from "/" by FLIPC, and has one of the four places of ext_server's endpoint for as long as the machine is up.  hal_server, exec_server and musl_test have the others, and mount_test [35] waits seconds for one, or until it gives up.
+Run: --entry 14 600 -smp 1
+Expect: mount_test: \[35\] "/"'s FLIPC endpoint had no place for one more, [0-9]{3,4} times 10 ms apart
+Premise: mount_test: \[35\] two FLIPC writes whose data lie outside
+
+diff --git a/uros/src/servers/bootstrap/CMakeLists.txt b/uros/src/servers/bootstrap/CMakeLists.txt
+index 09e27f360..a43989be4 100644
+--- a/uros/src/servers/bootstrap/CMakeLists.txt
++++ b/uros/src/servers/bootstrap/CMakeLists.txt
+@@ -198,7 +198,8 @@ target_link_libraries(bootstrap_server PRIVATE
+   # What the bundle has not (boot_files.c): i386's is on a disk, whose blocks
+   # libsa_fs reads through libblk, and x86-64's is a file under "/" (#968), by
+   # messages: with a channel it would keep one of the mount's few for good.
+-  $<IF:$<STREQUAL:${UROS_TARGET_ARCH},i386>,libblk,libvfs-mach>
++  # ablations/968-bootstrap-keeps-a-channel.patch
++  $<IF:$<STREQUAL:${UROS_TARGET_ARCH},i386>,libblk,libvfs$<SEMICOLON>libflipc2>
+   libcap
+   libgpu_console
+   libnetname

@@ -29,7 +29,9 @@ set(GT_HAL_GENERATED)
 add_mig_userland_client(${CMAKE_SOURCE_DIR}/src/servers/hal_server/hal.defs
                         ${_GT_OUT} GT_HAL)
 
-add_executable(gpu_test_bin gpu_test.c ${GT_GPU_GENERATED} ${GT_HAL_GENERATED})
+add_executable(gpu_test_bin gpu_test.c
+  ${CMAKE_SOURCE_DIR}/src/tests/chora_test/kill_by_name.c
+  ${GT_GPU_GENERATED} ${GT_HAL_GENERATED})
 
 target_compile_options(gpu_test_bin PRIVATE
   ${UROS_ARCH_FLAGS} -std=gnu11 -fno-builtin
@@ -43,6 +45,7 @@ target_compile_definitions(gpu_test_bin PRIVATE MACH_IPC_COMPAT=0)
 target_include_directories(gpu_test_bin PRIVATE
   ${_GT_OUT}
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_SOURCE_DIR}/src/tests/chora_test
   ${CMAKE_SOURCE_DIR}/src/servers/hal_server
   ${CMAKE_SOURCE_DIR}/src/lib/libpci
   ${_GS}
