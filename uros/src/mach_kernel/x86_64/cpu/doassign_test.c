@@ -19,6 +19,11 @@
  * test says NOT ASKED.  With the widen and the fix, the assignment comes back
  * (the thread stays in the default set); with the fix taken out it deadlocks,
  * and the test, watching from another thread, says so.
+ *
+ * The probe gives up after DOASSIGN_WAIT ticks, so as not to hold the boot.
+ * Where it did before the set was destroyed, the thread had been moved to a set
+ * that was still alive and nothing was asked, and the test said PASS (#1124):
+ * it says that the window had closed by itself.
  */
 
 #include <kern/host.h>			/* realhost */
@@ -43,6 +48,7 @@ static thread_t			doassign_victim;
 static volatile int		doassign_armed;
 static volatile int		doassign_at_window;
 static volatile int		doassign_release;
+static volatile int		doassign_gave_up;
 static volatile int		doassign_driver_done;
 static volatile int		doassign_parked;
 static volatile int		doassign_stop;
@@ -66,8 +72,13 @@ doassign_probe(thread_t t)
 	doassign_armed = 0;
 	doassign_at_window = 1;
 	t0 = timeout_ticks;
-	while (!doassign_release && timeout_ticks - t0 < DOASSIGN_WAIT)
-		cpu_pause();
+	while (!doassign_release) {
+		if (timeout_ticks - t0 >= DOASSIGN_WAIT) {
+			doassign_gave_up = 1;
+			return;
+		}
+		mutex_pause();
+	}
 }
 
 static void
@@ -121,6 +132,7 @@ doassign_test(void)
 	doassign_armed = 0;
 	doassign_at_window = 0;
 	doassign_release = 0;
+	doassign_gave_up = 0;
 	doassign_driver_done = 0;
 	doassign_parked = 0;
 	doassign_stop = 0;
@@ -177,6 +189,10 @@ doassign_test(void)
 			       "not come back in %u ticks: the retry locked the "
 			       "default set's mutex a second time and slept "
 			       "holding it (#787)\n", DOASSIGN_WAIT);
+		else if (doassign_gave_up)
+			printf("doassign_test: NOT ASKED — the window closed "
+			       "by itself after %u ticks, before the set was "
+			       "destroyed in it (#1124)\n", DOASSIGN_WAIT);
 		else
 			printf("doassign_test: PASS — the assignment came back "
 			       "(0x%x), the retry found the thread already in "

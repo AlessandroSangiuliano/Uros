@@ -19,14 +19,25 @@
  *
  * The same binary runs twice, as `a' and as `b', from bootstrap.conf.  Each
  * registers a port under its name and finds the other's.  Then, for every
- * round: both send READY and wait for the other's READY -- a barrier that
- * puts the two claims as close together as two tasks can be put -- both call
- * device_io_port_claim() on the same eight ports, both exchange their results
- * WHILE STILL HOLDING whatever they got, and only then does the winner give
- * the range back.  `a' judges: one KERN_SUCCESS and one KERN_NO_ACCESS is a
- * round that behaved; two successes is the table torn -- two tasks holding
- * one range at once; two refusals is a range nobody could take, which is the
- * retire-after-grace gone wrong.
+ * round: both send READY and wait for the other's READY -- a barrier, which
+ * also says when both go in -- both call device_io_port_claim() on the same
+ * eight ports, both exchange their results WHILE STILL HOLDING whatever they
+ * got, and only then does the winner give the range back.  `a' judges: one
+ * KERN_SUCCESS and one KERN_NO_ACCESS is a round that behaved; two successes
+ * is the table torn -- two tasks holding one range at once; two refusals is a
+ * range nobody could take, which is the retire-after-grace gone wrong.
+ *
+ * ── Whether the two claims met (#1124) ──
+ *
+ * The messages of a round arrive tens of microseconds apart, and a claim that
+ * finds the table at rest waits a tick inside its call (#1105), as nearly all
+ * did: a boot could play its 400 rounds and never have the two at the table
+ * together, and it passed the same.  So each READY says when its sender goes
+ * in, by the processor's counter, and both go in at the later of the two
+ * times; every eighth round comes after a pause in which the slots come back;
+ * and each RESULT says when its call began and ended.  The rounds in which
+ * both calls were in the kernel at one moment, and neither waited for a slot,
+ * are counted.  None is NOT ASKED.
  *
  * 🔥 THE ORDER OF RELEASE AND EXCHANGE IS THE TEST.  The first version had
  * the winner release BEFORE the exchange, and on one processor -- where the
@@ -71,10 +82,10 @@
  *
  * A slot of the kernel's tables rests for a grace period once what was in it
  * is given back (#538), and whoever finds a table with no other waits for it:
- * nobody is refused for want of a slot that nobody has.  The rounds of [1] go
- * by without a pause, and there are three slots for them where uart.so has one,
- * so most of them find the table at rest.  Arm [9], `a' alone, asks the table
- * of DMA buffers.  See ask_at_rest().
+ * nobody is refused for want of a slot that nobody has.  Seven rounds of [1] in
+ * eight go by without a pause, and there are three slots for them where uart.so
+ * has one, so most of them find the table at rest.  Arm [9], `a' alone, asks
+ * the table of DMA buffers.  See ask_at_rest().
  *
  * ── And a third role, `console' (#1213) ──
  *
@@ -94,6 +105,7 @@
 #include <mach/mach_klog.h>		/* host_get_log (arm [8]) */
 #include <mach/clock.h>
 #include <mach/clock_types.h>
+#include <mach/notify.h>		/* the other half's death (#1124) */
 
 #include <stdio.h>
 #include <string.h>
@@ -103,6 +115,7 @@
 #include <device/device_types.h>	/* DEVICE_DMA_NO_BDF (arm [6]) */
 #include <servers/netname.h>
 #include <servers/netname_defs.h>
+#include <servers/netname_wait.h>	/* netname_wait() (#1124) */
 
 #include "device_master.h"		/* MIG: device_io_port_claim/unclaim */
 #include "hal_server.h"			/* struct hal_device_info (arm [4]) */
@@ -143,15 +156,25 @@ extern mach_port_t	bootstrap_port;
 #define	MSG_READY	5380
 #define	MSG_RESULT	5381
 
-#define	FIND_MS		20000		/* the peer has 20 s to appear */
-#define	FIND_WAIT_MS	50
-#define	RCV_TIMEOUT_MS	5000
+/*
+ * #1124, in ticks of the processor's counter.  A half goes in this long after
+ * it has said so, by when the other has been woken with the message: a tenth
+ * of a millisecond at 4 GHz.  And a call shorter than the second has not waited
+ * for a slot, which takes a tick of the clock, ten milliseconds.
+ */
+#define	RACE_LEAD	400000u
+#define	RACE_UNWAITED	4000000u
+
+#define	RESTED_EVERY	8u	/* one round in so many comes after ... */
+#define	RESTED_MS	40	/* ... a pause longer than a grace period */
 
 struct race_msg {
 	mach_msg_header_t	head;
 	NDR_record_t		ndr;
 	natural_t		round;
 	natural_t		value;
+	uint64_t		from;	/* READY: when the sender goes in */
+	uint64_t		until;	/* RESULT: the call, from and until */
 };
 
 struct race_rcv {
@@ -159,8 +182,15 @@ struct race_rcv {
 	mach_msg_trailer_t	trailer;
 };
 
+static uint64_t
+race_tsc(void)
+{
+	return __builtin_ia32_rdtsc();
+}
+
 static int
-tell(mach_port_t peer, int id, unsigned round, unsigned value)
+tell(mach_port_t peer, int id, unsigned round, unsigned value, uint64_t from,
+     uint64_t until)
 {
 	struct race_msg m;
 
@@ -173,34 +203,61 @@ tell(mach_port_t peer, int id, unsigned round, unsigned value)
 	m.ndr = NDR_record;
 	m.round = round;
 	m.value = value;
+	m.from = from;
+	m.until = until;
 
-	return mach_msg(&m.head, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(m),
-			0, MACH_PORT_NULL, RCV_TIMEOUT_MS, MACH_PORT_NULL)
+	return mach_msg(&m.head, MACH_SEND_MSG, sizeof(m), 0, MACH_PORT_NULL,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL)
 		== MACH_MSG_SUCCESS;
 }
 
-/* Returns 1 and fills value when a message with this id and round arrives. */
+/*
+ * The other half's next message, waited for until it comes: 1, and *m, when it
+ * is the one with this id and round.  A half that has ended sends none, and
+ * then what comes here is the notification that watch() asked for (#1124).
+ * The wait had five seconds, by which a slow half and one that had gone were
+ * the same, and neither was WRONG.
+ */
 static int
-hear(mach_port_t mine, int id, unsigned round, unsigned *value)
+hear(mach_port_t mine, int id, unsigned round, struct race_msg *m)
 {
 	struct race_rcv r;
 
 	memset(&r, 0, sizeof(r));
-	if (mach_msg(&r.msg.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-		     sizeof(r), mine, RCV_TIMEOUT_MS, MACH_PORT_NULL)
+	if (mach_msg(&r.msg.head, MACH_RCV_MSG, 0, sizeof(r), mine,
+		     MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL)
 	    != MACH_MSG_SUCCESS)
 		return 0;
-	if (r.msg.head.msgh_id != id || r.msg.round != round)
+	*m = r.msg;
+	return m->head.msgh_id == id && m->round == round;
+}
+
+/* `peer' dead is a message on `mine', at once if it is dead already. */
+static int
+watch(mach_port_t peer, mach_port_t mine)
+{
+	mach_port_t	previous = MACH_PORT_NULL;
+
+	if (mach_port_request_notification(mach_task_self(), peer,
+					   MACH_NOTIFY_DEAD_NAME, TRUE, mine,
+					   MACH_MSG_TYPE_MAKE_SEND_ONCE,
+					   &previous) != KERN_SUCCESS)
 		return 0;
-	*value = (unsigned)r.msg.value;
+	if (MACH_PORT_VALID(previous))
+		(void) mach_port_deallocate(mach_task_self(), previous);
 	return 1;
 }
 
 /*
- * #1009: a window by the realtime clock, its waits only pacing it.  They were
- * counted -- 400 x 50 ms, waited += 10 -- and since 963ca2cc a timed wait
- * lasts a tick more: the 20 s were 24, [3]'s 2 s were 4, and the times the
- * lines said were the counts.  A clock refused counts the waits, as before.
+ * #1009: a window by a clock, its waits only pacing it.  They were counted --
+ * 400 x 50 ms, waited += 10 -- and since 963ca2cc a timed wait lasts a tick
+ * more: the 20 s were 24, [3]'s 2 s were 4, and the times the lines said were
+ * the counts.  A clock refused counts the waits, as before.
+ *
+ * #1124: by the clock that never goes back.  The realtime one read a tick
+ * below an earlier reading of its own, the difference was taken for unsigned,
+ * and the twenty seconds in which the other half was looked for were over at
+ * once, in two boots of a sweep.
  */
 static int
 race_clock(tvalspec_t *tv)
@@ -208,7 +265,7 @@ race_clock(tvalspec_t *tv)
 	static mach_port_t	clock_port = MACH_PORT_NULL;
 
 	if (clock_port == MACH_PORT_NULL
-	    && host_get_clock_service(mach_host_self(), REALTIME_CLOCK,
+	    && host_get_clock_service(mach_host_self(), URMACH_MONOTONIC_CLOCK,
 				      &clock_port) != KERN_SUCCESS)
 		return 0;
 	return clock_get_time(clock_port, tv) == KERN_SUCCESS;
@@ -247,34 +304,21 @@ race_window_wait(struct race_window *w)
 	w->waits++;
 }
 
+/*
+ * A name, waited for until it is checked in (#1124): what bootstrap.conf lists
+ * checks in, and one that never does leaves this program started with no count
+ * of its arms, which run-x86_64.sh fails a boot for.  It was looked up for
+ * twenty seconds, and then the other half, or the HAL, was NOT ASKED.  Null
+ * where the name server would not have it waited for.
+ */
 static mach_port_t
 find(const char *name)
 {
-	mach_port_t		p = MACH_PORT_NULL;
-	struct race_window	w;
+	mach_port_t	p = MACH_PORT_NULL;
 
-	for (race_window_start(&w, FIND_WAIT_MS); ; race_window_wait(&w)) {
-		if (netname_look_up(name_server_port, "", (char *)name, &p)
-		    == NETNAME_SUCCESS && p != MACH_PORT_NULL)
-			return p;
-		if (race_window_ms(&w) >= FIND_MS)
-			return MACH_PORT_NULL;
-	}
-}
-
-/* Seconds since the clock service's epoch; 0 if the service is absent. */
-/*
- * #620: from mach_host_self().  The clock service is the host port's to give,
- * and host_priv goes only to the servers bootstrap.conf names with -H.
- */
-static unsigned
-seconds_now(void)
-{
-	tvalspec_t		tv;
-
-	if (!race_clock(&tv))
-		return 0;
-	return (unsigned)tv.tv_sec;
+	if (netname_wait(name_server_port, name, &p) != KERN_SUCCESS)
+		return MACH_PORT_NULL;
+	return p;
 }
 
 static unsigned
@@ -322,6 +366,7 @@ processors(void)
  */
 #define	VIRTIO_VENDOR		0x1AF4u
 #define	OWNED_MS		20000u	/* by the clock (#1009) */
+#define	OWNED_WAIT_MS		50
 
 static struct hal_device_info	hal_devs[HAL_MAX_DEVICES];
 
@@ -459,9 +504,8 @@ ask_bar_overlap(mach_port_t device, int *passed, int *arms)
 	hal = find("hal");
 	if (hal == MACH_PORT_NULL
 	    || hal_list_devices(hal, &buf, &bytes, &n) != KERN_SUCCESS) {
-		printf("io_claim_race: [4] NOT ASKED — the HAL could not be "
-		       "asked where the devices' windows are (#563)\n");
-		(*arms)--;
+		printf("io_claim_race: [4] WRONG — the HAL could not be asked "
+		       "where the devices' windows are (#1124)\n");
 		return;
 	}
 	if (n > HAL_MAX_DEVICES)
@@ -503,7 +547,7 @@ ask_bar_overlap(mach_port_t device, int *passed, int *arms)
 		return;
 	}
 
-	race_window_start(&owned, FIND_WAIT_MS);
+	race_window_start(&owned, OWNED_WAIT_MS);
 	while (!still_another_tasks(device, bdf) &&
 	       race_window_ms(&owned) < OWNED_MS)
 		race_window_wait(&owned);
@@ -515,14 +559,15 @@ ask_bar_overlap(mach_port_t device, int *passed, int *arms)
 		return;
 	}
 
-	/* The premise, as the kernel sees it: the window is not ours. */
+	/* The premise, as the kernel sees it: the window is not ours.  A window
+	 * that is another's by the kernel's table and is read all the same is
+	 * WRONG, whatever the claims below would answer (#1124). */
 	kr = device_io_port_read(device, win, 4, &v);
-	if (kr != KERN_NO_ACCESS) {
-		printf("io_claim_race: [4] NOT ASKED — a read of 0x%x, inside "
-		       "%u:%u.%u's window, answered kr=%d, and another task's "
-		       "window is refused (#563)\n", win, bdf >> 8,
+	if (kr != KERN_NO_ACCESS && still_another_tasks(device, bdf)) {
+		printf("io_claim_race: [4] WRONG — a read of 0x%x, inside "
+		       "%u:%u.%u's window, answered kr=%d, and another task "
+		       "holds it (#1124)\n", win, bdf >> 8,
 		       (bdf >> 3) & 0x1F, bdf & 7, (int)kr);
-		(*arms)--;
 		return;
 	}
 
@@ -1341,9 +1386,10 @@ main(int argc, char **argv)
 	unsigned	torn = 0, empty = 0, odd_refusal = 0;
 	struct odd_loser odd[ODD_NAMED];
 	kern_return_t	empty_kr[2] = { 0, 0 };	/* the first round's */
-	unsigned	behaved = 0;
+	unsigned	behaved = 0, met = 0;
 	unsigned	my_wins = 0;
-	unsigned	t0, elapsed = 0;
+	unsigned	elapsed = 0;
+	struct race_window played;
 	int		passed = 0, arms = 0, peer_gone = 0, out_of_time = 0;
 
 	kr = bootstrap_ports(bootstrap_port, &host, &device, &lw, &lp, &sec);
@@ -1373,59 +1419,68 @@ main(int argc, char **argv)
 	    || netname_check_in(name_server_port, (char *)(judge ? NAME_A
 							         : NAME_B),
 				sig, mine) != NETNAME_SUCCESS) {
-		if (judge) {
-			printf("io_claim_race: WRONG — could not register "
-			       "\"%s\"\n", judge ? NAME_A : NAME_B);
+		printf("io_claim_race: WRONG — could not register \"%s\"\n",
+		       judge ? NAME_A : NAME_B);
+		if (judge)
 			printf("io_claim_race: 0 of 7 arms passed -- WRONG\n");
-		}
 		return 1;
 	}
 
 	peer = find(judge ? NAME_B : NAME_A);
-	if (peer == MACH_PORT_NULL) {
+	if (peer == MACH_PORT_NULL || !watch(peer, mine)) {
+		printf("io_claim_race: WRONG — \"%s\", the other half, could "
+		       "not be %s (#1124)\n", judge ? NAME_B : NAME_A,
+		       peer == MACH_PORT_NULL ? "waited for" : "watched");
 		if (judge) {
-			printf("io_claim_race: [1] NOT ASKED — the other half "
-			       "never registered, so the question was never "
-			       "put (#563)\n");
-			/* [4], [5], [6] and [9] need no other half, so they
-			 * are still asked. */
+			/* [1] to [3] are its own and the other half's.  [4],
+			 * [5], [6] and [9] need no other half, so they are
+			 * still asked. */
+			arms += 3;
 			ask_bar_overlap(device, &passed, &arms);
 			ask_kernel_rulers(device, &passed, &arms);
 			ask_after_the_end(device, &passed, &arms);
 			ask_at_rest(device, &passed, &arms);
 			printf("io_claim_race: %d of %d arms passed%s\n",
 			       passed, arms, passed == arms ? "" : " -- WRONG");
-			return (passed == arms) ? 0 : 1;
 		}
-		return 0;
+		return 1;
 	}
 
 	ncpu = processors();
-	t0 = seconds_now();
+	race_window_start(&played, 0);
 
 	/*
-	 * [1] The race.  Every round: barrier, claim, winner releases,
-	 * exchange, judge.  The READY message carries a flag: 1 means "I play
+	 * [1] The race.  Every round: barrier, claim, exchange, winner
+	 * releases, judge.  The READY message carries a flag: 1 means "I play
 	 * no more", so both halves stop together when either has played all its
-	 * rounds or runs out of time.
+	 * rounds or runs out of time.  And it says when its sender goes in
+	 * (#1124): at the later of the two times, on two processors or more.
 	 *
 	 * 🔴 AND THE LAST ROUND HAS A BARRIER AFTER IT TOO (#1160).  It had
 	 * none, and [3] asked for the range while the other half could still
 	 * hold what it had won in that round: a claim leaked, said the arm.
 	 */
 	for (round = 0; ; round++) {
-		unsigned	got, peer_kr, last;
+		struct race_msg	his;
+		unsigned	last;
+		uint64_t	at, in, out, no_later;
 		natural_t	released = 0, klog_from = 0;
+		kern_return_t	peer_kr;
 
-		elapsed = seconds_now() - t0;
+		elapsed = race_window_ms(&played) / 1000;
 		last = round == ROUNDS || elapsed >= BUDGET_S;
 
-		if (!tell(peer, MSG_READY, round, last)
-		    || !hear(mine, MSG_READY, round, &got)) {
+		if (!last && round % RESTED_EVERY == RESTED_EVERY - 1)
+			(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+					     RESTED_MS);
+
+		at = race_tsc() + RACE_LEAD;
+		if (!tell(peer, MSG_READY, round, last, at, 0)
+		    || !hear(mine, MSG_READY, round, &his)) {
 			peer_gone = 1;
 			break;
 		}
-		if (last || got) {
+		if (last || his.value) {
 			out_of_time = round < ROUNDS;
 			break;
 		}
@@ -1434,19 +1489,31 @@ main(int argc, char **argv)
 			printf("io_claim_race: %u rounds in %u s\n", round,
 			       elapsed);
 
+		/* Two counters that do not agree are waited for no longer than
+		 * four times what two that do would ask. */
+		if (his.from > at)
+			at = his.from;
+		no_later = race_tsc() + 4 * RACE_LEAD;
+		if (ncpu >= 2)
+			while ((in = race_tsc()) < at && in < no_later)
+				__builtin_ia32_pause();
+
+		in = race_tsc();
 		kr = device_io_port_claim(device, RACE_PORT, RACE_COUNT,
 					  &released, &klog_from);
+		out = race_tsc();
 		if (kr == KERN_SUCCESS)
 			my_wins++;
 
 		/* Exchange while still holding: see the header. */
-		if (!tell(peer, MSG_RESULT, round, (unsigned)kr)
-		    || !hear(mine, MSG_RESULT, round, &peer_kr)) {
+		if (!tell(peer, MSG_RESULT, round, (unsigned)kr, in, out)
+		    || !hear(mine, MSG_RESULT, round, &his)) {
 			if (kr == KERN_SUCCESS)
 				(void) device_io_port_unclaim(device, RACE_PORT);
 			peer_gone = 1;
 			break;
 		}
+		peer_kr = (kern_return_t)his.value;
 
 		/* The next round's READY from this side is sent after this
 		 * release, and the peer claims only after hearing it. */
@@ -1456,13 +1523,17 @@ main(int argc, char **argv)
 		if (!judge)
 			continue;
 
+		if (in < his.until && his.from < out && out - in < RACE_UNWAITED
+		    && his.until - his.from < RACE_UNWAITED)
+			met++;
+
 		{
 			unsigned wins = (kr == KERN_SUCCESS)
 				      + (peer_kr == KERN_SUCCESS);
 
 			if (wins == 1) {
 				kern_return_t loser = (kr == KERN_SUCCESS)
-					? (kern_return_t)peer_kr : kr;
+					? peer_kr : kr;
 
 				behaved++;
 				if (loser != KERN_NO_ACCESS) {
@@ -1479,7 +1550,7 @@ main(int argc, char **argv)
 			else {
 				if (empty++ == 0) {
 					empty_kr[0] = kr;
-					empty_kr[1] = (kern_return_t)peer_kr;
+					empty_kr[1] = peer_kr;
 				}
 			}
 		}
@@ -1488,7 +1559,9 @@ main(int argc, char **argv)
 	if (!judge) {
 		/* The other half says nothing the harness reads; the judge
 		 * has both results.  It only records that it took part. */
-		printf("io_claim_race b: %u rounds, won %u\n", round, my_wins);
+		printf("io_claim_race b: %u rounds, won %u%s\n", round, my_wins,
+		       peer_gone ? " -- WRONG, the other half ended (#1124)"
+		       : "");
 		return 0;
 	}
 
@@ -1500,10 +1573,10 @@ main(int argc, char **argv)
 
 	arms++;
 	if (peer_gone) {
-		printf("io_claim_race: [1] NOT ASKED — the other half went "
-		       "quiet after %u rounds; the question was put %u times "
-		       "and answered %u (#563)\n", round, round, behaved);
-		arms--;
+		printf("io_claim_race: [1] WRONG — the other half ended, or "
+		       "answered another round than it was asked, after %u "
+		       "rounds, %u of them with one winner (#1124)\n", round,
+		       behaved);
 	} else if (torn != 0 || empty != 0) {
 		printf("io_claim_race: [1] WRONG — in %u rounds the table was "
 		       "torn %u time%s (two winners) and empty %u time%s (no "
@@ -1524,10 +1597,19 @@ main(int argc, char **argv)
 		printf("io_claim_race:     the scheduler serialised the two "
 		       "claims; ask with -smp 2 or more\n");
 		arms--;
+	} else if (met == 0) {
+		printf("io_claim_race: [1] NOT ASKED — %u rounds on %u "
+		       "processors, one winner each, and in none were the two "
+		       "claims in the kernel at one moment, with a slot for "
+		       "each (#1124)\n", round, ncpu);
+		arms--;
 	} else {
 		printf("io_claim_race: [1] %u rounds on %u processors, one "
 		       "winner each — two writers never took one slot\n",
 		       round, ncpu);
+		printf("io_claim_race:     in %u of them the two claims were "
+		       "in the kernel at one moment, with a slot for each "
+		       "(#1124)\n", met);
 		printf("io_claim_race:     a won %u, b won %u, with no pause "
 		       "between two rounds (#1105)\n", my_wins,
 		       behaved - my_wins);
@@ -1569,10 +1651,11 @@ main(int argc, char **argv)
 	 * [3] Nothing leaked.  After the last round the range must be free:
 	 * a claim that succeeds now, and a release that finds it, say that
 	 * every winner's release was honoured and no retired slot is still
-	 * answering.  Asked whether the peer stayed or not, but one that was not
-	 * heard from may be slow, and not gone, and hold the range still.  The
-	 * slots of the last rounds may all be at rest, and the kernel waits for
-	 * one (#1105): KERN_NO_ACCESS is a claim still holding the range.
+	 * answering.  Asked whether the other half stayed or not: what a task
+	 * holds is taken back before its ports die, and so before this one is
+	 * told of its end (#1124).  The slots of the last rounds may all be at
+	 * rest, and the kernel waits for one (#1105): KERN_NO_ACCESS is a claim
+	 * still holding the range.
 	 */
 	arms++;
 	{
@@ -1586,11 +1669,6 @@ main(int argc, char **argv)
 			printf("io_claim_race: [3] the range is free after the "
 			       "last round — no claim leaked\n");
 			passed++;
-		} else if (peer_gone && kr == KERN_NO_ACCESS) {
-			printf("io_claim_race: [3] NOT ASKED — the other half "
-			       "went quiet, and may hold the range still "
-			       "(#1160)\n");
-			arms--;
 		} else
 			printf("io_claim_race: [3] WRONG — the range is not "
 			       "clean after the rounds (claim kr=%d, %s)\n",

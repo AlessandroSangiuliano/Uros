@@ -42,8 +42,27 @@
  * How long the load runs before it says that -t did not ask.  -t holds B a
  * fifth of a second and rests a second (at 4 GHz; a third longer at 3), so
  * thirty seconds are some twenty holds, each needing one tick of A's in a call.
+ *
+ * With more than one processor that is a failure (#1124): -t asked in each of
+ * the 13574 boots at four that GitHub's machines made of entries 53 and 55.
+ * One processor cannot be both A and B, and there it is not asked.  The load
+ * runs there too: it is what showed that a thread which never lets go of the
+ * only processor kept the boot from ending (#1189).
  */
 #define	LOAD_SECONDS	30
+
+/* How many processors the kernel runs threads on; 0 if it would not say. */
+static int
+processors(void)
+{
+	host_basic_info_data_t	info;
+	mach_msg_type_number_t	n = HOST_BASIC_INFO_COUNT;
+
+	if (host_info(mach_host_self(), HOST_BASIC_INFO, (host_info_t) &info,
+		      &n) != KERN_SUCCESS)
+		return 0;
+	return info.avail_cpus;
+}
 
 /* boot_flag(), on the copy host_get_boot_info() gives. */
 static int
@@ -102,7 +121,7 @@ main(void)
 	static kernel_boot_info_t line;
 	pthread_t		t;
 	kern_return_t		kr;
-	int			i;
+	int			i, cpus;
 
 	/*
 	 * The first line through mach_print, which needs no port, like
@@ -148,8 +167,16 @@ main(void)
 
 	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
 			     LOAD_SECONDS * 1000);
-	printf("taskpanic_load: %d s of load and -t did not ask (#705)\n",
-	       LOAD_SECONDS);
+	cpus = processors();
+	if (cpus == 1)
+		printf("taskpanic_load: %d s of load and -t did not ask: NOT "
+		       "ASKED, on one processor no other comes inside the "
+		       "kernel while it is held (#705)\n", LOAD_SECONDS);
+	else
+		printf("taskpanic_load: %d s of load and -t did not ask — "
+		       "WRONG, on %d processors one is to be held and another "
+		       "to come inside the kernel (#1124)\n", LOAD_SECONDS,
+		       cpus);
 	printf("taskpanic_load: no load\n");
-	return 0;
+	return cpus == 1 ? 0 : 1;
 }

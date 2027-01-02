@@ -126,8 +126,10 @@ register_task(proc_pid_t parent, mach_port_t task, char *cmd,
 static mach_port_t my_sig_recv  = MACH_PORT_NULL;
 
 /*
- * #1043: milliseconds by the realtime clock, to say how long a wait took; 0
- * if the clock cannot be read, which the lines that print it say as such.
+ * #1043: milliseconds, to say how long a wait took; 0 if no clock can be read,
+ * which the lines that print it say as such.  By the clock that never goes
+ * back, where there is one (#1124): the realtime one read a tick below an
+ * earlier reading, and an end came after 18446744073709551606 ms.
  */
 static mach_port_t st_clock = MACH_PORT_NULL;
 
@@ -137,7 +139,7 @@ st_now_ms(void)
     tvalspec_t ts;
 
     if (st_clock == MACH_PORT_NULL &&
-        host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &st_clock)
+        host_get_clock_service(mach_host_self(), URMACH_CAP_CLOCK, &st_clock)
             != KERN_SUCCESS) {
         st_clock = MACH_PORT_NULL;
         return 0;
@@ -303,17 +305,38 @@ test_bad_pid(void)
 }
 
 /*
- * SIGSTOP + SIGCONT on a freshly-created child task.  The child has
- * no threads so it never runs, but task_suspend/task_resume must
- * return KERN_SUCCESS — that's the success criterion for the kernel
- * dispatch.
+ * #1043: how long an end's SIGCHLD is waited for, wherever one must come: as
+ * long as an end may take under load.  Two seconds were less than the ends
+ * measured there, and those that stayed at two are given it since #1124.  A
+ * wait for something that must not come keeps its two.
+ */
+#define ST_END_WAIT_MS  20000
+
+/* How many times the kernel holds `task' stopped; -1 if it would not say. */
+static int
+st_stopped(mach_port_t task)
+{
+    task_basic_info_data_t info;
+    mach_msg_type_number_t n = TASK_BASIC_INFO_COUNT;
+
+    if (task_info(task, TASK_BASIC_INFO, (task_info_t)&info, &n)
+        != KERN_SUCCESS)
+        return -1;
+    return (int)info.suspend_count;
+}
+
+/*
+ * SIGSTOP + SIGCONT on a freshly-created child task.  The child has no
+ * threads, so nothing of it runs or stops running; what says that the
+ * two did something is the kernel's count of the task's stops, one more
+ * after the first and back after the second (#1124).
  */
 static void
 test_child_stop_cont(void)
 {
     mach_port_t child = MACH_PORT_NULL;
     proc_pid_t child_pid = 0;
-    int rc = 0;
+    int rc = 0, stopped;
     kern_return_t kr;
 
     BEGIN_TEST("SIGSTOP + SIGCONT on bare child");
@@ -330,11 +353,15 @@ test_child_stop_cont(void)
     kr = proc_kill(proc_port, child_pid, PROC_SIGSTOP, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "proc_kill SIGSTOP kr");
     EXPECT_RC(rc, PROC_OK, "SIGSTOP rc");
+    stopped = st_stopped(child);
+    EXPECT_RC(stopped, 1, "times stopped after SIGSTOP");
 
     rc = 0;
     kr = proc_kill(proc_port, child_pid, PROC_SIGCONT, &rc);
     EXPECT_KR(kr, KERN_SUCCESS, "proc_kill SIGCONT kr");
     EXPECT_RC(rc, PROC_OK, "SIGCONT rc");
+    stopped = st_stopped(child);
+    EXPECT_RC(stopped, 0, "times stopped after SIGCONT");
 
     /* Tear the child down.  Because we registered it as ours,
      * proc_server will emit a SIGCHLD on OUR signal_port — drain it
@@ -343,7 +370,7 @@ test_child_stop_cont(void)
     {
         int signo = 0;
         proc_pid_t sender = 0;
-        EXPECT(recv_signal(2000, &signo, &sender) == 0,
+        EXPECT(recv_signal(ST_END_WAIT_MS, &signo, &sender) == 0,
                "SIGCHLD for stopchild never arrived");
         EXPECT(signo == PROC_SIGCHLD, "stopchild SIGCHLD wrong signo");
         EXPECT(sender == child_pid,
@@ -385,7 +412,7 @@ test_child_kill_sigchld(void)
     /* The dead-name notification is asynchronous — give proc_server
      * generous slack (it has to process the notify msg and then
      * mach_msg us back). */
-    EXPECT(recv_signal(2000, &signo, &sender) == 0,
+    EXPECT(recv_signal(ST_END_WAIT_MS, &signo, &sender) == 0,
            "no SIGCHLD arrived");
     EXPECT(signo == PROC_SIGCHLD, "wrong signo (want SIGCHLD)");
     EXPECT(sender == child_pid,
@@ -416,8 +443,6 @@ test_child_kill_sigchld(void)
  * after them: the child was zombied two lines after the FAIL.  The 2 s of
  * SIGURG and SIGWINCH stay: what they wait for is that nothing comes.
  */
-#define ST_END_WAIT_MS  20000
-
 static void
 test_default_on_bare_child(void)
 {
