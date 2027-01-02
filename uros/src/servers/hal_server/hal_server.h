@@ -166,6 +166,8 @@ struct hal_driver_reg {
  * scan()    — fills up to max entries in out[] and returns how many
  *             devices were discovered (>=0) or -1 on fatal error.
  * measure() — fill in the sizes of one device's regions.  Optional.
+ * writes()  — how many writes measure() has made since the start.  A
+ *             module with a measure() has it.
  * ================================================================ */
 
 struct hal_discovery_ops {
@@ -190,6 +192,13 @@ struct hal_discovery_ops {
 	 * is skipped silently, the size simply stays 0, which is what it means.
 	 */
 	int  (*measure)(struct hal_device_info *dev);
+
+	/*
+	 * #1125: a measurement puts back what it wrote, so what it leaves is
+	 * the same whether it was made once or at every scan.  The writes are
+	 * counted where they are made, and a scan that made one can be told.
+	 */
+	unsigned int  (*writes)(void);
 };
 
 /* ================================================================
@@ -224,6 +233,12 @@ int  hal_registry_set_sizes(unsigned int bus, unsigned int slot,
  * Safe to call repeatedly — the registry de-duplicates by BDF.
  */
 void hal_run_discovery(void);
+
+/*
+ * #1125: the discovery passes that have ended since the HAL started, and the
+ * writes that its modules made in the devices to measure them.
+ */
+void hal_discovery_counts(unsigned int *scans, unsigned int *writes);
 /* #964's clock, the capability clock: 0, or the kern_return_t that failed. */
 int hal_now(tvalspec_t *t);
 int  hal_registry_count(void);

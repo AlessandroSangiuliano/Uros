@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1125
+Takes out: what the console was told while a task had its screen -- it takes the screen back with its grid emptied, and draws that
+Run: --entry 76 600 -smp 4
+Expect: fb_test: \[6\] unmapped and mapped again, none of this task's colour is left, and ".*" is nowhere on the screen: what the console was told is lost -- WRONG
+Note: until #1125 the arms asked only that none of the task's colour was left, and a blank screen has none.  What is said after the screen has come back is drawn, so [6]'s own line is there and the one before it is not.
+
+diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+index dda1ae5e7..5bd44d4c5 100644
+--- a/uros/src/mach_kernel/x86_64/ddb/fbcons.c
++++ b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
+@@ -840,6 +840,7 @@ void fbcons_take_back(void)
+ 		return;
+ 	fb_held = 0;
+ 	fb_given = 0;
++	memset(fb_cell, ' ', sizeof(fb_cell));
+ 	fbcons_repaint(FBCONS_PAINT_WAIT);
+ }
+ 

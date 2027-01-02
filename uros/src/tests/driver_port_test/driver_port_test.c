@@ -34,11 +34,15 @@
  *   [6] device_intr_register() refuses on it a line that no claimed device
  *       raises -- the keyboard's line, were the keyboard's server late;
  *   [7] configuration space stays the claim's on it: a device the caller does
- *       not hold is refused.
+ *       not hold is refused, for want of the claim -- KERN_NO_ACCESS, and not
+ *       KERN_INVALID_ARGUMENT, which is a port refused --, where the same
+ *       routine told the HAL, which holds the bus, what the register has.
  *
  * What is refused on one port and answered on the other is the port, not the
  * routine.  [6] is not set beside the master port: there the line would be
- * taken, and kept by this task.
+ * taken, and kept by this task.  A HAL that does not say which lines are taken
+ * is WRONG, since it is in this list and started before this program; a board
+ * with no line to spare asks nothing (#1125).
  *
  * And the road a chora the HAL starts will take:
  *
@@ -96,40 +100,47 @@ not_asked(int arm, const char *why)
 }
 
 /*
- * A line from 3 to 15 that no device the HAL lists raises, so that no claimed
- * device can: -1 when the HAL lists none or every line is taken.
+ * What the HAL lists: a line from 3 to 15 that none of its devices raises, so
+ * that no claimed device can, or -1 when it lists none or every line is taken;
+ * and the vendor and the device that it read at 00:00.0, or 0.
  */
-static int
-free_line(void)
+static kern_return_t
+ask_the_hal(int *free_line, unsigned int *bridge)
 {
 	mach_port_t		hal = MACH_PORT_NULL;
 	vm_offset_t		data = 0;
 	mach_msg_type_number_t	cnt = 0;
 	const struct hal_device_info *d;
 	unsigned int		i, n = 0, used = 0;
+	kern_return_t		kr;
 	int			line;
 
-	if (netname_wait(name_server_port, "hal", &hal) != KERN_SUCCESS)
-		return -1;
-	if (hal_list_devices(hal, &data, &cnt, &n) != KERN_SUCCESS) {
-		(void)mach_port_deallocate(mach_task_self(), hal);
-		return -1;
-	}
+	*free_line = -1;
+	*bridge = 0;
+	kr = netname_wait(name_server_port, "hal", &hal);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	kr = hal_list_devices(hal, &data, &cnt, &n);
 	(void)mach_port_deallocate(mach_task_self(), hal);
+	if (kr != KERN_SUCCESS)
+		return kr;
 	d = (const struct hal_device_info *)data;
 	if (n > cnt / sizeof(*d))
 		n = cnt / sizeof(*d);
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
 		if (d[i].irq < LEGACY_LINES)
 			used |= 1u << d[i].irq;
+		if (d[i].bus == 0 && d[i].slot == 0 && d[i].func == 0)
+			*bridge = d[i].vendor_device;
+	}
 	if (cnt != 0)
 		(void)vm_deallocate(mach_task_self(), data, cnt);
-	if (n == 0)
-		return -1;
-	for (line = 3; line < LEGACY_LINES; line++)
-		if ((used & (1u << line)) == 0)
-			return line;
-	return -1;
+	for (line = 3; n != 0 && line < LEGACY_LINES; line++)
+		if ((used & (1u << line)) == 0) {
+			*free_line = line;
+			break;
+		}
+	return KERN_SUCCESS;
 }
 
 /*
@@ -205,7 +216,8 @@ main(int argc, char **argv)
 	natural_t	value = 0;
 	vm_address_t	address = 0;
 	kern_return_t	kr, kr_m;
-	char		line[160];
+	char		line[200];
+	unsigned int	bridge = 0;
 	int		irq;
 
 	if (argc > 1 && strcmp(argv[1], "child") == 0)
@@ -300,8 +312,12 @@ main(int argc, char **argv)
 		said(5, kr == KERN_NO_ACCESS && kr_m == KERN_SUCCESS, line);
 
 	/* [6] */
-	irq = free_line();
-	if (irq < 0)
+	kr = ask_the_hal(&irq, &bridge);
+	if (kr != KERN_SUCCESS) {
+		snprintf(line, sizeof line, "the HAL did not say which lines "
+			 "its devices raise: 0x%x", kr);
+		said(6, 0, line);
+	} else if (irq < 0)
 		not_asked(6, "the HAL lists no device, or every line from 3 "
 			  "to 15 is a device's");
 	else {
@@ -319,9 +335,13 @@ main(int argc, char **argv)
 	/* [7] */
 	kr = device_pci_config_read(drv, 0, 0, 0, 0, &value);
 	snprintf(line, sizeof line, "device_pci_config_read(00:00.0, 0), no "
-		 "device of this task's, on the driver's port: %s, 0x%x",
-		 kr == KERN_SUCCESS ? "answered" : "refused", kr);
-	said(7, kr != KERN_SUCCESS, line);
+		 "device of this task's, on the driver's port: %s, 0x%x; the "
+		 "HAL, which holds the bus, read 0x%08x there",
+		 kr == KERN_SUCCESS ? "answered" : "refused", kr, bridge);
+	if (kr == KERN_NO_ACCESS && bridge == 0)
+		not_asked(7, "the HAL lists nothing at 00:00.0 to read");
+	else
+		said(7, kr == KERN_NO_ACCESS, line);
 
 	/* [8], [9], [10] */
 	{

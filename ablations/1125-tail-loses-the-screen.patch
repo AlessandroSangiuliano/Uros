@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1125
+Takes out: the framebuffer's count for what is left of a record whose head was unmapped -- the task still has nine tenths of the screen mapped, and the console takes all of it back and draws
+Run: --entry 76 600 -smp 4
+Expect: fb_test: \[8\] piece 1 of 5 unmapped, and [0-9]+ pixel\(s\) of what is left changed: .* -- WRONG
+Note: fb_test's first piece until #1125 was the first half of the region, which has the whole of QEMU's framebuffer in it: what was left covered none, and the console was right to come back.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9b07b9d7b..6238720dd 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4265,7 +4265,8 @@ mmio_records_cut(vm_map_t map, vm_offset_t start, vm_offset_t end)
+ 				m->uva = ce;
+ 				m->size = re - ce;
+ 			}
+-			m->fb = (uint8_t)mmio_covers_framebuffer(m->phys, m->size);
++			m->fb = cs > rs && (uint8_t)mmio_covers_framebuffer(
++				m->phys, m->size);
+ 			fb_mappings += m->fb;
+ 		}
+ 		after = fb_mappings;

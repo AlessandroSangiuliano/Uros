@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #1125
+Takes out: the framebuffer's count for the second of the two records that a cut in the middle leaves -- once the first has gone, the console takes back a screen of which the task still has a part mapped
+Run: --entry 76 600 -smp 4
+Expect: fb_test: \[8\] piece 4 of 5 unmapped, and [0-9]+ pixel\(s\) of what is left changed: .* -- WRONG
+Note: until the fourth piece the first of the two records is there, and is counted, so nothing is drawn.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9b07b9d7b..879beb13a 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4246,8 +4246,7 @@ mmio_records_cut(vm_map_t map, vm_offset_t start, vm_offset_t end)
+ 				mmio_mapping[j].uva = ce;
+ 				mmio_mapping[j].size = re - ce;
+ 				mmio_mapping[j].phys = m->phys + (ce - rs);
+-				mmio_mapping[j].fb = (uint8_t)mmio_covers_framebuffer(
+-					mmio_mapping[j].phys, mmio_mapping[j].size);
++				mmio_mapping[j].fb = 0;
+ 				map->mmio_records++;
+ 				fb_mappings += mmio_mapping[j].fb;
+ 				fb_mappings -= m->fb;

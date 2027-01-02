@@ -13,19 +13,24 @@
  *       one of its regions, with a geometry a screen can have: a width and a
  *       height, a pitch no shorter than a row of its pixels, a depth of 16, 24
  *       or 32 bits, and channels the depth holds;
- *   [3] device_framebuffer() on a device this task has not claimed is refused;
- *   [4] device_region_map() maps that region, and a pixel written at the offset
- *       reads back;
+ *   [3] device_framebuffer() on a device nobody has claimed is refused, and so
+ *       is another task that asks about the display, which this one has: the
+ *       same program, started before it as `fb_test beside' (#1125);
+ *   [4] device_region_map() maps that region: at the offset is the screen, with
+ *       the console's text on it, read in the console's font, and a pixel
+ *       written there reads back;
  *   [5] while it is mapped the kernel draws on it no more: the whole screen
  *       filled with a colour the console never draws, this task prints lines,
  *       and after them every pixel is still that colour;
  *   [6] unmapped, the screen is the kernel's again and repainted from its cell
  *       grid: mapped a second time, none of that colour is left in the part of
- *       the screen any console's grid covers, its first 640 by 400 pixels;
+ *       the screen any console's grid covers, its first 640 by 400 pixels, and
+ *       the last of the lines said meanwhile is on it (#1125);
  *   [7] the same, the mapping ended by vm_deallocate() and not by
  *       device_mmio_unmap(): the VM tells the kernel's records (#1101);
- *   [8] the same, the mapping unmapped in two pieces, the first half and then
- *       the rest: the record goes with its last piece (#1101).
+ *   [8] the same, the mapping unmapped in pieces that cut the framebuffer:
+ *       while one is left that covers any of it the screen is this task's, and
+ *       with the last it is the kernel's (#1101).
  *
  * NOT ASKED, and 0 of 0, without a display device or with gpu_server
  * registered, whose the framebuffer then is; from [2] on where the kernel
@@ -38,14 +43,16 @@
 #include <mach/thread_switch.h>		/* SWITCH_OPTION_WAIT */
 #include <mach/bootstrap.h>		/* bootstrap_ports() */
 #include <mach/cap_types.h>
-#include <mach_init.h>			/* name_server_port */
+#include <mach_init.h>			/* name_server_port, the signature */
 #include <servers/netname.h>
 #include <servers/netname_wait.h>
+#include <stddef.h>			/* offsetof() */
 #include <stdio.h>
 #include <string.h>
 
 #include <libcap.h>			/* cap_request() */
 #include <device/framebuffer.h>		/* struct device_framebuffer */
+#include <device/fbcons_font.h>		/* the console's 8x16 font (#568) */
 #include "device_master.h"		/* MIG: device_claim, device_framebuffer */
 #include "hal.h"			/* MIG: hal_list_devices */
 #include "hal_server.h"			/* struct hal_device_info */
@@ -53,12 +60,44 @@
 #define ARMS		8
 #define FILL		0x00a53cc3u	/* neither of the console's two */
 #define LINES		8		/* printed while the screen is handed */
+#define LOOKS		20		/* for a text on it, 100 ms apart */
+#define FONT_W		8
+#define FONT_H		16
+#define BESIDE_NAME	"fb_test_beside"	/* [3]'s other task */
+#define BESIDE_ID	1125
+#define BESIDE_MS	10000		/* for it to be there, and to answer */
 #define CHECK_W		640		/* [6]: the part any console grid covers */
 #define CHECK_H		400
+
+/*
+ * [8]'s pieces, in tenths of the framebuffer and in the order they go: the
+ * tenth is the region's end, and 0 its start.  Between them they cut a record
+ * in each way there is, and each but the last leaves the task a part of the
+ * screen.
+ */
+static const struct {
+	unsigned int	from, to;
+} piece[] = {
+	{ 0, 2 },		/* its head: the tail is left */
+	{ 4, 6 },		/* out of its middle: two are left */
+	{ 3, 4 },		/* the first one's tail: its head is left */
+	{ 2, 3 },		/* the first one, whole */
+	{ 6, 10 },		/* and the second, the last */
+};
+#define PIECES		((int)(sizeof(piece) / sizeof(piece[0])))
 
 static int		passed;
 static int		set_aside;	/* #1106: NOT ASKED from [2] or [4] on */
 static mach_port_t	fb_master;
+
+/* [3]: the device to ask about, and what the other task was answered. */
+struct beside_msg {
+	mach_msg_header_t	head;
+	unsigned int		bdf;
+	kern_return_t		kr;
+	char			trailer[64];	/* a receive's */
+};
+#define BESIDE_SIZE	offsetof(struct beside_msg, trailer)
 
 static unsigned int
 bdf_of(const struct hal_device_info *d)
@@ -136,6 +175,81 @@ count_not(volatile uint8_t *fb, const struct device_framebuffer *g,
 	return differ;
 }
 
+/*
+ * [8]: where a tenth of the framebuffer falls in its region of `size' bytes, on
+ * a page.
+ */
+static vm_size_t
+tenth(const struct device_framebuffer *g, vm_size_t size, unsigned int n)
+{
+	if (n == 0)
+		return 0;
+	if (n == 10)
+		return size;
+	return (g->offset + (uint64_t)g->pitch * g->height * n / 10) &
+	       ~((vm_size_t)vm_page_size - 1);
+}
+
+/* The pixels that are not `colour' among those in [from, to) of the region. */
+static unsigned long
+count_not_in(vm_address_t uva, const struct device_framebuffer *g,
+	     uint32_t colour, vm_size_t from, vm_size_t to)
+{
+	uint64_t	at = from < g->offset ? g->offset : from;
+	uint64_t	end = g->offset + (uint64_t)g->pitch * g->height;
+	unsigned long	differ = 0;
+
+	if (end > to)
+		end = to;
+	for (; at < end; at += 4)
+		if ((at - g->offset) % g->pitch < (uint64_t)g->width * 4 &&
+		    *(volatile uint32_t *)(uintptr_t)(uva + at) != colour)
+			differ++;
+	return differ;
+}
+
+/*
+ * Does `text' stand on the screen with its first pixel at (x0, y0), as the
+ * console draws it: white on black, in its font?
+ */
+static int
+stands_at(volatile uint8_t *fb, const struct device_framebuffer *g,
+	  const char *text, unsigned int x0, unsigned int y0)
+{
+	unsigned int x, y;
+
+	for (; *text != '\0'; text++, x0 += FONT_W)
+		for (y = 0; y < FONT_H; y++) {
+			unsigned char	bits =
+				fbcons_font8x16[(unsigned char)*text][y];
+			volatile uint32_t *row = (volatile uint32_t *)
+				(fb + (uint64_t)(y0 + y) * g->pitch) + x0;
+
+			for (x = 0; x < FONT_W; x++)
+				if ((row[x] & 0xffffffu) !=
+				    ((bits & (0x80u >> x)) ? 0xffffffu : 0u))
+					return 0;
+		}
+	return 1;
+}
+
+/* How many of the screen's rows of characters have `text' in them (#1125). */
+static unsigned int
+rows_saying(volatile uint8_t *fb, const struct device_framebuffer *g,
+	    const char *text)
+{
+	unsigned int	wide = (unsigned int)strlen(text) * FONT_W;
+	unsigned int	x, y, rows = 0;
+
+	for (y = 0; y + FONT_H <= g->height; y += FONT_H)
+		for (x = 0; x + wide <= g->width; x += FONT_W)
+			if (stands_at(fb, g, text, x, y)) {
+				rows++;
+				break;
+			}
+	return rows;
+}
+
 static void
 fill(volatile uint8_t *fb, const struct device_framebuffer *g, uint32_t colour)
 {
@@ -160,53 +274,158 @@ done(void)
 }
 
 /*
- * [7], [8]: the region mapped again once the arm ended its mapping some other
- * way than [6]; 0, and a WRONG said, if it was not.
+ * The region mapped with `text' on the screen, which the console was told
+ * before: 1.  A line may still be in the console's ring as its screen is taken,
+ * so where it is not to be read the screen is given back and looked at again,
+ * LOOKS times; 0 then, the region mapped all the same.  -1, and a WRONG said,
+ * when it could not be mapped, or not given back.
  */
 static int
-again(unsigned int display, vm_address_t *uva, vm_size_t *size,
-      volatile uint8_t **pix, const struct device_framebuffer *fb, int arm)
+mapped_with(unsigned int display, vm_address_t *uva, vm_size_t *size,
+	    volatile uint8_t **pix, const struct device_framebuffer *fb,
+	    int arm, const char *text)
 {
-	kern_return_t kr;
+	kern_return_t	kr;
+	int		look;
 
-	nap_ms(100);
-	*uva = 0;
-	kr = device_region_map(fb_master, display, fb->region, mach_task_self(),
-			       uva, size);
-	if (kr != KERN_SUCCESS) {
-		printf("fb_test: [%d] the region was not mapped again: 0x%x -- "
-		       "WRONG\n", arm, kr);
+	for (look = 1; ; look++) {
+		nap_ms(100);
+		*uva = 0;
+		kr = device_region_map(fb_master, display, fb->region,
+				       mach_task_self(), uva, size);
+		if (kr != KERN_SUCCESS ||
+		    fb->offset + (uint64_t)fb->pitch * fb->height > *size) {
+			printf("fb_test: [%d] region %u was not mapped whole: "
+			       "0x%x, %lu bytes -- WRONG\n", arm, fb->region,
+			       kr, (unsigned long)*size);
+			return -1;
+		}
+		*pix = (volatile uint8_t *)(uintptr_t)(*uva + fb->offset);
+		if (rows_saying(*pix, fb, text) != 0)
+			return 1;
+		if (look == LOOKS || count_not(*pix, fb, FILL, 1, 1) == 0)
+			return 0;
+		kr = device_mmio_unmap(fb_master, *uva, *size,
+				       mach_task_self());
+		if (kr != KERN_SUCCESS) {
+			printf("fb_test: [%d] the region was not unmapped: "
+			       "0x%x -- WRONG\n", arm, kr);
+			return -1;
+		}
+	}
+}
+
+/*
+ * [6] to [8]: mapped again, none of this task's colour is left where any
+ * console's grid draws, and `text', which this task said while the screen was
+ * its own, is on it -- the kernel took its screen back when the mapping ended,
+ * and painted on it what the console had been told, and not a blank screen
+ * (#1125).  1 for both, 0 with a WRONG said, -1 when there is no mapping to go
+ * on with.
+ */
+static int
+came_back(unsigned int display, vm_address_t *uva, vm_size_t *size,
+	  volatile uint8_t **pix, const struct device_framebuffer *fb, int arm,
+	  const char *how, const char *text, const char *kept)
+{
+	unsigned int	w = fb->width < CHECK_W ? fb->width : CHECK_W;
+	unsigned int	h = fb->height < CHECK_H ? fb->height : CHECK_H;
+	unsigned long	changed;
+	int		there;
+
+	there = mapped_with(display, uva, size, pix, fb, arm, text);
+	if (there < 0)
+		return -1;
+	changed = count_not(*pix, fb, FILL, w, h);
+	if (changed != (unsigned long)w * h) {
+		printf("fb_test: [%d] %s and mapped again, %lu pixel(s) of the "
+		       "first %ux%u are still this task's colour: %s -- "
+		       "WRONG\n", arm, how, (unsigned long)w * h - changed, w,
+		       h, kept);
 		return 0;
 	}
-	*pix = (volatile uint8_t *)(uintptr_t)(*uva + fb->offset);
+	if (!there) {
+		printf("fb_test: [%d] %s and mapped again, none of this task's "
+		       "colour is left, and \"%s\" is nowhere on the screen: "
+		       "what the console was told is lost -- WRONG\n", arm, how,
+		       text);
+		return 0;
+	}
+	printf("fb_test: [%d] %s and mapped again, none of this task's colour "
+	       "is left in the first %ux%u pixels, and what it said meanwhile "
+	       "is on the screen: the kernel repainted it (#1101)\n", arm, how,
+	       w, h);
 	return 1;
 }
 
 /*
- * [6]'s question, for [7] and [8]: mapped again, none of this task's colour is
- * left where any console's grid draws -- the kernel took its screen back when
- * the mapping ended, and repainted it.
+ * The other task: it claims nothing, asks device_framebuffer() once about the
+ * device it is told, and says what it was answered.
  */
 static int
-repainted(volatile uint8_t *pix, const struct device_framebuffer *fb, int arm,
-	  const char *how)
+beside(mach_port_t master)
 {
-	unsigned int	w = fb->width < CHECK_W ? fb->width : CHECK_W;
-	unsigned int	h = fb->height < CHECK_H ? fb->height : CHECK_H;
-	unsigned long	changed = count_not(pix, fb, FILL, w, h);
+	mach_port_t		mine = MACH_PORT_NULL, sig = MACH_PORT_NULL;
+	struct device_framebuffer fb;
+	struct beside_msg	m;
+	kern_return_t		kr;
 
-	if (changed == (unsigned long)w * h) {
-		printf("fb_test: [%d] %s and mapped again, none of this task's "
-		       "colour is left in the first %ux%u pixels: the kernel "
-		       "took its screen back and repainted it (#1101)\n", arm,
-		       how, w, h);
+	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&mine);
+	if (kr == KERN_SUCCESS)
+		kr = urmach_netname_signature(&sig);
+	if (kr == KERN_SUCCESS)
+		kr = netname_check_in(name_server_port, BESIDE_NAME, sig, mine);
+	if (kr != KERN_SUCCESS) {
+		printf("fb_test: [3] the other task has no name to be found "
+		       "by: 0x%x -- WRONG\n", kr);
 		return 1;
 	}
-	printf("fb_test: [%d] %s and mapped again, %lu pixel(s) of the first "
-	       "%ux%u are still this task's colour: the kernel kept the "
-	       "mapping's record, and its console quiet -- WRONG\n", arm, how,
-	       (unsigned long)w * h - changed, w, h);
-	return 0;
+	memset(&m, 0, sizeof(m));
+	kr = mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof(m), mine,
+		      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	if (kr != MACH_MSG_SUCCESS)
+		return 1;
+	memset(&fb, 0, sizeof(fb));
+	m.kr = device_framebuffer(master, m.bdf, &fb);
+	m.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
+	m.head.msgh_size = BESIDE_SIZE;
+	m.head.msgh_local_port = MACH_PORT_NULL;
+	return mach_msg(&m.head, MACH_SEND_MSG, BESIDE_SIZE, 0, MACH_PORT_NULL,
+			MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL)
+	       != MACH_MSG_SUCCESS;
+}
+
+/* What the other task is answered about `bdf': 0, and *kr; or why not. */
+static kern_return_t
+ask_beside(unsigned int bdf, kern_return_t *kr)
+{
+	mach_port_t		to = MACH_PORT_NULL, reply = MACH_PORT_NULL;
+	struct beside_msg	m;
+	kern_return_t		mr;
+
+	mr = netname_wait_for(name_server_port, BESIDE_NAME, BESIDE_MS, &to);
+	if (mr != KERN_SUCCESS)
+		return mr;
+	mr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+				&reply);
+	if (mr != KERN_SUCCESS)
+		return mr;
+	memset(&m, 0, sizeof(m));
+	m.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND,
+					  MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	m.head.msgh_size = BESIDE_SIZE;
+	m.head.msgh_remote_port = to;
+	m.head.msgh_local_port = reply;
+	m.head.msgh_id = BESIDE_ID;
+	m.bdf = bdf;
+	m.kr = KERN_FAILURE;
+	mr = mach_msg(&m.head, MACH_SEND_MSG | MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+		      BESIDE_SIZE, sizeof(m), reply, BESIDE_MS, MACH_PORT_NULL);
+	(void)mach_port_mod_refs(mach_task_self(), reply,
+				 MACH_PORT_RIGHT_RECEIVE, -1);
+	*kr = m.kr;
+	return mr;
 }
 
 int
@@ -217,16 +436,22 @@ main(int argc, char **argv)
 	mach_port_t		security = MACH_PORT_NULL, gpu = MACH_PORT_NULL;
 	struct uros_cap		tok;
 	struct device_framebuffer fb, other_fb;
+	kern_return_t		kr_beside = KERN_SUCCESS;
 	unsigned int		display = 0, other = 0;
 	vm_address_t		uva = 0;
-	vm_size_t		size = 0, half;
+	vm_size_t		size = 0;
 	volatile uint8_t	*pix;
 	unsigned long		changed;
 	kern_return_t		kr;
-	int			n, i;
+	int			n, i, j, kept = 1;
+	char			last[120];	/* said while it is ours */
 
-	(void)argc;
-	(void)argv;
+	if (argc > 1 && strcmp(argv[1], "beside") == 0) {
+		if (bootstrap_ports(bootstrap_port, &hostp, &devp, &wired,
+				    &paged, &security) != KERN_SUCCESS)
+			return 1;
+		return beside(devp);
+	}
 	printf("fb_test: started\n");
 
 	if (bootstrap_ports(bootstrap_port, &hostp, &devp, &wired, &paged,
@@ -301,22 +526,34 @@ main(int argc, char **argv)
 	}
 	passed++;
 
-	/* [3] */
+	/* [3]: a device that is nobody's, and one that is another task's */
 	if (other == display) {
 		printf("fb_test: [3] the HAL names no other device to ask about "
 		       "-- WRONG\n");
 	} else {
+		kern_return_t	asked = ask_beside(display, &kr_beside);
+
 		kr = device_framebuffer(fb_master, other, &other_fb);
-		if (kr == KERN_NO_ACCESS) {
-			printf("fb_test: [3] asked about %02x:%02x.%u, a device "
-			       "this task has not claimed, it was refused\n",
-			       other >> 8, (other >> 3) & 0x1f, other & 7);
-			passed++;
-		} else
+		if (kr != KERN_NO_ACCESS)
 			printf("fb_test: [3] asked about %02x:%02x.%u, a device "
 			       "this task has not claimed, it answered 0x%x -- "
 			       "WRONG\n", other >> 8, (other >> 3) & 0x1f,
 			       other & 7, kr);
+		if (asked != KERN_SUCCESS)
+			printf("fb_test: [3] the other task was not to be "
+			       "asked: 0x%x -- WRONG\n", asked);
+		else if (kr_beside != KERN_NO_ACCESS)
+			printf("fb_test: [3] another task, asking about the "
+			       "display that this one has claimed, was "
+			       "answered 0x%x -- WRONG\n", kr_beside);
+		else if (kr == KERN_NO_ACCESS) {
+			printf("fb_test: [3] asked about %02x:%02x.%u, a "
+			       "device nobody has claimed, it was refused, and "
+			       "so was another task that asked about the "
+			       "display, which this one has\n", other >> 8,
+			       (other >> 3) & 0x1f, other & 7);
+			passed++;
+		}
 	}
 
 	if (fb.bpp != 32) {
@@ -326,32 +563,39 @@ main(int argc, char **argv)
 		return done();
 	}
 
-	/* [4] */
-	kr = device_region_map(fb_master, display, fb.region, mach_task_self(),
-			       &uva, &size);
-	if (kr != KERN_SUCCESS ||
-	    fb.offset + (uint64_t)fb.pitch * fb.height > size) {
-		printf("fb_test: [4] region %u was not mapped whole: 0x%x, %lu "
-		       "bytes -- WRONG\n", fb.region, kr, (unsigned long)size);
+	/* [4]: a pixel reads back wherever the mapping goes, and a text not */
+	snprintf(last, sizeof(last), "fb_test:   the last line that the "
+		 "console draws before this task has its screen");
+	printf("%s\n", last);
+	n = mapped_with(display, &uva, &size, &pix, &fb, 4, last);
+	if (n < 0)
 		return done();
-	}
-	pix = (volatile uint8_t *)(uintptr_t)(uva + fb.offset);
 	*(volatile uint32_t *)pix = FILL;
 	if (*(volatile uint32_t *)pix != FILL) {
 		printf("fb_test: [4] a pixel written at the offset read back "
 		       "0x%08x -- WRONG\n", *(volatile uint32_t *)pix);
 		return done();
 	}
-	printf("fb_test: [4] region %u is mapped, %lu bytes, and a pixel "
-	       "written at the offset reads back\n", fb.region,
-	       (unsigned long)size);
-	passed++;
+	if (n == 0)
+		printf("fb_test: [4] region %u is mapped, %lu bytes, and the "
+		       "console's last line is not to be read at the offset: "
+		       "that is not its screen -- WRONG\n", fb.region,
+		       (unsigned long)size);
+	else {
+		printf("fb_test: [4] region %u is mapped, %lu bytes, the "
+		       "console's last line stands at the offset, and a pixel "
+		       "written there reads back\n", fb.region,
+		       (unsigned long)size);
+		passed++;
+	}
 
 	/* [5] */
 	fill(pix, &fb, FILL);
-	for (i = 1; i <= LINES; i++)
-		printf("fb_test:   a line the kernel's console must not draw, "
-		       "%d of %d\n", i, LINES);
+	for (i = 1; i <= LINES; i++) {
+		snprintf(last, sizeof(last), "fb_test:   a line the kernel's "
+			 "console must not draw, %d of %d", i, LINES);
+		printf("%s\n", last);
+	}
 	nap_ms(300);		/* the console's drain, which draws, has run */
 	changed = count_not(pix, &fb, FILL, fb.width, fb.height);
 	if (changed == 0) {
@@ -370,64 +614,75 @@ main(int argc, char **argv)
 		       kr);
 		return done();
 	}
-	nap_ms(100);
-	uva = 0;
-	kr = device_region_map(fb_master, display, fb.region, mach_task_self(),
-			       &uva, &size);
-	if (kr != KERN_SUCCESS) {
-		printf("fb_test: [6] the region was not mapped again: 0x%x -- "
-		       "WRONG\n", kr);
+	n = came_back(display, &uva, &size, &pix, &fb, 6, "unmapped", last,
+		      "the kernel did not repaint its screen");
+	if (n < 0)
 		return done();
-	}
-	pix = (volatile uint8_t *)(uintptr_t)(uva + fb.offset);
-	changed = count_not(pix, &fb, FILL,
-			    fb.width < CHECK_W ? fb.width : CHECK_W,
-			    fb.height < CHECK_H ? fb.height : CHECK_H);
-	if (changed == (unsigned long)(fb.width < CHECK_W ? fb.width : CHECK_W) *
-		       (fb.height < CHECK_H ? fb.height : CHECK_H)) {
-		printf("fb_test: [6] unmapped and mapped again, none of this "
-		       "task's colour is left in the first %ux%u pixels: the "
-		       "kernel repainted its screen\n",
-		       fb.width < CHECK_W ? fb.width : CHECK_W,
-		       fb.height < CHECK_H ? fb.height : CHECK_H);
-		passed++;
-	} else
-		printf("fb_test: [6] unmapped and mapped again, %lu pixel(s) of "
-		       "the first %ux%u are still this task's colour: the kernel "
-		       "did not repaint its screen -- WRONG\n",
-		       (unsigned long)(fb.width < CHECK_W ? fb.width : CHECK_W) *
-		       (fb.height < CHECK_H ? fb.height : CHECK_H) - changed,
-		       fb.width < CHECK_W ? fb.width : CHECK_W,
-		       fb.height < CHECK_H ? fb.height : CHECK_H);
+	passed += n;
 
 	/* [7] #1101: ended by vm_deallocate() */
 	fill(pix, &fb, FILL);
+	snprintf(last, sizeof(last), "fb_test:   a line said before the "
+		 "mapping is deallocated");
+	printf("%s\n", last);
 	kr = vm_deallocate(mach_task_self(), uva, size);
 	if (kr != KERN_SUCCESS) {
 		printf("fb_test: [7] vm_deallocate() of the mapping: 0x%x -- "
 		       "WRONG\n", kr);
 		return done();
 	}
-	if (!again(display, &uva, &size, &pix, &fb, 7))
+	n = came_back(display, &uva, &size, &pix, &fb, 7, "deallocated with "
+		      "vm_deallocate()", last, "the kernel kept the mapping's "
+		      "record, and its console quiet");
+	if (n < 0)
 		return done();
-	if (repainted(pix, &fb, 7, "deallocated with vm_deallocate()"))
-		passed++;
+	passed += n;
 
-	/* [8] #1101: unmapped in two pieces */
+	/*
+	 * [8] #1101: unmapped in pieces.  The framebuffer is a quarter of its
+	 * region on QEMU's display, at its start: halves of the region, which
+	 * this arm cut before #1125, left nothing of the screen to the second.
+	 */
 	fill(pix, &fb, FILL);
-	half = (size / 2) & ~((vm_size_t)vm_page_size - 1);
-	kr = device_mmio_unmap(fb_master, uva, half, mach_task_self());
-	if (kr == KERN_SUCCESS)
-		kr = device_mmio_unmap(fb_master, uva + half, size - half,
+	for (i = 0; i < PIECES; i++) {
+		vm_size_t from = tenth(&fb, size, piece[i].from);
+		vm_size_t to = tenth(&fb, size, piece[i].to);
+
+		kr = device_mmio_unmap(fb_master, uva + from, to - from,
 				       mach_task_self());
-	if (kr != KERN_SUCCESS) {
-		printf("fb_test: [8] the mapping unmapped in two pieces: 0x%x "
-		       "-- WRONG\n", kr);
-		return done();
+		if (kr != KERN_SUCCESS) {
+			printf("fb_test: [8] piece %d of %d of the mapping, "
+			       "%lu bytes at 0x%lx, was not unmapped: 0x%x -- "
+			       "WRONG\n", i + 1, PIECES,
+			       (unsigned long)(to - from), (unsigned long)from,
+			       kr);
+			return done();
+		}
+		if (i + 1 == PIECES)
+			break;
+		snprintf(last, sizeof(last), "fb_test:   a line the kernel's "
+			 "console must not draw, piece %d of %d of the mapping "
+			 "gone", i + 1, PIECES);
+		printf("%s\n", last);
+		nap_ms(100);
+		for (changed = 0, j = i + 1; j < PIECES; j++)
+			changed += count_not_in(uva, &fb, FILL,
+						tenth(&fb, size, piece[j].from),
+						tenth(&fb, size, piece[j].to));
+		if (changed != 0) {
+			printf("fb_test: [8] piece %d of %d unmapped, and %lu "
+			       "pixel(s) of what is left changed: the kernel "
+			       "drew on a framebuffer this task still maps a "
+			       "part of -- WRONG\n", i + 1, PIECES, changed);
+			kept = 0;
+		}
 	}
-	if (!again(display, &uva, &size, &pix, &fb, 8))
-		return done();
-	if (repainted(pix, &fb, 8, "unmapped in two pieces"))
+	n = came_back(display, &uva, &size, &pix, &fb, 8, kept ?
+		      "unmapped in five pieces, the screen this task's until "
+		      "the last went," : "unmapped in five pieces", last,
+		      "the kernel kept the mapping's record, and its console "
+		      "quiet");
+	if (n > 0 && kept)
 		passed++;
 	return done();
 }

@@ -22,14 +22,14 @@
 
 #include <stdint.h>
 
-#define GPU_STATS_VERSION	2u	/* #204: calls_refused, handles_open */
+#define GPU_STATS_VERSION	3u	/* #1125: text_render_chunks_taken */
 #define GPU_STATS_SIZE		64u
 
 struct gpu_stats {
 	uint32_t	version;			/* GPU_STATS_VERSION */
 	uint32_t	devices_attached;
 	uint64_t	text_render_drops;
-	uint64_t	text_render_chunks_processed;
+	uint64_t	text_render_chunks_processed;	/* drawn (#1125) */
 	uint64_t	scroll_count;
 	/*
 	 * #204: the calls refused for want of a capability, token or handle --
@@ -38,7 +38,12 @@ struct gpu_stats {
 	 */
 	uint64_t	calls_refused;
 	uint64_t	handles_open;
-	uint64_t	reserved[2];
+	/*
+	 * #1125: the chunks of text that the server's worker took, of which it
+	 * has drawn text_render_chunks_processed: one more while it draws.
+	 */
+	uint64_t	text_render_chunks_taken;
+	uint64_t	reserved[1];
 };
 
 #endif /* _MACH_GPU_STATS_H_ */

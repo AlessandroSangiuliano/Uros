@@ -427,12 +427,15 @@ static void
 stats_fill(char *stats, mach_msg_type_number_t *stats_count)
 {
 	struct gpu_stats s;
+	uint64_t	 taken, drawn;
 
+	gpu_text_render_chunks(&taken, &drawn);
 	memset(&s, 0, sizeof(s));
 	s.version			   = GPU_STATS_VERSION;
 	s.devices_attached		   = gpu_core_dev_count();
 	s.text_render_drops		   = gpu_text_render_drops();
-	s.text_render_chunks_processed = gpu_text_render_chunks_processed();
+	s.text_render_chunks_processed	   = drawn;		/* #1125 */
+	s.text_render_chunks_taken	   = taken;
 	s.scroll_count			   = gpu_core_sum_scrolls();
 	s.calls_refused			   = gpu_core_refusals();	/* #204 */
 	s.handles_open			   = gpu_port_handles_open();

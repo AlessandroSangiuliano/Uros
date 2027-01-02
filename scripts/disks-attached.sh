@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Alessandro Sangiuliano (Slex) <alex22_7@hotmail.com>
 # SPDX-License-Identifier: MIT
 #
-# disks-attached.sh LOG -- did every disk controller on the board attach? (#591)
+# disks-attached.sh LOG -- did every disk controller on the board attach (#591),
+# and was every file system on its disks found (#1125)?
 #
 # The harness that made the board says what it put there, in the run's
 # conditions block: each controller, the disks on it, and in parentheses the
@@ -40,13 +41,26 @@
 # two apart, and it has to be exact: a port that lost its disk is a controller
 # that half attached.
 #
+# 🔴 AND A READ THAT LANDS ELSEWHERE LOOKED LIKE A PARTITION WITH NO FILE SYSTEM
+# (#1125).  The block server reads each partition's superblock back, and where
+# it finds none it says NOT ASKED, which is right of a swap partition and is
+# what a driver that reads a sector off gives too.  The harness reads the same
+# images itself, before the boot, and says how many partitions hold an ext2:
+#
+#   ext2:         4 on the board's disks, as the host reads their images (#1125)
+#
+# and the block server must have found as many:
+#
+#   blk: read back 4 partition(s), 4 with an ext2 file system (#1125)
+#
 # Exit status, and what it prints -- in the verdicts' words, for them to show:
-#   0  every controller on the board attached: one line naming them, as the
-#      log has them.  Or nothing to ask: the block server never started
-#      (nothing printed), or the log records no board (said: before #591).
-#   1  one did not: a FAILED paragraph naming it, with what the block server
-#      and its driver said about it.
-#   2  the log could not be read.
+#   0  every controller on the board attached, and every ext2 on their disks
+#      was found: a line for each question.  Or nothing to ask: the block
+#      server never started (nothing printed), or the log records no board
+#      (said: before #591, before #1125).
+#   1  one did not, or one was not found: a FAILED paragraph, with what the
+#      block server and its driver said about it.
+#   2  the log could not be read, or the harness could not read the images.
 set -u
 
 LOG=${1:-}
@@ -93,7 +107,31 @@ EOF
 
 if [ -z "$MISSING" ]; then
 	echo "  disk controllers: $ATTACHED -- each one the board carries (#591)"
-	exit 0
+	HELD=$(log | sed -n '/^=== run conditions (#516) ===$/,/^=== end run conditions ===$/s/^  ext2:         //p' | head -1)
+	case $HELD in
+	"")
+		echo "  file systems: the board's not recorded -- this log predates #1125, so none was required"
+		exit 0 ;;
+	[0-9]*" on the board's disks"*)
+		HELD=${HELD%% *} ;;
+	*)
+		echo "  the ext2 on the board's disks were $HELD"
+		exit 2 ;;
+	esac
+	# The last of them: a boot that starts the machine again reads them twice.
+	FOUND=$(log | sed -n 's/^blk: read back [0-9]* partition(s), \([0-9]*\) with an ext2 file system (#1125)$/\1/p' | tail -1)
+	if [ -z "$FOUND" ]; then
+		echo "  file systems: $HELD ext2 on the board's disks, and the block server never came to say how many it found"
+		exit 0
+	fi
+	if [ "$FOUND" = "$HELD" ]; then
+		echo "  file systems: the block server found each of the $HELD ext2 on the board's disks (#1125)"
+		exit 0
+	fi
+	echo "  FAILED: the block server found $FOUND of the $HELD ext2 file systems on the board's disks (#1125)."
+	log | grep -a '^  \[4\] NOT ASKED — .* is not ext2' | sed 's/^ */            /'
+	echo "          Its reads of the others' superblocks came back with something else."
+	exit 1
 fi
 
 echo "  FAILED: a disk controller this run put on the board never attached (#591)."

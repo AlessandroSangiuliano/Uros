@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1125
+Takes out: the upper half of the address that device_mmio_map() maps, once it has looked at whose the whole address is -- the mapping succeeds, and is of what lies at the lower 32 bits
+Run: --q35 --high-bar --entry 14 600 -smp 4
+Expect: hal_bar: \[11\] the region's first page is the one the host marked: WRONG
+Note: the board's card has two gigabytes of memory, for which there is no room below four.  With 512 MiB nothing answers at its first page's lower 32 bits, and the last page's are the firmware's; with more than two gigabytes the first are memory, which gives a pattern back.
+
+diff --git a/uros/src/mach_kernel/device/device_master.c b/uros/src/mach_kernel/device/device_master.c
+index 9b07b9d7b..127fe9ffc 100644
+--- a/uros/src/mach_kernel/device/device_master.c
++++ b/uros/src/mach_kernel/device/device_master.c
+@@ -4415,7 +4415,7 @@ ds_master_device_mmio_map(
+ 		return kr;
+ 	}
+ 
+-	kr = map_pages_into_task(task, 0, phys_base, 0,
++	kr = map_pages_into_task(task, 0, (vm_offset_t)(uint32_t)phys_base, 0,
+ 				 (unsigned int)(round_sz / PAGE_SIZE), &uva);
+ 	if (kr == KERN_SUCCESS)				/* #745 */
+ 		kr = mmio_mapping_keep(bdf, task, uva, round_sz, phys_base);

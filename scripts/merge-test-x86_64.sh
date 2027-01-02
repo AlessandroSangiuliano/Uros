@@ -254,6 +254,11 @@ LOST=0 UNSEEN=0 LOST_WHERE=""
 #             capability for the first's function, and the bus refused to a
 #             capability for one function, which the HAL's own claim on the bus
 #             would hide from the test (#982)
+#   highbar   what "harness" asks, with a card whose memory is above 4 GiB
+#             (--high-bar): hal_bar_test's twelve arms passed, and among them
+#             the two that read at both ends of that memory what the host
+#             wrote there -- what "harness" would pass a test that found no
+#             region up there and said NOT ASKED (#1125)
 #   apart     the harness's verdict, with a switch on the board (--switch):
 #             pci_apart_test's nine arms passed, and every function that has
 #             access control took it, as the boot read it back -- what
@@ -411,7 +416,7 @@ ENTRIES="
 14 pcifn --edu2
 14 msix --e1000e
 14 nopit --no-pit
-14 harness --iommu_intel
+14 highbar --iommu_intel_--high-bar
 14 harness --iommu_amd
 81 harness --iommu_intel
 81 harness --iommu_amd
@@ -1544,6 +1549,10 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aq 'pci_function_test: 7 of 7 arms passed' "$f" &&
 		grep -aq 'REFUSED to task .* its capability does not cover this function with any device operation' "$f" &&
 		grep -aq 'device: the bus REFUSED to task .* a capability for one function claims no bus' "$f" ;;
+	# #1125: a region above 4 GiB, as the HAL reports it and the kernel
+	# maps it, with what the host wrote in it at both ends.
+	highbar) harness_ended "$h" && flag_took "$e" "$f" &&
+		grep -aq 'hal_bar: 12 of 12 arms passed' "$f" ;;
 	# #1181: devices that nothing keeps apart go to one task, and a claim
 	# does not reach what keeps the others apart.  The boot's line is asked
 	# for with one number twice: a function that did not take what it offers
