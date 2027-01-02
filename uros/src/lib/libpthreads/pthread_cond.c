@@ -41,6 +41,26 @@
 #define COND_SEQ(c)	((volatile int *)&(c)->sem)
 
 /*
+ * #1233: a thread is blocked here until a signal or a broadcast lets it go, or
+ * its wait ends at its deadline.  With nobody blocked the variable may be
+ * destroyed, its memory given to something else, and a new wait may name
+ * another mutex -- while those let go are still in here, on their way out.
+ * `waiters' counts them until they have left, and for as long as that
+ * pthread_cond_destroy() answered EBUSY, and a wait with another mutex EINVAL.
+ *
+ * `let_go' is how many of them the signals have let go, one each: nobody is
+ * blocked after as many signals as there were threads, which is what a program
+ * can know.  A wait that ended at its deadline as a signal came for it leaves
+ * that signal counted, and a thread that is blocked may go uncounted then.  So
+ * a signal looks at `waiters', and not at this.
+ */
+static __inline__ int
+_pthread_cond_blocked(const pthread_cond_t *cond)
+{
+	return (cond->waiters - cond->let_go);
+}
+
+/*
  * Thread-safe lazy initialization for PTHREAD_COND_INITIALIZER.
  * Uses CAS to ensure exactly one thread initializes the seq counter, and
  * every caller that finds the initialisation in progress waits until the
@@ -97,6 +117,7 @@ _pthread_cond_lazy_init(pthread_cond_t *cond)
 			cond->prev = (pthread_cond_t *)NULL;
 			cond->busy = (pthread_mutex_t *)NULL;
 			cond->waiters = 0;
+			cond->let_go = 0;
 			cond->clock = CLOCK_REALTIME;
 			*COND_SEQ(cond) = 0;	/* #324: futex seq */
 			__atomic_store_n(&cond->sig, _PTHREAD_COND_SIG,
@@ -116,25 +137,32 @@ _pthread_cond_lazy_init(pthread_cond_t *cond)
 }
 
 /*
- * Destroy a condition variable.
+ * Destroy a condition variable.  Those let go and not out yet are waited for
+ * (#1233): the last one, which finds the signature gone, wakes this thread.
  */
 int
 pthread_cond_destroy(pthread_cond_t *cond)
 {
+	int inside;
+
 	if (cond->sig == _PTHREAD_COND_SIG)
 	{
 		LOCK(cond->lock);
-		if (cond->busy != (pthread_mutex_t *)NULL)
+		if (_pthread_cond_blocked(cond) > 0)
 		{
 			UNLOCK(cond->lock);
 			return (EBUSY);
-		} else
-		{
-			cond->sig = _PTHREAD_NO_SIG;
-			/* #324: no kernel object — the seq lives in user mem. */
-			UNLOCK(cond->lock);
-			return (ESUCCESS);
 		}
+		cond->sig = _PTHREAD_NO_SIG;
+		while ((inside = cond->waiters) != 0)
+		{
+			UNLOCK(cond->lock);
+			(void) _pthread_futex_wait(&cond->waiters, inside, 0);
+			LOCK(cond->lock);
+		}
+		/* #324: no kernel object — the seq lives in user mem. */
+		UNLOCK(cond->lock);
+		return (ESUCCESS);
 	} else
 		return (EINVAL); /* Not an initialized condition variable structure */
 }
@@ -152,6 +180,7 @@ pthread_cond_init(pthread_cond_t *cond,
 	cond->prev = (pthread_cond_t *)NULL;
 	cond->busy = (pthread_mutex_t *)NULL;
 	cond->waiters = 0;
+	cond->let_go = 0;
 	cond->clock = (attr && attr->sig == _PTHREAD_COND_ATTR_SIG)
 		      ? attr->clock : CLOCK_REALTIME;
 	*COND_SEQ(cond) = 0;		/* #324: futex seq counter, not a port */
@@ -180,6 +209,7 @@ pthread_cond_broadcast(pthread_cond_t *cond)
 			return (ESUCCESS);
 		}
 		(*COND_SEQ(cond))++;	/* new generation; wakes every waiter */
+		cond->let_go = cond->waiters;
 		UNLOCK(cond->lock);
 		_pthread_futex_wake_all(COND_SEQ(cond));
 		return (ESUCCESS);
@@ -209,6 +239,8 @@ pthread_cond_signal(pthread_cond_t *cond)
 			return (ESUCCESS);
 		}
 		(*COND_SEQ(cond))++;	/* new generation; wakes one waiter */
+		if (_pthread_cond_blocked(cond) > 0)
+			cond->let_go++;
 		UNLOCK(cond->lock);
 		_pthread_futex_wake_one(COND_SEQ(cond));
 		return (ESUCCESS);
@@ -254,6 +286,21 @@ _pthread_cond_remove(pthread_cond_t *cond, pthread_mutex_t *mutex)
 }
 
 /*
+ * The variable is no mutex's once nobody is blocked on it (#1233).  With the
+ * variable's lock held.
+ */
+static void
+_pthread_cond_unbind(pthread_cond_t *cond)
+{
+	if (cond->busy != (pthread_mutex_t *)NULL &&
+	    _pthread_cond_blocked(cond) == 0)
+	{
+		_pthread_cond_remove(cond, cond->busy);
+		cond->busy = (pthread_mutex_t *)NULL;
+	}
+}
+
+/*
  * Suspend waiting for a condition variable.
  * Note: we have to keep a list of condition variables which are using
  * this same mutex variable so we can detect invalid 'destroy' sequences.
@@ -265,8 +312,7 @@ _pthread_cond_wait(pthread_cond_t *cond,
 {
 	int res;
 	kern_return_t kern_res;
-	pthread_mutex_t *busy;
-	int seq;
+	int seq, last;
 	pthread_t self = pthread_self();
 	if (__atomic_load_n(&cond->sig, __ATOMIC_ACQUIRE) != _PTHREAD_COND_SIG)
 	{
@@ -277,8 +323,9 @@ _pthread_cond_wait(pthread_cond_t *cond,
 	if (cond->sig != _PTHREAD_COND_SIG)
 		return (EINVAL); /* Not a condition variable */
 	LOCK(cond->lock);
-	busy = cond->busy;
-	if ((busy != (pthread_mutex_t *)NULL) && (busy != mutex))
+	if (cond->busy != mutex)
+		_pthread_cond_unbind(cond);
+	if ((cond->busy != (pthread_mutex_t *)NULL) && (cond->busy != mutex))
 	{ /* Must always specify the same mutex! */
 		UNLOCK(cond->lock);
 		return (EINVAL);
@@ -290,7 +337,7 @@ _pthread_cond_wait(pthread_cond_t *cond,
 	seq = *COND_SEQ(cond);
 	self->cond_wait_seq = seq;	/* #667: for pthread_cond_waiting_np() */
 	self->cond_waiting = cond;
-	if (cond->waiters == 1)
+	if (cond->busy == (pthread_mutex_t *)NULL)
 	{
 		_pthread_cond_add(cond, mutex);
 		cond->busy = mutex;
@@ -299,11 +346,7 @@ _pthread_cond_wait(pthread_cond_t *cond,
 	{
 		self->cond_waiting = (pthread_cond_t *)NULL;
 		cond->waiters--;
-		if (cond->waiters == 0)
-		{
-			_pthread_cond_remove(cond, mutex);
-			cond->busy = (pthread_mutex_t *)NULL;
-		}
+		_pthread_cond_unbind(cond);
 		UNLOCK(cond->lock);
 		return (res);
 	}	
@@ -323,12 +366,18 @@ _pthread_cond_wait(pthread_cond_t *cond,
 	self->cond_waiting = (pthread_cond_t *)NULL;
 	LOCK(cond->lock);
 	cond->waiters--;
-	if (cond->waiters == 0)
-	{
-		_pthread_cond_remove(cond, mutex);
-		cond->busy = (pthread_mutex_t *)NULL;
-	}
+	/* One that a signal let go; a wait that ended at its deadline is one
+	 * only if there are more of those than are left in here. */
+	if (cond->let_go > 0 && (kern_res != KERN_OPERATION_TIMED_OUT ||
+				 cond->let_go > cond->waiters))
+		cond->let_go--;
+	_pthread_cond_unbind(cond);
+	/* And nothing in here after the lock is let go of: destroy() waits
+	 * for this thread no longer than that. */
+	last = cond->waiters == 0 && cond->sig == _PTHREAD_NO_SIG;
 	UNLOCK(cond->lock);
+	if (last)
+		_pthread_futex_wake_all(&cond->waiters);
 	if ((res = pthread_mutex_lock(mutex)) != ESUCCESS)
 	{
 		return (res);

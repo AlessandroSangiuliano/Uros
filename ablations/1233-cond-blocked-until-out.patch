@@ -1,0 +1,19 @@
+Kind: ablation
+Issue: #1233
+Takes out: the difference between a thread that is blocked on a condition variable and one that a signal has let go -- both count until they have left: a variable destroyed after the broadcast that let its last waiters go answers EBUSY, and a wait with another mutex EINVAL
+Run: --entry 14 600 -smp 4
+Expect: a condition variable .*: FAIL . with its one waiter let go and not out yet, a wait with another mutex was answered 22, and the destroy 16
+
+diff --git a/uros/src/lib/libpthreads/pthread_cond.c b/uros/src/lib/libpthreads/pthread_cond.c
+index 32e912b75..d8bfe232a 100644
+--- a/uros/src/lib/libpthreads/pthread_cond.c
++++ b/uros/src/lib/libpthreads/pthread_cond.c
+@@ -57,7 +57,7 @@
+ static __inline__ int
+ _pthread_cond_blocked(const pthread_cond_t *cond)
+ {
+-	return (cond->waiters - cond->let_go);
++	return (cond->waiters);
+ }
+ 
+ /*
