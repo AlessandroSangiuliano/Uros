@@ -1,22 +1,75 @@
 Kind: widen
 Issue: #968
-Holds open: the time between disk_test's two reads of what a partition begins with, by the partition's window and by the disk's, until somebody has written there: ext_server does, as it mounts a file system and as it syncs one
+Holds open: the time between disk_test's two reads of what the root's partition begins with, by the partition's window and by the disk's: ext_server mounts "/" once the first is made, and the second waits for what the mount writes there
 Run: --entry 14 900 -smp 4
-Premise: disk_test: widen: what a partition begins with changed between the two reads, [0-9]+ ms after the first
+Premise: disk_test: widen: "/" was mounted between the two reads \(0x0\), and what its partition begins with changed [0-9]+ ms after the first
 
+diff --git a/uros/src/servers/ext_server/ext_server.c b/uros/src/servers/ext_server/ext_server.c
+index 0aaa26a04..490fb3f8e 100644
+--- a/uros/src/servers/ext_server/ext_server.c
++++ b/uros/src/servers/ext_server/ext_server.c
+@@ -52,6 +52,7 @@
+ #include <string.h>
+ #include <servers/netname.h>
+ #include <servers/netname_defs.h>
++#include <servers/netname_wait.h>	/* 968-widen-partition-written-between */
+ 
+ #include <pthread.h>
+ #include <ext2fs/ext2fs.h>
+@@ -2044,7 +2045,12 @@ mount_partition(struct mount_context *mnt, const char *driver_name,
+ 	kern_return_t kr;
+ 	mach_port_t sig = MACH_PORT_NULL;
+ 	struct blk_dev *bd;
++	mach_port_t widen = MACH_PORT_NULL;
+ 
++	/* ablations/968-widen-partition-written-between.patch */
++	if (mount_path != NULL && strcmp(mount_path, "/") == 0)
++		(void)netname_wait_for(name_server_port, "968-read-once", 60000,
++				       &widen);
+ 	strncpy(mnt->driver_name, driver_name, sizeof(mnt->driver_name) - 1);
+ 	strncpy(mnt->service_name, service_name,
+ 		sizeof(mnt->service_name) - 1);
 diff --git a/uros/src/tests/disk_test/disk_test.c b/uros/src/tests/disk_test/disk_test.c
-index 4d395e7da..cf77bd215 100644
+index 4d395e7da..b6a796c55 100644
 --- a/uros/src/tests/disk_test/disk_test.c
 +++ b/uros/src/tests/disk_test/disk_test.c
-@@ -334,6 +334,7 @@ cost(const char *name, struct used *u, const struct blkq_about *about)
- /* ---- a disk ---- */
+@@ -335,6 +335,35 @@ cost(const char *name, struct used *u, const struct blkq_about *about)
  
  #define SAME_TRIES	50
-+static int64_t	widen_ms = 20000;	/* for the first partition that changes */
  
++/* ablations/968-widen-partition-written-between.patch */
++static void
++mounted_between(struct used *part)
++{
++	const uint8_t	*p = part->b.va;
++	const int64_t	from = now_us();
++	mach_port_t	mine = MACH_PORT_NULL, sig = MACH_PORT_NULL, root = MACH_PORT_NULL;
++	kern_return_t	kr;
++
++	kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &mine);
++	if (kr == KERN_SUCCESS)
++		kr = mach_port_insert_right(mach_task_self(), mine, mine,
++					    MACH_MSG_TYPE_MAKE_SEND);
++	if (kr == KERN_SUCCESS)
++		kr = urmach_netname_signature(&sig);
++	if (kr == KERN_SUCCESS)
++		kr = netname_check_in(name_server_port, (char *)"968-read-once", sig,
++				      mine);
++	if (kr == KERN_SUCCESS)
++		kr = netname_wait_mount_for(name_server_port, "/", 60000, &root);
++	while (one(part, BLK_READ, 0, PAGE, PAGE) == KERN_SUCCESS &&
++	       memcmp(p, p + PAGE, PAGE) == 0 && now_us() - from < 90000000)
++		rest(5);
++	printf("disk_test: widen: \"/\" was mounted between the two reads (0x%x), and "
++	       "what its partition begins with %s %lld ms after the first\n", kr,
++	       memcmp(p, p + PAGE, PAGE) != 0 ? "changed" : "had not changed",
++	       (long long)(now_us() - from) / 1000);
++}
++
  /*
   * Whether a partition begins with what the disk has in its place; its page is left in its
-@@ -348,8 +349,24 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
+  * buffer.  Two reads are two moments, and ext_server, as it mounts a file system, writes its
+@@ -348,8 +377,11 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
  	unsigned int	i;
  
  	for (i = 0; i < SAME_TRIES; i++) {
@@ -24,21 +77,8 @@ index 4d395e7da..cf77bd215 100644
 -		    one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
 +		if (one(part, BLK_READ, 0, PAGE, 0) != KERN_SUCCESS)
 +			return 0;
-+		/* ablations/968-widen-partition-written-between.patch */
-+		if (i == 0 && widen_ms != 0) {
-+			const int64_t	from = now_us();
-+
-+			while (one(part, BLK_READ, 0, PAGE, PAGE) == KERN_SUCCESS &&
-+			       memcmp(p, p + PAGE, PAGE) == 0 &&
-+			       now_us() - from < widen_ms * 1000)
-+				rest(5);
-+			if (memcmp(p, p + PAGE, PAGE) != 0) {
-+				printf("disk_test: widen: what a partition begins with "
-+				       "changed between the two reads, %lld ms after the "
-+				       "first\n", (long long)(now_us() - from) / 1000);
-+				widen_ms = 0;
-+			}
-+		}
++		if (i == 0 && memcmp(p + 1024 + 120, "ahci_test1", 10) == 0)
++			mounted_between(part);
 +		if (one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
  			return 0;
  		if (memcmp(p, disk->b.va, PAGE) == 0)

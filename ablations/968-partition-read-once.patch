@@ -6,11 +6,11 @@ Run: --entry 14 900 -smp 4
 Expect: disk_test: \[2\] .* -- WRONG
 
 diff --git a/uros/src/tests/disk_test/disk_test.c b/uros/src/tests/disk_test/disk_test.c
-index cf77bd215..1237eb267 100644
+index b6a796c55..568197e5c 100644
 --- a/uros/src/tests/disk_test/disk_test.c
 +++ b/uros/src/tests/disk_test/disk_test.c
-@@ -368,7 +368,10 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
- 		}
+@@ -383,7 +383,10 @@ as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
+ 			mounted_between(part);
  		if (one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
  			return 0;
 -		if (memcmp(p, disk->b.va, PAGE) == 0)
