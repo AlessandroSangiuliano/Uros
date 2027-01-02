@@ -16,8 +16,8 @@
 #
 #   scripts/disk_image.py ext2-partitions IMAGE...
 #
-# prints how many partitions of those disks, between them, hold an ext2 file system: what the
-# block server's read-back must find on them (disks-attached.sh, #1125).
+# prints how many partitions of those disks, between them, hold an ext2 file system: what who
+# reads them back in the machine must find on them (disks-attached.sh, #1125).
 
 import os
 import struct
@@ -30,37 +30,49 @@ TYPES = {"uros": "7f12d6f7-a523-48bb-b52c-4902db1c0058",
          "linux": "0fc63daf-8483-4772-8e79-3d69d8477de4"}
 
 
-def ext2_partitions(image):
-    """How many of the four entries of a disk's MBR begin an ext2: none where the disk has
-    no table."""
-    found = 0
+def partitions(image):
+    """Where each partition of a disk begins and how long it is, in sectors, by its GPT or by
+    the four entries of its MBR, in their order; none where it has no table."""
     with open(image, "rb") as f:
         mbr = f.read(SECTOR)
         if len(mbr) != SECTOR or mbr[510:512] != b"\x55\xaa":
-            return 0
-        for i in range(4):
-            start, count = struct.unpack_from("<II", mbr, 446 + 16 * i + 8)
-            if count == 0:
-                continue
+            return []
+        if mbr[446 + 4] != 0xee:
+            four = [struct.unpack_from("<II", mbr, 446 + 16 * i + 8) for i in range(4)]
+            return [(start, count) for start, count in four if count != 0]
+        # Its header is in the disk's second block, and its numbers are of blocks.
+        for block in (SECTOR, 4096):
+            f.seek(block)
+            header = f.read(SECTOR)
+            if header[:8] == b"EFI PART":
+                break
+        else:
+            return []
+        entries, number, size = struct.unpack_from("<QII", header, 72)
+        f.seek(entries * block)
+        table = f.read(number * size)
+    found = []
+    for at in range(0, len(table) - 127, size):
+        first, last = struct.unpack_from("<QQ", table, at + 32)
+        if table[at:at + 16] != bytes(16):
+            found.append((first * block // SECTOR, (last - first + 1) * block // SECTOR))
+    return found
+
+
+def ext2_partitions(image):
+    """How many of a disk's partitions begin an ext2."""
+    found = 0
+    with open(image, "rb") as f:
+        for start, _ in partitions(image):
             f.seek(start * SECTOR + 1024 + 56)
             found += f.read(2) == struct.pack("<H", EXT2_SUPER_MAGIC)
     return found
 
 
 def first_partition(image):
-    """Where the first partition of a disk begins and how long it is, in sectors, by its
-    GPT or its MBR; None where there is no table, or nothing in its first entry."""
-    with open(image, "rb") as f:
-        mbr = f.read(SECTOR)
-        if len(mbr) != SECTOR or mbr[510:512] != b"\x55\xaa":
-            return None
-        if mbr[446 + 4] == 0xee:
-            header = f.read(SECTOR)
-            f.seek(struct.unpack_from("<Q", header, 72)[0] * SECTOR)
-            first, last = struct.unpack_from("<QQ", f.read(128), 32)
-            return (first, last - first + 1) if first else None
-    start, count = struct.unpack_from("<II", mbr, 446 + 8)
-    return (start, count) if count else None
+    """Where the first partition of a disk begins and how long it is, in sectors; None where
+    it has none."""
+    return next(iter(partitions(image)), None)
 
 
 def file_system(image):

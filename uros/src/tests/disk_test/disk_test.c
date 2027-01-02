@@ -20,6 +20,10 @@
  *   [4] that an ext2, where a partition begins with one, is no larger than the partition:
  *       mke2fs wrote the one number and the table has the other.
  *
+ * Where there is none it is not asked, and a read that lands elsewhere finds none either.  So
+ * it says how many it found, and who made the disks knows how many there are: the harness
+ * holds the one to the other (scripts/disks-attached.sh, #1125).
+ *
  * And it says what a read costs.  It writes nothing, so it may be run where the disks are
  * somebody's; and there it is given the name of the one volume that this system is to write,
  * where it keeps its log (#915), and asks besides:
@@ -65,6 +69,8 @@ static int		asked, passed;
  * another system's, and refused to be written. */
 static const char	*log_volume;
 static unsigned int	anothers, kept;
+/* Of all the disks: the partitions read back, and those with an ext2. */
+static unsigned int	read_back, with_ext2;
 
 static void
 arm(int ok)
@@ -327,6 +333,34 @@ cost(const char *name, struct used *u, const struct blkq_about *about)
 
 /* ---- a disk ---- */
 
+#define SAME_TRIES	50
+
+/*
+ * Whether a partition begins with what the disk has in its place; its page is left in its
+ * buffer.  Two reads are two moments, and ext_server, as it mounts a file system, writes its
+ * superblock in that page (#290).  So where they differ the partition is read again: what is
+ * as it was is not on the disk, and what has changed meanwhile is asked again.
+ */
+static int
+as_on_the_disk(struct used *part, struct used *disk, uint64_t first)
+{
+	const uint8_t	*p = part->b.va;
+	unsigned int	i;
+
+	for (i = 0; i < SAME_TRIES; i++) {
+		if (one(part, BLK_READ, 0, PAGE, 0) != KERN_SUCCESS ||
+		    one(disk, BLK_READ, first, PAGE, 0) != KERN_SUCCESS)
+			return 0;
+		if (memcmp(p, disk->b.va, PAGE) == 0)
+			return 1;
+		if (one(part, BLK_READ, 0, PAGE, PAGE) != KERN_SUCCESS ||
+		    memcmp(p, p + PAGE, PAGE) == 0)
+			return 0;
+		rest(20);
+	}
+	return 0;
+}
+
 /* Whether there is a disk of that name. */
 static int
 ask_disk(const char *name)
@@ -380,10 +414,8 @@ ask_disk(const char *name)
 		}
 		served++;
 		sized += was.blocks == e[i].blocks;
-		if (e[i].blocks * is.block_bytes >= PAGE &&
-		    one(&part, BLK_READ, 0, PAGE, 0) == KERN_SUCCESS &&
-		    one(&disk, BLK_READ, e[i].first, PAGE, 0) == KERN_SUCCESS)
-			there += memcmp(part.b.va, disk.b.va, PAGE) == 0;
+		if (e[i].blocks * is.block_bytes >= PAGE)
+			there += as_on_the_disk(&part, &disk, e[i].first);
 		place_holds(of, part.b.va);
 		bytes = ext2_in(part.b.va, label);
 		if (bytes != 0) {
@@ -410,6 +442,8 @@ ask_disk(const char *name)
 		printf("disk_test: [4] %s: %u of its %u ext2 are no larger than their "
 		       "partitions%s\n", name, fits, ext2, fits == ext2 ? "" : " -- WRONG");
 	}
+	read_back += served;
+	with_ext2 += ext2;
 	cost(name, &disk, &is);
 	let_go(&disk);
 	return 1;
@@ -509,6 +543,9 @@ main(int argc, char **argv)
 	if (disks == 0)
 		printf("disk_test: NOT ASKED -- %d storage controller(s) with a driver, and no "
 		       "disk\n", controllers);
+	else
+		printf("disk_test: read back %u partition(s), %u with an ext2 file system "
+		       "(#1125)\n", read_back, with_ext2);
 	printf("disk_test: %d disk(s) of %d controller(s): %d of %d arms passed%s\n", disks,
 	       controllers, passed, asked, passed == asked ? "" : " -- WRONG");
 	return 0;

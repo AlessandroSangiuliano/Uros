@@ -49,16 +49,18 @@
 # that half attached.
 #
 # 🔴 AND A READ THAT LANDS ELSEWHERE LOOKED LIKE A PARTITION WITH NO FILE SYSTEM
-# (#1125).  The block server reads each partition's superblock back, and where
-# it finds none it says NOT ASKED, which is right of a swap partition and is
-# what a driver that reads a sector off gives too.  The harness reads the same
-# images itself, before the boot, and says how many partitions hold an ext2:
+# (#1125).  Each partition's superblock is read back, on i386 by the block
+# server and on x86-64 by disk_test, and where there is none nothing is asked
+# of it, which is right of a swap partition and is what a driver that reads a
+# sector off gives too.  The harness reads the same images itself, before the
+# boot, and says how many partitions hold an ext2:
 #
 #   ext2:         4 on the board's disks, as the host reads their images (#1125)
 #
-# and the block server must have found as many:
+# and whoever read them back must have found as many:
 #
 #   blk: read back 4 partition(s), 4 with an ext2 file system (#1125)
+#   disk_test: read back 4 partition(s), 4 with an ext2 file system (#1125)
 #
 # Exit status, and what it prints -- in the verdicts' words, for them to show:
 #   0  every controller on the board attached, and every ext2 on their disks
@@ -147,7 +149,6 @@ EOF
 
 if [ -z "$MISSING" ]; then
 	echo "  disk controllers: $ATTACHED -- each one the board carries (#591)"
-	[ $BY = server ] || exit 0
 	HELD=$(log | sed -n '/^=== run conditions (#516) ===$/,/^=== end run conditions ===$/s/^  ext2:         //p' | head -1)
 	case $HELD in
 	"")
@@ -159,18 +160,20 @@ if [ -z "$MISSING" ]; then
 		echo "  the ext2 on the board's disks were $HELD"
 		exit 2 ;;
 	esac
+	WHO="the block server" SAYS=blk
+	[ $BY = choras ] && WHO=disk_test SAYS=disk_test
 	# The last of them: a boot that starts the machine again reads them twice.
-	FOUND=$(log | sed -n 's/^blk: read back [0-9]* partition(s), \([0-9]*\) with an ext2 file system (#1125)$/\1/p' | tail -1)
+	FOUND=$(log | sed -n "s/^$SAYS: read back [0-9]* partition(s), \([0-9]*\) with an ext2 file system (#1125)\$/\1/p" | tail -1)
 	if [ -z "$FOUND" ]; then
-		echo "  file systems: $HELD ext2 on the board's disks, and the block server never came to say how many it found"
+		echo "  file systems: $HELD ext2 on the board's disks, and $WHO was not in this boot, or never came to say how many it found"
 		exit 0
 	fi
 	if [ "$FOUND" = "$HELD" ]; then
-		echo "  file systems: the block server found each of the $HELD ext2 on the board's disks (#1125)"
+		echo "  file systems: $WHO found each of the $HELD ext2 on the board's disks (#1125)"
 		exit 0
 	fi
-	echo "  FAILED: the block server found $FOUND of the $HELD ext2 file systems on the board's disks (#1125)."
-	log | grep -a '^  \[4\] NOT ASKED — .* is not ext2' | sed 's/^ */            /'
+	echo "  FAILED: $WHO found $FOUND of the $HELD ext2 file systems on the board's disks (#1125)."
+	log | grep -aE '^(  \[4\] NOT ASKED — .* is not ext2|disk_test: (\[[12]\] |  .* has an ext2 ))' | sed 's/^ */            /'
 	echo "          Its reads of the others' superblocks came back with something else."
 	exit 1
 fi
