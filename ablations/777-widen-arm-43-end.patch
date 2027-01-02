@@ -1,23 +1,47 @@
 Kind: widen
 Issue: #777
-Holds open: the thread of act_test's arm 43 for 20 ms or so, running, after its receive has ended and before it says so -- what a virtual processor can take to wake on a shared host
+Holds open: the thread of act_test's arm 43, running, after its receive has ended and before it says so -- until whoever waits for it has gone through all of its polls, and 20 ms more: what a virtual processor can take to wake on a shared host
 Run: --entry 14 300 -smp 4
 Premise: none -- its hold is on the path every time the test drives it, and nothing a boot does can skip it: the test's own lines, which the harness asks for, say the path was driven
 
 diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index 7cdea6190..062f856cb 100644
 --- a/uros/src/tests/act_test/act_test.c
 +++ b/uros/src/tests/act_test/act_test.c
-@@ -6899,6 +6899,13 @@
+@@ -10449,6 +10449,7 @@ arm_forty_two_simple_message_scattered(void)
+ 
+ static volatile mach_port_t	a43_thread, a43_port;
+ static volatile unsigned	a43_ended;
++static volatile unsigned	a43_polled;	/* 777-widen-arm-43-end */
+ static volatile int		a43_stop;
+ static int			a43_first;	/* the first look at the zone */
+ static long			a43_waited;	/* and ms from it to the last */
+@@ -10505,6 +10506,20 @@ a43_blocked(void *arg)
  		}
  		(void) mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof m, p,
  				MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 +		{
-+			/* 777-widen-arm-43-end: about 20 ms at 3 GHz, running */
++			/*
++			 * 777-widen-arm-43-end: past the last of the polls, for
++			 * 5 s at most, and then about 20 ms at 3 GHz; running
++			 */
 +			unsigned long long	t = __builtin_ia32_rdtsc();
 +
++			while (a43_polled != a43_ended + 1 &&
++			       __builtin_ia32_rdtsc() - t < 15000000000ULL)
++				;
++			t = __builtin_ia32_rdtsc();
 +			while (__builtin_ia32_rdtsc() - t < 60000000ULL)
 +				;
 +		}
  		a43_port = MACH_PORT_NULL;
  		a43_ended++;
  	}
+@@ -10568,6 +10583,7 @@ a43_round(mach_port_t host, const char *zone, int what, int *grew)
+ 			for (j = 0; j < A43_POLLS && a43_ended == ended; j++)
+ 				(void) thread_switch(MACH_PORT_NULL,
+ 						     SWITCH_OPTION_DEPRESS, 1);
++			a43_polled = ended + 1;	/* 777-widen-arm-43-end */
+ 			act_window_start(&w, 1);
+ 			while (a43_ended == ended &&
+ 			       !act_window_over(&w, A43_ASLEEP_MS)) {

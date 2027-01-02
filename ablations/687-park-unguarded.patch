@@ -5,10 +5,8 @@ Over: 687-release-in-the-park.patch
 Fixed without: 687-release-in-the-park.patch -- it stops each boot at mutex_lock_assert_safe(), on the first RPC that the hot path parks, before act_test has asked anything
 Takes out: 0e86e513, over the release put back in the park -- mutex_lock_assert_safe() looks at wait_event alone again, so a mutex taken by a thread TH_WAIT on no event goes by unseen, and what is left is the hot path as it was before #687's fix: the release takes the port's lock inside the park, and when another thread holds it the mutex's wakeup ends the wait for the reply; act_test [12], with the port held open by the widen, must bring back #687's own panic, with the waker line naming the mutex's release
 Run: --entry 14 600 -smp 4
-Tries: 2
 Expect: mmot_hotpath: bad wait result 0 \(ith_state 10004001\)
 Expect: waker: thread 0x[0-9a-f]+, .*last woken by mutex_unlock_wakeup\+0x
-Note: a race that the widen opens and does not win every time: a hold must find the thread before the release put back in its park, and in the sweep of 27/12 none of seven did (#975)
 
 diff --git a/uros/src/mach_kernel/kern/lock.c b/uros/src/mach_kernel/kern/lock.c
 index b5e7cb172..6961c4afb 100644

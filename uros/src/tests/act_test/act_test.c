@@ -1255,23 +1255,7 @@ arm_four_state_of_a_thread_in_a_trap(void)
 
 static mach_port_t		arm_six_port;
 
-/*
- * 🔥 Which processor this is, because it decides what a pass MEANS.
- *
- * SYSRET's fault-at-CPL-0 behaviour is Intel's.  On an AMD part the same
- * instruction with the same non-canonical %rcx faults in ring 3, where a fault
- * is ordinary -- so on AMD this arm passes whether the guard in entry.S is
- * there or not.  Measured, not assumed: with ablations/411-canonical.patch the
- * arm still reported six of six on an AMD model, and the same ablated kernel under
- * `-cpu Skylake-Client' died in a double fault with `instruction: sysret' and
- * the kernel standing on a ring-3 stack.
- *
- * ⚠️ So the vendor goes in the verdict.  A green line that means two different
- * things depending on the host, without saying which, is how a guard gets
- * removed again -- which is exactly what happened to #474's.
- *
- * CPUID leaf 0 is unprivileged and needs no library.
- */
+/* CPUID leaf 0 is unprivileged and needs no library. */
 static void
 cpu_vendor(char out[13])
 {
@@ -1286,15 +1270,52 @@ cpu_vendor(char out[13])
 	out[12] = '\0';
 }
 
+/* Whether this is TCG's processor, by the name a hypervisor gives itself. */
 static int
-is_intel(const char *vendor)
+under_tcg(void)
 {
-	int	i;
+	unsigned int	a, b, c, d;
 
-	for (i = 0; i < 12; i++)
-		if (vendor[i] != "GenuineIntel"[i])
-			return 0;
-	return 1;
+	__asm__ __volatile__("cpuid"
+			     : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+			     : "a"(1), "c"(0));
+	if ((c & (1U << 31)) == 0)
+		return 0;		/* nobody's guest */
+	__asm__ __volatile__("cpuid"
+			     : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+			     : "a"(0x40000000), "c"(0));
+	return b == 0x54474354 && c == 0x43544743 && d == 0x47435447;
+}
+
+/*
+ * 🔥 What a pass of arms six, seventeen and eighteen MEANS, and where (#1123).
+ *
+ * The three have a thread go back to ring 3 at an address that no processor
+ * resumes at, and each goes by IRETQ: one that is started there, one that was
+ * stopped in an interrupt, and, since #1198, one that was given its registers
+ * in a system call.  IRETQ refuses the address at CPL 0, on Intel's processors
+ * and on AMD's, so the kernel looks at it first and gives the thread the fault
+ * itself (#780).  A kernel that does not look stops there: that is what passing
+ * shows, on either vendor's processor, under KVM as on the metal.
+ *
+ * ⚠️ Not under TCG, whose IRETQ takes the address (#518): the thread's next
+ * fetch faults in ring 3, and the same exception comes to the same thread
+ * whether the kernel has looked or not.  There the arm says NOT ASKED.
+ *
+ * It was SYSRET that these lines spoke of, and of whose processor it was: with
+ * such an address SYSRET faults in ring 0 on Intel's and in ring 3 on AMD's,
+ * and arm six went back by it.  No arm does any more.  The check before SYSRET
+ * is asked by ablations/411-canonical.patch, over a widen that brings it one.
+ */
+static int
+looked_before_iretq(const char *tag)
+{
+	if (!under_tcg())
+		return 1;
+	printf("act_test: %s NOT ASKED — whether the kernel looked at that "
+	       "address: this is TCG, whose iretq takes it, and the thread "
+	       "faults in ring 3 all the same (#518, #1123)\n", tag);
+	return -1;
 }
 
 static void *
@@ -1332,26 +1353,16 @@ the_thread_that_returns_badly(void *arg)
  *
  * SYSRET on Intel parts faults when %rcx is not canonical -- AFTER loading the
  * user's stack pointer and BEFORE leaving ring 0, so the fault handler runs at
- * CPL 0 on a stack the caller chose.  That is CVE-2012-0217, and entry.S
- * guards it: the return address is checked and a bad one is sent to the IRETQ
- * path instead.
+ * CPL 0 on a stack the caller chose: that is CVE-2012-0217.  IRETQ refuses the
+ * address as well, at CPL 0 and on the stack that it stands on.  So neither is
+ * tried: every way back to ring 3 looks at the address, and gives the thread
+ * the fault that it would have had there.
  *
- * ⚠️ The guard has never been executed.  Its own comment calls it "a branch
- * never taken" and that is literally true -- nothing in this program, or any
- * other on this target, has ever made the check fail.  Everything past that
- * `jne' is assembled, linked and unproven, which is the shape that cost #453
- * and #459 five defects each.
- *
- * So this arm makes the check fail, deliberately, through the plainest route
- * there is: suspend a thread that is inside a Mach trap, write a non-canonical
- * rip into the frame it will return through, and let the trap finish.
- * `thread_set_state' is an ordinary right on an ordinary thread -- a debugger
- * does this all day -- so nothing here is privileged.
- *
- * ⚠️ What is being tested is OUR branch and what follows it, not the
- * processor's misbehaviour.  The guard diverts before SYSRET ever runs, so the
- * arm does not need the vendor difference and does not run only on the machine
- * nobody has.
+ * This arm makes one of them find such an address, deliberately, through the
+ * plainest route there is: suspend a thread that is inside a Mach trap, write a
+ * non-canonical rip into the frame it will return through, and let the trap
+ * finish.  `thread_set_state' is an ordinary right on an ordinary thread -- a
+ * debugger does this all day -- so nothing here is privileged.
  *
  * 🔴 IT DID SAY "the outcome is the same under TCG and under KVM", AND THAT
  * WAS FALSE.  It was measured, and the two disagreed completely: under KVM the
@@ -1361,16 +1372,12 @@ the_thread_that_returns_badly(void *arg)
  * arm anywhere it could fail -- and the halt it was written to catch was
  * reachable by any task with a thread of its own (#518).
  *
- * 🔑 Which is this comment's own warning, three paragraphs up, landing on this
- * comment: everything past that `jne' was assembled, linked and unproven, and
- * the sentence claiming otherwise is what kept it that way.  A test's
- * description of where it has run is part of the test.
+ * 🔑 A test's description of where it has run is part of the test: under TCG the
+ * arm says now what it does not show (looked_before_iretq(), above).
  *
- * 🔥 And the expected end is not "no fault".  IRETQ refuses that address too;
- * the difference the mitigation buys is WHERE -- kernel stack still in place
- * rather than the caller's.  What has to be true is that the fault belongs to
- * the thread that asked for it: an exception delivered to the task, and a
- * machine still running afterwards.
+ * 🔥 And the expected end is not "no fault".  What has to be true is that the
+ * fault belongs to the thread that asked for it: an exception delivered to the
+ * task, and a machine still running afterwards.
  */
 static int
 arm_six_non_canonical_return(void)
@@ -1476,12 +1483,12 @@ arm_six_non_canonical_return(void)
 	if (kr != KERN_SUCCESS) {
 		/*
 		 * ⚠️ Not a pass.  Refusing the state IS a defensible answer to
-		 * this hazard -- but it is a different one from the guard in
-		 * entry.S, it would leave that guard still unexecuted, and it
-		 * is not what this kernel claims to do.  Reported as itself.
+		 * this hazard -- but it is a different one from the look on the
+		 * way out, it would leave that look unasked, and it is not what
+		 * this kernel claims to do.  Reported as itself.
 		 */
 		printf("act_test: [6] thread_set_state refused a non-canonical "
-		       "rip with %d — the guard in entry.S is still unproven "
+		       "rip with %d — the look on the way out is left unasked "
 		       "— WRONG\n", kr);
 		(void) thread_resume(arm_six_thread);
 		return 0;
@@ -1568,12 +1575,9 @@ arm_six_non_canonical_return(void)
 
 	printf("act_test: [6] a thread told to resume at 0x%llx raised "
 	       "EXC_BAD_INSTRUCTION code %d against itself, and the machine is "
-	       "still running to say so — cpu %s%s\n",
-	       NONCANONICAL, arm_six_code, vendor,
-	       is_intel(vendor) ? ", where an unguarded sysret would have died"
-			        : ", where sysret does not fault at CPL 0: this "
-				  "shows the outcome and not the guard");
-	return 1;
+	       "still running to say so — cpu %s\n",
+	       NONCANONICAL, arm_six_code, vendor);
+	return looked_before_iretq("[6]");
 }
 
 /* ----------------------------------------------------------------
@@ -2729,8 +2733,10 @@ arm_eleven_abort_a_thread_that_keeps_asking(void)
  * ⚠️ The window is a few instructions wide, so a boot rarely meets it: what
  * makes this a test is ablations/687-widen-port-held.patch, which holds the
  * port longer whenever a thread is parked on it and not yet asleep, and says
- * so.  At one processor the status call cannot run while the RPC parks, and
- * a yield follows each, so that the RPCs get to run at all.
+ * so.  At one processor the status call runs while an RPC parks only where the
+ * clock has cut one of the two in half, and a yield follows each, so that the
+ * RPCs get to run at all: five boots there had one look in 2000 RPCs, and the
+ * arm says NOT ASKED (#1123).
  */
 #define ARM12_RPCS		2000
 #define ARM12_REQUEST_ID	1200
@@ -2793,6 +2799,13 @@ arm_twelve_look_at_the_reply_port(void)
 	(void) mach_port_destroy(mach_task_self(), arm_twelve.port);
 	(void) mach_port_destroy(mach_task_self(), arm_twelve.reply_port);
 
+	if (alone) {
+		printf("act_test: [12] NOT ASKED — at one processor a look at "
+		       "the reply port comes between two RPCs, and not as one "
+		       "parks there: %d RPCs, %d looks (#687, #1123)\n",
+		       ARM12_RPCS, looks);
+		return -1;
+	}
 	printf("act_test: [12] %d RPCs shaped for the hot path both ways, with "
 	       "their reply port's status read %d times while they were made: "
 	       "each ended with its own reply (#687)\n", ARM12_RPCS, looks);
@@ -8878,7 +8891,7 @@ arm_seventeen_start_at_a_noncanonical_rip(void)
 	       "resume each time, and the machine is still running to say so "
 	       "— cpu %s (#780)\n", NONCANONICAL, arm_seventeen_code,
 	       arm_seventeen_seen, vendor);
-	return 1;
+	return looked_before_iretq("[17]");
 }
 
 static void *
@@ -8928,9 +8941,10 @@ arm_eighteen_stopped_in_a_trap(void)
 	/*
 	 * ⚠️ Stopped INSIDE ITS LOOP, and asked rather than assumed.  The
 	 * spinner made one system call before it began to spin, and a thread
-	 * stopped inside one leaves through SYSRET, whose check is #518's: the
-	 * arm would pass, and the ablation of trap_common's check would stay
-	 * green without saying why.  A rip in this function's own code means
+	 * stopped inside one leaves by the tail that arm seventeen's leaves by
+	 * (#1198): the arm would pass, and the ablation of trap_common's check
+	 * would stay green without saying why.  A rip in this function's own
+	 * code means
 	 * the thread was stopped where only an interrupt could have stopped it;
 	 * anywhere else, it is let go and stopped again.
 	 */
@@ -9014,7 +9028,7 @@ arm_eighteen_stopped_in_a_trap(void)
 	       "code %d against itself, and the machine is still running to say "
 	       "so — cpu %s (#780)\n", stopped_at, NONCANONICAL,
 	       arm_eighteen_code, vendor);
-	return 1;
+	return looked_before_iretq("[18]");
 }
 
 /* ----------------------------------------------------------------
@@ -10760,9 +10774,14 @@ arm_forty_four_index_zero_name(void)
  * it, by the hot path too.  A port with a limit of one, a server parked by the
  * hot path, and a thread that sends two messages: the first is handed to the
  * server and fills the count, the second parks until the server runs.  With no
- * wakeup it stays parked on a port with room.  At one processor that happens by
- * itself; at more, the server is there first unless
- * ablations/881-widen-receiver-held.patch holds it, and then nothing was asked.
+ * wakeup it stays parked on a port with room.
+ *
+ * So the server must not run in between, and left to itself it does, at one
+ * processor as at more: this arm said NOT ASKED in every boot but over a widen
+ * that held the server in the kernel (#1123).  Suspending it would not do: a
+ * suspended thread takes its message and stops on its way out.  So it is given
+ * the worst priority that a timesharing thread can have, and every processor
+ * has a thread that never sleeps, until the sender is seen parked.
  *
  * The second send has no timeout, and that is the point of it.  A timeout would
  * end the wait, and ipc_mqueue_send() goes round once more when it does, finds
@@ -10778,6 +10797,27 @@ arm_forty_four_index_zero_name(void)
  * takes that reply as it would any message, the slow way, and that wakes the
  * sender, which then says nothing of the hot path's wakeup.  So the first round
  * makes no such call.
+ *
+ * The second makes eight such calls.  One for which there is no buffer in its
+ * processor's cache goes the slow way, and never comes to the hot path's reply:
+ * when there was one call in all, and it did, the arm said OK with #881's
+ * assert put back (#1123).  And each answer is looked at: a server that was
+ * still on its way to its receive as the first message came was not handed it,
+ * it lies in the queue, and the call answers with it.  Such a round has asked
+ * nothing, and is made again.
+ *
+ * So is one in which the server ran all the same.  It seldom does, and mostly
+ * for a moment: it takes the first message in the kernel, which makes room, and
+ * the sender, going on, has the processor back before the server has left it.
+ * The second message is in then, and the sender waits for room at its third: so
+ * a sender is parked where its second send has not come back, and one that is
+ * seen to wait is not enough.  Where that comes as the calls are made, the
+ * sender has gone on by the end of them, whether or not a call was answered
+ * with one of its messages.  A kernel whose replies let a sender go has it so
+ * in every round that has one parked, and five such rounds are WRONG where no
+ * sender stayed: of five in a row one may have seen none parked, and with five
+ * to be made in all the arm was NOT ASKED of that kernel.
+ *
  * A limit of 0, which mach_port.defs rules out, is refused.
  */
 #define	A45_RPC		4500
@@ -10785,13 +10825,54 @@ arm_forty_four_index_zero_name(void)
 #define	A45_TWO		4502
 #define	A45_FIN		4503
 #define	A45_NO_SUCH_ID	999999	/* the kernel answers it with MIG_BAD_ID */
+#define	A45_RPCS	8	/* of them, to a port with a sender parked */
+#define	A45_ROUNDS	10	/* of each question, until one has asked it */
+#define	A45_ALL_GO	5	/* rounds that let a sender go, and it is so */
+#define	A45_MISSED	(-1)	/* one that has not: no sender seen parked, */
+#define	A45_QUEUED	(-2)	/* the first message was not handed over, or */
+#define	A45_LET_GO	(-3)	/* the sender went on as the replies came */
+#define	A45_NOT_BACK	(-1)	/* of the second send, until it has answered */
 #define	A45_TIMEOUT	500
+#define	A45_WORST	29	/* and usage makes no thread's worse */
+#define	A45_HOLDERS	64	/* as many processors as the kernel has */
 #define	A45_PARKED_MS	20000	/* how long it may stay parked (#1009: by the clock) */
 
 static mach_port_t	a45_port;
 static volatile mach_port_t a45_server_thread, a45_sender_thread;
 static volatile mach_msg_return_t a45_second;
 static volatile int	a45_second_next, a45_done;
+static volatile int	a45_held;	/* the processors are not free */
+static unsigned		a45_holders;	/* the threads of the last round */
+
+/* One for each processor. */
+static void *
+a45_holder(void *arg)
+{
+	(void) arg;
+	while (a45_held)
+		__asm__ volatile("pause");
+	return NULL;
+}
+
+/* The server's base priority from now on; what it was goes in *was. */
+static kern_return_t
+a45_server_base(int base, int *was)
+{
+	policy_timeshare_info_data_t	now;
+	policy_timeshare_base_data_t	new;
+	mach_msg_type_number_t		n = POLICY_TIMESHARE_INFO_COUNT;
+	kern_return_t			kr;
+
+	kr = thread_info(a45_server_thread, THREAD_SCHED_TIMESHARE_INFO,
+			 (thread_info_t) &now, &n);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	*was = now.base_priority;
+	new.base_priority = base;
+	return thread_policy(a45_server_thread, POLICY_TIMESHARE,
+			     (integer_t *) &new, POLICY_TIMESHARE_BASE_COUNT,
+			     FALSE);
+}
 
 static void *
 a45_server(void *arg)
@@ -10853,14 +10934,15 @@ a45_sender(void *arg)
 	return NULL;
 }
 
-/* The answer to a combined call to `dest', received on a45_port's name. */
+/* The answer to a combined call to `dest', received on `rcv', and its id. */
 static mach_msg_return_t
-a45_rpc(mach_port_t dest, mach_port_t rcv, int id)
+a45_rpc(mach_port_t dest, mach_port_t rcv, int id, int *answered)
 {
 	union {
 		mach_msg_header_t	h;
 		char			bytes[128];
 	} m;
+	mach_msg_return_t	mr;
 
 	m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
 				       MACH_MSG_TYPE_MAKE_SEND_ONCE);
@@ -10869,27 +10951,45 @@ a45_rpc(mach_port_t dest, mach_port_t rcv, int id)
 	m.h.msgh_local_port = rcv;
 	m.h.msgh_reserved = 0;
 	m.h.msgh_id = id;
-	return mach_msg(&m.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.h, sizeof m,
-			rcv, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	mr = mach_msg(&m.h, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.h, sizeof m,
+		      rcv, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	*answered = m.h.msgh_id;
+	return mr;
+}
+
+/*
+ * Whether the sender waits for room at its second send.  That it has not come
+ * back is read last: it waited there, then, when it was seen to wait.
+ */
+static int
+a45_sender_parked(void)
+{
+	struct thread_basic_info	info;
+	mach_msg_type_number_t		n = THREAD_BASIC_INFO_COUNT;
+
+	return a45_second_next &&
+	       thread_info(a45_sender_thread, THREAD_BASIC_INFO,
+			   (thread_info_t) &info, &n) == KERN_SUCCESS &&
+	       info.run_state == TH_STATE_WAITING &&
+	       a45_second == A45_NOT_BACK;
 }
 
 /*
  * Answers 1 for a sender seen parked that went on, 0 for one that did not, and
- * -1 if it was never seen parked.
+ * for a round that has not asked, the `nth' of its question, one of the A45_
+ * above.  `with_rpc' says which question it is.
  */
 static int
-a45_round(int with_rpc)
+a45_round(int with_rpc, int nth)
 {
-	const char		*round = with_rpc ? ", around a kernel RPC" : "";
 	mach_port_t		task = mach_task_self(), reply;
 	mach_port_limits_t	l;
-	struct thread_basic_info info;
-	mach_msg_type_number_t	n;
 	mach_msg_return_t	mr = MACH_MSG_SUCCESS;
-	pthread_t		server, sender;
+	pthread_t		server, sender, holder[A45_HOLDERS];
 	kern_return_t		kr;
-	unsigned		i;
-	int			parked = 0, gone = 0, ok = 1;
+	unsigned		i, holders = 0, all = processors();
+	int			parked = 0, gone = 0, ok = 1, base, unused;
+	int			id, unasked = 0;
 	struct act_window	held_w;
 
 	a45_port = arm_own_port(45);
@@ -10917,7 +11017,7 @@ a45_round(int with_rpc)
 	}
 
 	a45_server_thread = a45_sender_thread = MACH_PORT_NULL;
-	a45_second = -1;
+	a45_second = A45_NOT_BACK;
 	a45_second_next = a45_done = 0;
 	if (pthread_create(&server, NULL, a45_server, NULL) != 0) {
 		printf("act_test: [45] pthread_create failed — WRONG\n");
@@ -10925,49 +11025,66 @@ a45_round(int with_rpc)
 	}
 	/* Until the server sits in a combined call, parked by the hot path. */
 	for (i = 0; i < 3 && mr == MACH_MSG_SUCCESS; i++)
-		mr = a45_rpc(a45_port, reply, A45_RPC);
+		mr = a45_rpc(a45_port, reply, A45_RPC, &id);
 	if (mr != MACH_MSG_SUCCESS || !arm_thread_waiting(&a45_server_thread)) {
 		printf("act_test: [45] the server did not come to wait: 0x%x — "
 		       "WRONG\n", (int) mr);
 		return 0;
 	}
 
+	/* From here the server does not run: see above. */
+	kr = a45_server_base(A45_WORST, &base);
+	if (kr != KERN_SUCCESS) {
+		printf("act_test: [45] the server's priority was refused: 0x%x "
+		       "— WRONG\n", (int) kr);
+		return 0;
+	}
+	a45_held = 1;
+	while (holders < all && holders < A45_HOLDERS &&
+	       pthread_create(&holder[holders], NULL, a45_holder, NULL) == 0)
+		holders++;
+
 	if (pthread_create(&sender, NULL, a45_sender, NULL) != 0) {
+		a45_held = 0;
 		printf("act_test: [45] pthread_create failed — WRONG\n");
 		return 0;
 	}
 	for (i = 0; i < 4000 && !a45_done && !parked; i++) {
-		n = THREAD_BASIC_INFO_COUNT;
-		if (a45_second_next &&
-		    thread_info(a45_sender_thread, THREAD_BASIC_INFO,
-				(thread_info_t) &info, &n) == KERN_SUCCESS &&
-		    info.run_state == TH_STATE_WAITING)
-			parked = 1;
-		else	/* a tick: 4000 of them, 40 s (#1025) */
+		parked = a45_sender_parked();
+		if (!parked)	/* a tick: 4000 of them, 40 s (#1025) */
 			(void) thread_switch(MACH_PORT_NULL,
 					     SWITCH_OPTION_WAIT, 10);
 	}
-	if (with_rpc && parked && !a45_done) {
-		/* A reply to this port, with the sender parked on it. */
-		mr = a45_rpc(task, a45_port, A45_NO_SUCH_ID);
-		if (mr != MACH_MSG_SUCCESS && mr != MACH_RCV_TOO_LARGE) {
-			printf("act_test: [45] a kernel RPC with this reply port "
-			       "answered 0x%x — WRONG (#881)\n", (int) mr);
-			ok = 0;
+	if (with_rpc && parked) {
+		/* Replies to this port, with the sender parked on it. */
+		for (i = 0; i < A45_RPCS && ok && !unasked; i++) {
+			mr = a45_rpc(task, a45_port, A45_NO_SUCH_ID, &id);
+			if (mr == MACH_MSG_SUCCESS && id == A45_ONE)
+				unasked = A45_QUEUED;
+			else if (mr == MACH_MSG_SUCCESS &&
+				 (id == A45_TWO || id == A45_FIN))
+				unasked = A45_LET_GO;
+			else if (mr != MACH_MSG_SUCCESS ||
+				 id != A45_NO_SUCH_ID + 100) {
+				printf("act_test: [45] a kernel RPC with this "
+				       "reply port answered 0x%x, id %d — "
+				       "WRONG (#881)\n", (int) mr, id);
+				ok = 0;
+			}
 		}
-		n = THREAD_BASIC_INFO_COUNT;
-		if (thread_info(a45_sender_thread, THREAD_BASIC_INFO,
-				(thread_info_t) &info, &n) == KERN_SUCCESS &&
-		    info.run_state == TH_STATE_WAITING) {
+		if (a45_sender_parked()) {
 			(void) mach_port_destroy(task, a45_port);
 			gone = 1;
-		}
+		} else if (ok && !unasked)
+			unasked = A45_LET_GO;
 	}
+	/* The server's turn, with the priority that it had. */
+	a45_held = 0;
+	(void) a45_server_base(base, &unused);
+
 	/*
-	 * In time, and not in polls: a depressed thread_switch() comes back at
-	 * once with nothing else to run, and 4000 of those are over before the
-	 * sender has got anywhere under the widen.  #1009: and the time by the
-	 * clock, not 2000 waits of a tick, which since 963ca2cc last two.
+	 * #1009: the time by the clock, not 2000 waits of a tick, which since
+	 * 963ca2cc last two.
 	 */
 	act_window_start(&held_w, 1);
 	while (!a45_done && !act_window_over(&held_w, A45_PARKED_MS))
@@ -10989,23 +11106,54 @@ a45_round(int with_rpc)
 		(void) mach_port_destroy(task, a45_port);
 	(void) mach_port_destroy(task, reply);
 	(void) pthread_join(server, NULL);
+	for (i = 0; i < holders; i++)
+		(void) pthread_join(holder[i], NULL);
 	(void) mach_port_deallocate(task, a45_sender_thread);
 	(void) mach_port_deallocate(task, a45_server_thread);
+	a45_holders = holders;
 	if (!ok)
 		return 0;
-	if (!parked) {
-		printf("act_test: [45] the server took the first message before "
-		       "the second was sent%s — NOT ASKED\n", round);
-		return -1;
-	}
+	if (unasked)
+		return unasked;
+	if (!parked)
+		return A45_MISSED;
 	if (gone)
-		printf("act_test: [45] a sender stayed parked through a kernel "
-		       "reply on its port, and the port's death let it go — "
-		       "OK\n");
+		printf("act_test: [45] a sender stayed parked through %d "
+		       "kernel replies on its port, and the port's death let "
+		       "it go, in round %d — OK\n", A45_RPCS, nth);
 	else
 		printf("act_test: [45] a sender parked by a message the hot path "
-		       "held went on when it was taken%s — OK\n", round);
+		       "held went on when it was taken, in round %d%s — OK\n",
+		       nth, with_rpc ? " around a kernel RPC" : "");
 	return 1;
+}
+
+/* One of the two questions, in rounds until one has asked it. */
+static int
+a45_ask(int with_rpc)
+{
+	int	missed = 0, queued = 0, let_go = 0, i, r;
+
+	for (i = 1; i <= A45_ROUNDS && let_go < A45_ALL_GO; i++) {
+		r = a45_round(with_rpc, i);
+		if (r == 0 || r == 1)
+			return r;
+		missed += r == A45_MISSED;
+		queued += r == A45_QUEUED;
+		let_go += r == A45_LET_GO;
+	}
+	if (let_go == A45_ALL_GO) {
+		printf("act_test: [45] in %d rounds a sender parked on a full "
+		       "port went on as the kernel's replies came to it, and "
+		       "in none did one stay — WRONG (#881)\n", let_go);
+		return 0;
+	}
+	printf("act_test: [45] the sender%s, with %u threads on %u processors "
+	       "to keep the server from running: in %d rounds not seen parked "
+	       "%d, the first message in the queue %d, let go meanwhile %d — "
+	       "NOT ASKED\n", with_rpc ? ", around a kernel RPC" : "",
+	       a45_holders, processors(), A45_ROUNDS, missed, queued, let_go);
+	return -1;
 }
 
 static int
@@ -11013,10 +11161,10 @@ arm_forty_five_parked_sender(void)
 {
 	int	alone, around;
 
-	alone = a45_round(0);
+	alone = a45_ask(0);
 	if (alone == 0)
 		return 0;
-	around = a45_round(1);
+	around = a45_ask(1);
 	if (around == 0)
 		return 0;
 	return (alone > 0 || around > 0) ? 1 : -1;
@@ -15738,7 +15886,11 @@ main(int argc, char **argv)
 	passed += timed(9, arm_nine_refused_create_running);
 	passed += timed(10, arm_ten_abort_an_rpc_with_its_reply_on_the_way);
 	passed += timed(11, arm_eleven_abort_a_thread_that_keeps_asking);
-	passed += timed(12, arm_twelve_look_at_the_reply_port);
+	r = timed(12, arm_twelve_look_at_the_reply_port);
+	if (r < 0)		/* not asked is not passed (arm eight) */
+		arms--;
+	else
+		passed += r;
 	r = timed(13, arm_thirteen_message_to_a_receiver_being_read);
 	if (r == ARM13_NOT_ASKED)	/* not asked is not passed (arm eight) */
 		arms--;
@@ -15957,15 +16109,27 @@ main(int argc, char **argv)
 	 * that caused it, nothing after this line runs.  Everything the other
 	 * arms have to say is already printed by the time it is provoked.
 	 */
-	passed += timed(6, arm_six_non_canonical_return);
+	r = timed(6, arm_six_non_canonical_return);
+	if (r < 0)			/* under TCG: looked_before_iretq() */
+		arms--;
+	else
+		passed += r;
 
 	/*
 	 * And the two IRETQ returns after it (#780), for the same reason: each
 	 * can stop the machine on a kernel without the fix, and does nothing to
 	 * one with it.
 	 */
-	passed += timed(17, arm_seventeen_start_at_a_noncanonical_rip);
-	passed += timed(18, arm_eighteen_stopped_in_a_trap);
+	r = timed(17, arm_seventeen_start_at_a_noncanonical_rip);
+	if (r < 0)
+		arms--;
+	else
+		passed += r;
+	r = timed(18, arm_eighteen_stopped_in_a_trap);
+	if (r < 0)
+		arms--;
+	else
+		passed += r;
 
 	/*
 	 * The last thing arm one is owed, asked now that the two arms after it

@@ -1,0 +1,20 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-others-revoke-meanwhile.patch
+Takes out: that [63] asks again where the trap has answered right and a count is off -- one round, as it was, and the death of a task that owned revocations is taken for the kernel's having made none
+Run: --entry 14 600 -smp 4
+Expect: cap_test: \[63\] WRONG
+
+diff --git a/uros/src/tests/cap_test/cap_test.c b/uros/src/tests/cap_test/cap_test.c
+index 9701ecc7a..73c399d67 100644
+--- a/uros/src/tests/cap_test/cap_test.c
++++ b/uros/src/tests/cap_test/cap_test.c
+@@ -3552,7 +3552,7 @@ the_kernel_forgets_what_a_dead_task_owned(void)
+     int round, r = -1;
+ 
+     for (round = 1; r < 0; round++)
+-        r = ct63_round(round == CT63_ROUNDS);
++        r = ct63_round(round >= 1);	/* 1123-a63-asks-once */
+     return r;
+ }
+ 

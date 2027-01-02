@@ -1,0 +1,21 @@
+Kind: widen
+Issue: #1123
+Holds open: the time from the fork of the writer that musl_test [44] kills holding the writers' lock to its write -- a second, where the arm gave it half of one: it was killed before it had the lock, and the arm passed with nothing asked.  The writer says that it is about to write, on another pipe, and the arm waits for it
+Run: --entry 14 600 -smp 4
+Premise: #1123 widen: \[44\]'s writer comes to its write a second after it was made
+
+diff --git a/uros/src/tests/musl_test/musl_test.c b/uros/src/tests/musl_test/musl_test.c
+index 292995037..339c623f0 100644
+--- a/uros/src/tests/musl_test/musl_test.c
++++ b/uros/src/tests/musl_test/musl_test.c
+@@ -2595,6 +2595,10 @@ arm_pipe_holder_killed(void)
+ 			break;
+ 	w1 = fork();
+ 	if (w1 == 0) {
++		sleep(1);
++		printf("#1123 widen: [44]'s writer comes to its write a second "
++		       "after it was made\n");
++		(void)fflush(stdout);
+ 		(void)write(said[1], "w", 1);
+ 		(void)write(fds[1], "!", 1);	/* full: sleeps with the lock */
+ 		_exit(0);

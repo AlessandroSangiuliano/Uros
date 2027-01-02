@@ -1993,6 +1993,12 @@ a_deadline_leaves_both_tables(void)
  * waited for the deadline, and the kernel held 62 more than at the start where
  * 64 were asked for, in every boot of i386's suite on OMEGA (29/12).
  *
+ * ⚠️ And what others revoke that has no deadline stays for as long as they
+ * live: 18 such, in the second that this arm waited in one boot of a merge test
+ * (31/12), and it said WRONG of them.  A deadline takes the dated ones, so
+ * those are what is counted past it, within the slack; and of the whole table
+ * only that these are not in it still, by the half of them.
+ *
  * ⚠️ Every revocation frees the entries whose deadlines have come, these
  * arm's own among them: a first form of this arm counted all CT56_CAPS when it
  * had asked for them with 300 ms, and in a boot under KVM that took longer the
@@ -2065,7 +2071,7 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
                      rpc = KERN_SUCCESS, k1, k2 = KERN_SUCCESS;
     unsigned int     i, waits = 0;
     uint64_t         start, counted, now = 0;
-    long             kept, dated, left, server;
+    long             kept, dated, left, left_dated, server;
     int              slow, ok;
 
     memset(r, 0, sizeof(*r));
@@ -2150,6 +2156,7 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
     }
     k2 = ct_census(&c2);
     left = CT_GREW(c0.kernel, c2.kernel);
+    left_dated = CT_GREW(c0.dated, c2.dated);
 
     ok = now != 0 && kr == KERN_SUCCESS && k2 == KERN_SUCCESS
       && (r->late || (trap == CAP_ERR_REVOKED && rpc == CAP_ERR_REVOKED))
@@ -2157,7 +2164,8 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
       && (URMACH_CAP_CLOCK_NEVER_SET
           ? (slow || (kept >= r->due - CT56_SLACK &&
                       dated >= r->due - CT56_SLACK))
-            && left <= CT56_SLACK
+            && left_dated <= CT56_SLACK
+            && (left <= CT56_SLACK || left < (long)r->revoked / 2)
           : kept >= (long)r->revoked - CT56_SLACK &&
             left >= (long)r->revoked - CT56_SLACK);
     if (ok && slow)
@@ -2184,8 +2192,9 @@ ct56_round(mach_port_t clk, unsigned int ms, struct ct56_round *r)
             r->swept ? ", one swept by its deadline first"
             : r->late ? " unless read past the deadline" : "");
     ct_line("cap_test: [56] WRONG — cap_server's table %+ld; the kernel's "
-            "%+ld, %+ld dated, and past the deadline %+ld, where it must hold "
-            "%s; the slack is %d (#974)\n", server, kept, dated, left,
+            "%+ld, %+ld dated, and past the deadline %+ld, %+ld dated, where "
+            "it must hold %s; the slack is %d (#974)\n", server, kept, dated,
+            left, left_dated,
             !URMACH_CAP_CLOCK_NEVER_SET
             ? "all of them, then and after: this clock can be set"
             : slow ? "none past the deadline"
@@ -3074,10 +3083,15 @@ a_watch_goes_when_nothing_holds_it(void)
  *
  * Other tasks' requests move the generation on too.  C's name says by how
  * much, and the arm goes round again with that many fewer, up to CT62_ROUNDS
- * times; then, or if C is given another index, it was not asked.
+ * times.  And one of theirs that holds two names at once leaves the free ones
+ * in another order, so that A's index is no longer where it is looked for: the
+ * arm begins again then, with a slot A of its own, up to CT62_TRIES times
+ * (#1123).  It gave up at the first, and was not asked in 242 of a sweep's 649.
  */
 #define CT62_ID		0x9c30ULL
 #define CT62_ROUNDS	8
+#define CT62_TRIES	10
+#define CT62_PAUSE_MS	50		/* between two of them */
 #define CT62_WINDOW	(1u << (MACH_PORT_GEN_BITS - MACH_PORT_GEN_SKIP))
 
 static unsigned int
@@ -3118,8 +3132,16 @@ ct62_give_up(mach_port_t *slot, long n, unsigned int *waits)
     return ct983_family_back(n, waits);
 }
 
+/* What a try that did not come to its question found, for the last line. */
+struct ct62_missed {
+    mach_port_t  na, nc;		/* A's name, and the last C's */
+    unsigned int rounds, asks;
+    int          lost;			/* A's index, or its generation */
+};
+
+/* 1 asked and as it should be, 0 WRONG, both said; -1 not asked. */
 static int
-a_slot_given_a_name_another_had_is_not_taken_for_it(void)
+ct62_try(unsigned int try, struct ct62_missed *missed)
 {
     struct uros_cap  asked[2];
     mach_port_t      t1 = MACH_PORT_NULL, t2 = MACH_PORT_NULL;
@@ -3237,21 +3259,19 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
         return 0;
     }
     if (!met) {
-        ct_line("cap_test: [62] NOT ASKED — no later slot was given the name "
-                "0x%x of the slot given back, in %u round(s) and %u request(s) "
-                "of ours: the last had 0x%x, %s (#1008)\n", (unsigned)na,
-                round > CT62_ROUNDS ? CT62_ROUNDS : round, asks, (unsigned)nc,
-                lost ? "another index, other requests having moved "
-                       "cap_server's names" : "other requests moving its "
-                       "generation each round");
-        return 1;
+        missed->na = na;
+        missed->nc = nc;
+        missed->rounds = round > CT62_ROUNDS ? CT62_ROUNDS : round;
+        missed->asks = asks;
+        missed->lost = lost;
+        return -1;
     }
     if (other == CAP_ERR_UNAUTHORIZED && still == KERN_SUCCESS) {
         ct_line("cap_test: [62] a slot given back, and a later one given its "
-                "name 0x%x in round %u, after %u requests of ours: what was "
-                "asked for on the first was refused to it and to %u slot(s) "
-                "made between, %d, and stays good (#1008)\n", (unsigned)na,
-                round, asks, round, (int)other);
+                "name 0x%x in round %u of try %u, after %u requests of ours: "
+                "what was asked for on the first was refused to it and to %u "
+                "slot(s) made between, %d, and stays good (#1008)\n",
+                (unsigned)na, round, try, asks, round, (int)other);
         return 1;
     }
     ct_line("cap_test: [62] WRONG — a later slot given the name 0x%x of a slot "
@@ -3260,6 +3280,35 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
             "(#1008)\n", (unsigned)na, (int)other, (int)CAP_ERR_UNAUTHORIZED,
             (int)still);
     return 0;
+}
+
+static int
+a_slot_given_a_name_another_had_is_not_taken_for_it(void)
+{
+    struct ct62_missed missed;
+    unsigned int       try, waits;
+    long               f0 = ct983_family();
+    int                r = -1;
+
+    for (try = 1; try <= CT62_TRIES && r < 0; try++) {
+        if (try > 1) {
+            /* The last try's slots go first: each asks after the family. */
+            (void)ct983_family_back(f0, &waits);
+            (void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT,
+                                CT62_PAUSE_MS);
+        }
+        r = ct62_try(try, &missed);
+    }
+    if (r >= 0)
+        return r;
+    ct_line("cap_test: [62] NOT ASKED — in %u tries no later slot was given "
+            "the name of the slot given back: the last, 0x%x, in %u round(s) "
+            "and %u request(s) of ours, had 0x%x at the end, %s (#1008)\n",
+            CT62_TRIES, (unsigned)missed.na, missed.rounds, missed.asks,
+            (unsigned)missed.nc, missed.lost
+            ? "other requests having moved cap_server's names"
+            : "other requests moving its generation each round");
+    return 1;
 }
 
 /*
@@ -3289,10 +3338,17 @@ a_slot_given_a_name_another_had_is_not_taken_for_it(void)
  * the arms before leave some to come.  Other tasks' revocations move it
  * meanwhile, so half of each set must be seen in it; the trap's answers are
  * each loan's own.
+ *
+ * ⚠️ And so do their deaths: in one boot of a merge test (31/12) a task that
+ * died between the first two counts took six of its own with it, and of these
+ * eight the arm saw two.  So where the answers are right and a count is not, it
+ * is all asked again, of two tasks more; what the kernel does not do is not
+ * done the third time either.
  */
 #define CT63_LOANS	8
 #define CT63_DATED	4
 #define CT63_ID		0x9d30ULL
+#define CT63_ROUNDS	3
 #define CT63_UNDATED(c)	((long)(c).kernel - (long)(c).dated)
 
 /* How many of `n' loans the trap answers `want' for, presented by `who'. */
@@ -3309,8 +3365,9 @@ ct63_trap(const struct uros_cap *loan, unsigned int n, uint64_t who,
     return k;
 }
 
+/* 1, or 0, said WRONG here; -1 for a count alone, and this not the last. */
 static int
-the_kernel_forgets_what_a_dead_task_owned(void)
+ct63_round(int last)
 {
     static struct uros_cap first[CT63_LOANS], second[CT63_LOANS];
     static struct uros_cap dated[CT63_DATED];
@@ -3327,7 +3384,7 @@ the_kernel_forgets_what_a_dead_task_owned(void)
     kern_return_t    k2 = KERN_FAILURE, k3 = KERN_FAILURE, k4 = KERN_FAILURE;
     kern_return_t    gone = KERN_FAILURE;
     long             grew, fell, after, d_fell;
-    int              ok;
+    int              answers, counts;
 
     kr = cap_request(RESOURCE_BLK_DEVICE, CT63_ID, CAP_OP_BLK_READ, 0, &mine);
     if (kr == KERN_SUCCESS)
@@ -3407,15 +3464,24 @@ the_kernel_forgets_what_a_dead_task_owned(void)
      * list: what leaves it is what the death took.  On a clock that can be
      * set every entry is undated, and the dated loans fall with the others.
      */
-    ok = good == CT63_LOANS && revoked == CT63_LOANS + CT63_DATED &&
-         told == CT63_LOANS && d_told == CT63_DATED &&
-         grew >= CT63_LOANS / 2 && again == CT63_LOANS &&
-         d_again == CT63_DATED && fell >= CT63_LOANS / 2 &&
-         (URMACH_CAP_CLOCK_NEVER_SET ? d_fell >= CT63_DATED / 2
-                                     : fell >= (CT63_LOANS + CT63_DATED) / 2) &&
-         gone == CAP_ERR_REVOKED && untold == CT63_LOANS &&
-         after < CT63_LOANS / 2;
-    if (ok) {
+    answers = good == CT63_LOANS && revoked == CT63_LOANS + CT63_DATED &&
+              told == CT63_LOANS && d_told == CT63_DATED &&
+              again == CT63_LOANS && d_again == CT63_DATED &&
+              gone == CAP_ERR_REVOKED && untold == CT63_LOANS;
+    counts = grew >= CT63_LOANS / 2 && fell >= CT63_LOANS / 2 &&
+             (URMACH_CAP_CLOCK_NEVER_SET
+              ? d_fell >= CT63_DATED / 2
+              : fell >= (CT63_LOANS + CT63_DATED) / 2) &&
+             after < CT63_LOANS / 2;
+    if (answers && !counts && !last) {
+        ct_line("cap_test: [63] asked again, the answers right and the counts "
+                "not, which others move: undated %ld, %ld, %ld, dated %u, %u, "
+                "and undated %ld, %ld (#1007)\n", CT63_UNDATED(c0),
+                CT63_UNDATED(c1), CT63_UNDATED(c2), (unsigned)c1.dated,
+                (unsigned)c2.dated, CT63_UNDATED(c3), CT63_UNDATED(c4));
+        return -1;
+    }
+    if (answers && counts) {
         ct_line("cap_test: [63] %u loans with no lifetime, revoked while their "
                 "task lived: refused by the trap, the kernel's undated entries "
                 "%ld, %ld; the task dead, taken again and %ld (#1007)\n",
@@ -3445,6 +3511,16 @@ the_kernel_forgets_what_a_dead_task_owned(void)
             "given no entry; the undated %ld, %ld (#1007)\n", CT63_LOANS,
             (int)gone, waits, untold, CT63_UNDATED(c3), CT63_UNDATED(c4));
     return 0;
+}
+
+static int
+the_kernel_forgets_what_a_dead_task_owned(void)
+{
+    int round, r = -1;
+
+    for (round = 1; r < 0; round++)
+        r = ct63_round(round == CT63_ROUNDS);
+    return r;
 }
 
 /*
@@ -3616,7 +3692,8 @@ an_execd_program_gets_what_its_caller_may_hand_on(mach_port_t host_priv)
     (void)mach_port_deallocate(mach_task_self(), parent);
     if (kr != KERN_SUCCESS || rc != EXEC_OK) {
         printf("cap_test: [42] WRONG — /hello_exec did not load: kr %d, "
-               "result %d (#743)\n", (int)kr, rc);
+               "result %d, and what it is given was not asked (#743)\n",
+               (int)kr, rc);
         if (MACH_PORT_VALID(task)) {
             (void)task_terminate(task);
             (void)mach_port_deallocate(mach_task_self(), task);
@@ -3857,7 +3934,8 @@ exec_server_holds_nothing_of_a_spawn(mach_port_t host_priv)
     (void)mach_port_deallocate(me, exec_port);
     if (kr != KERN_SUCCESS || rc != EXEC_OK) {
         printf("cap_test: [44] WRONG — /hello_exec did not load: kr %d, "
-               "result %d (#926)\n", (int)kr, rc);
+               "result %d, and whose rights it has was not asked (#926)\n",
+               (int)kr, rc);
         if (MACH_PORT_VALID(task)) {
             (void)task_terminate(task);
             (void)mach_port_deallocate(me, task);
@@ -8162,6 +8240,44 @@ us_between(const tvalspec_t *t0, const tvalspec_t *t1)
 }
 
 /*
+ * #1123: by how much a timed wait may end early, with the clock read before it
+ * and after it by the thread that waits: a read that comes late makes the wait
+ * longer and never shorter.  By nothing on x86-64, whose timeouts and whose
+ * clock of time since boot (URMACH_CAP_CLOCK) are both the timebase's; by a
+ * tick on i386, whose timeouts end at one.
+ */
+#if defined(__x86_64__)
+#define CT_EARLY_US	0
+#else
+#define CT_EARLY_US	10000
+#endif
+
+/* Whether there is one processor, where two threads do not run at once. */
+static int
+ct_alone(void)
+{
+    mach_port_t            host = mach_host_self();
+    host_basic_info_data_t info;
+    mach_msg_type_number_t n = HOST_BASIC_INFO_COUNT;
+    kern_return_t          kr;
+
+    kr = host_info(host, HOST_BASIC_INFO, (host_info_t)&info, &n);
+    (void)mach_port_deallocate(mach_task_self(), host);
+    return kr == KERN_SUCCESS && info.avail_cpus == 1;
+}
+
+/* Whether a thread of this task waits, as the kernel says. */
+static int
+ct_waits(mach_port_t thread)
+{
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t   n = THREAD_BASIC_INFO_COUNT;
+
+    return thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&info, &n)
+           == KERN_SUCCESS && info.run_state == TH_STATE_WAITING;
+}
+
+/*
  * #708: [30] a futex's timeout, rounded down to a tick.
  *
  * The futex turned its milliseconds into ticks rounding down, with one tick
@@ -8254,10 +8370,11 @@ a_futex_waits_as_long_as_told(void)
  * nobody changed answered KERN_SUCCESS -- [30]'s WRONG, once in a campaign.
  * Here one thread takes a slot and leaves it, a second wakes its word without
  * changing it, over and over, and this thread waits FX_ROUNDS times on a word
- * nobody touches: every wait must time out.  On one processor the three cannot
- * meet in that window, and the arm asks nothing it can fail;
- * ablations/924-widen-late-wake.patch holds each wake 20 ms after its slot is
- * chosen, where only the lock decides whether it can still reach a new owner.
+ * nobody touches: every wait must time out.  On one processor the three do not
+ * meet in that window but where the clock cuts a wake in two, and the arm says
+ * so (#1123); ablations/924-widen-late-wake.patch holds each wake 20 ms after
+ * its slot is chosen, where only the lock decides whether it can still reach a
+ * new owner.
  *
  * The two waits go by turns (#1029), one with the other out of the table, so
  * that the slot's next owner is this thread: the lowest that is free is given,
@@ -8370,8 +8487,10 @@ a_waitv_takes_no_late_wake(void)
         return 0;
     }
     printf("cap_test: [37] %d WAITVs of %d ms on a word nobody changed all "
-           "timed out, beside %u waits and %u wakes of another word (#924)\n",
-           FX_ROUNDS, FX_WAIT_MS, fx_owner_waits, fx_wakes);
+           "timed out, beside %u waits and %u wakes of another word%s (#924)\n",
+           FX_ROUNDS, FX_WAIT_MS, fx_owner_waits, fx_wakes, ct_alone()
+           ? "; NOT ASKED whether a late one reaches them, at one processor"
+           : "");
     return 1;
 }
 
@@ -8384,33 +8503,64 @@ a_waitv_takes_no_late_wake(void)
  * to wait that long on a port a second thread sends to after 0.3 s, and must
  * come back with the message, not with MACH_RCV_TIMED_OUT.
  *
+ * 🔑 #1123: THE 0.3 S BEGIN ONCE THE SENDER HAS SEEN THE RECEIVER WAIT, and it
+ * looks again as they end: between the two looks the receive was waiting, and
+ * no clock of the receiver's says so.  One did: it was read after the sender
+ * had been made, and 67 ms of it, with the message there, were WRONG (#708).
+ * Either the sender's 0.3 s, a receive's timeout themselves, had ended early,
+ * or the clock had been read late, and the arm could not say which.  They are
+ * timed on both sides now, and a timeout that came early is said on a line of
+ * its own, for it is another defect.  A receiver that is not seen waiting, both
+ * times, is NOT ASKED.
+ *
  * ⚠️ If the send fails the sender destroys the port, so that the receive ends
  * either way: with the conversion right it would otherwise wait for its
  * twelve hours, and a test that hangs reports nothing.
  */
 #define IPC_TIMEOUT_WRAPS	42949673u	/* x 100 is 2^32 + 4 */
+#define CT31_MS			300
+#define CT31_LOOKS		1000		/* 10 ms apart */
 
 struct late_sender {
     mach_port_t   port;
+    mach_port_t   receiver;		/* the thread that waits on it */
+    mach_port_t   clk;
     kern_return_t idle_kr;
     kern_return_t send_kr;
+    int           waited;		/* as the 0.3 s began, and ended */
+    long          us;			/* that they lasted */
 };
+
+/* So long, by a receive on a port that nobody sends to. */
+static kern_return_t
+ct31_wait(mach_port_t idle, mach_msg_timeout_t ms)
+{
+    struct { mach_msg_header_t head; char room[64]; } got;
+
+    return mach_msg(&got.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+                    sizeof(got), idle, ms, MACH_PORT_NULL);
+}
 
 static void *
 send_after_a_while(void *arg)
 {
     struct late_sender *s = arg;
-    struct { mach_msg_header_t head; char room[64]; } idle_msg;
     mach_msg_header_t m;
     mach_port_t   idle = MACH_PORT_NULL;
+    tvalspec_t    t0, t1;
+    int           look;
 
-    /* 0.3 s by a receive nobody sends to, short enough for either way. */
     s->idle_kr = mach_port_allocate(mach_task_self(),
                                     MACH_PORT_RIGHT_RECEIVE, &idle);
     if (s->idle_kr == KERN_SUCCESS) {
-        s->idle_kr = mach_msg(&idle_msg.head,
-                              MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-                              sizeof(idle_msg), idle, 300, MACH_PORT_NULL);
+        for (look = 0; look < CT31_LOOKS && !ct_waits(s->receiver); look++)
+            (void)ct31_wait(idle, 10);
+        s->waited = look < CT31_LOOKS;
+        (void)clock_get_time(s->clk, &t0);
+        s->idle_kr = ct31_wait(idle, CT31_MS);
+        (void)clock_get_time(s->clk, &t1);
+        s->us = us_between(&t0, &t1);
+        s->waited = s->waited && ct_waits(s->receiver);
         (void)mach_port_destroy(mach_task_self(), idle);
     }
 
@@ -8434,18 +8584,17 @@ a_long_receive_timeout_is_long(void)
     struct late_sender s;
     mach_port_t   host = mach_host_self(), clk = MACH_PORT_NULL;
     pthread_t     sender;
-    tvalspec_t    t0, t1;
     kern_return_t kr;
-    long          ms;
     boolean_t     ok = 1;
 
-    kr = host_get_clock_service(host, REALTIME_CLOCK, &clk);
+    kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
     (void)mach_port_deallocate(mach_task_self(), host);
     if (kr != KERN_SUCCESS) {
         printf("cap_test: [31] host_get_clock_service FAIL kr=%d\n", (int)kr);
         return 0;
     }
-    s.port = MACH_PORT_NULL;
+    memset(&s, 0, sizeof(s));
+    s.clk = clk;
     s.idle_kr = s.send_kr = KERN_FAILURE;
     kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
                             &s.port);
@@ -8454,28 +8603,41 @@ a_long_receive_timeout_is_long(void)
         (void)mach_port_deallocate(mach_task_self(), clk);
         return 0;
     }
+    s.receiver = mach_thread_self();
     if (pthread_create(&sender, NULL, send_after_a_while, &s) != 0) {
         printf("cap_test: [31] pthread_create FAIL\n");
+        (void)mach_port_deallocate(mach_task_self(), s.receiver);
         (void)mach_port_destroy(mach_task_self(), s.port);
         (void)mach_port_deallocate(mach_task_self(), clk);
         return 0;
     }
 
     memset(&got, 0, sizeof(got));
-    (void)clock_get_time(clk, &t0);
     kr = mach_msg(&got.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(got),
                   s.port, IPC_TIMEOUT_WRAPS, MACH_PORT_NULL);
-    (void)clock_get_time(clk, &t1);
-    ms = us_between(&t0, &t1) / 1000;
     (void)pthread_join(sender, NULL);
+    (void)mach_port_deallocate(mach_task_self(), s.receiver);
 
-    if (kr != MACH_MSG_SUCCESS || got.head.msgh_id != 708 || ms < 150) {
-        printf("cap_test: [31] a receive told %u ms answered 0x%x after %ld "
-               "ms -- WRONG (#708)\n", IPC_TIMEOUT_WRAPS, (unsigned)kr, ms);
+    if (kr != MACH_MSG_SUCCESS || got.head.msgh_id != 708) {
+        printf("cap_test: [31] a receive told %u ms answered 0x%x, and not "
+               "with the message that was sent to it -- WRONG (#708)\n",
+               IPC_TIMEOUT_WRAPS, (unsigned)kr);
         ok = 0;
-    } else
-        printf("cap_test: [31] a receive told %u ms had the message sent "
-               "after 0.3 s, after %ld ms (#708)\n", IPC_TIMEOUT_WRAPS, ms);
+    } else if (!s.waited)
+        printf("cap_test: [31] a receive told %u ms was not seen waiting, "
+               "before the sender's 0.3 s and after them -- NOT ASKED "
+               "(#1123)\n", IPC_TIMEOUT_WRAPS);
+    else
+        printf("cap_test: [31] a receive told %u ms waited for the message, "
+               "sent %ld ms after it was seen waiting (#708)\n",
+               IPC_TIMEOUT_WRAPS, s.us / 1000);
+    if (s.idle_kr == MACH_RCV_TIMED_OUT &&
+        s.us < CT31_MS * 1000L - CT_EARLY_US) {
+        printf("cap_test: [31] a receive told %d ms timed out after %ld us "
+               "-- WRONG, a timeout that came early (#1123)\n", CT31_MS,
+               s.us);
+        ok = 0;
+    }
     if (s.idle_kr != MACH_RCV_TIMED_OUT || s.send_kr != MACH_MSG_SUCCESS) {
         printf("cap_test: [31] the sender's wait answered 0x%x and its send "
                "0x%x -- FAIL\n", (unsigned)s.idle_kr, (unsigned)s.send_kr);
@@ -8502,7 +8664,8 @@ a_long_receive_timeout_is_long(void)
  * this one waits 300 ms on T, which nobody signals.  The first wait must
  * answer KERN_SUCCESS or KERN_OPERATION_TIMED_OUT, with the signal counted
  * once -- taken by the wait, or left in S's count -- and the second must time
- * out, after 250 ms or more.
+ * out.  A wait that somebody ended says so, KERN_ABORTED; one that timed out
+ * before its 300 ms is another defect, and has a line of its own (#1123).
  *
  * ⚠️ The window is two adjacent statements at splsched, so this arm catches
  * the defect only with ablations/707-widen-signal.patch holding the signaller
@@ -8549,11 +8712,11 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
     struct sema_signaller sig;
     pthread_t     signaller;
     kern_return_t kr, first, second, left;
-    long          ms, ms_min = 0, ms_max = 0;
+    long          us, ms, ms_min = 0, ms_max = 0;
     boolean_t     ok = 1;
     int           round, taken = 0;
 
-    kr = host_get_clock_service(host, REALTIME_CLOCK, &clk);
+    kr = host_get_clock_service(host, URMACH_CAP_CLOCK, &clk);
     (void)mach_port_deallocate(mach_task_self(), host);
     if (kr != KERN_SUCCESS) {
         printf("cap_test: [32] host_get_clock_service FAIL kr=%d\n", (int)kr);
@@ -8579,7 +8742,8 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
         (void)clock_get_time(clk, &t0);
         second = semaphore_timedwait(t_sema, told);
         (void)clock_get_time(clk, &t1);
-        ms = us_between(&t0, &t1) / 1000;
+        us = us_between(&t0, &t1);
+        ms = us / 1000;
         (void)pthread_join(signaller, NULL);
         left = semaphore_timedwait(s_sema, zero);
 
@@ -8594,10 +8758,15 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
                    first == KERN_SUCCESS ? "twice" : "never");
             ok = 0;
         }
-        if (second != KERN_OPERATION_TIMED_OUT || ms < 250) {
+        if (second != KERN_OPERATION_TIMED_OUT) {
             printf("cap_test: [32] round %d: the next wait, 300 ms on a "
                    "semaphore nobody signals, answered %d after %ld ms -- "
                    "WRONG (#707)\n", round, (int)second, ms);
+            ok = 0;
+        } else if (us < 300000L - CT_EARLY_US) {
+            printf("cap_test: [32] round %d: the next wait, 300 ms on a "
+                   "semaphore nobody signals, timed out after %ld us -- "
+                   "WRONG, a timeout that came early (#1123)\n", round, us);
             ok = 0;
         }
         if (sig.idle_kr != MACH_RCV_TIMED_OUT || sig.signal_kr != KERN_SUCCESS) {
@@ -8615,8 +8784,10 @@ a_signal_in_flight_ends_one_wait(mach_port_t task)
     }
     if (ok)
         printf("cap_test: [32] %d rounds of a signal in flight: %d taken, "
-               "%d left in the count, next waits %ld-%ld ms (#707)\n",
-               SIGNAL_ROUNDS, taken, SIGNAL_ROUNDS - taken, ms_min, ms_max);
+               "%d left in the count, next waits %ld-%ld ms%s (#707)\n",
+               SIGNAL_ROUNDS, taken, SIGNAL_ROUNDS - taken, ms_min, ms_max,
+               ct_alone() ? "; NOT ASKED of one that meets the timeout, at one "
+               "processor" : "");
 
     if (t_sema != MACH_PORT_NULL)
         (void)semaphore_destroy(task, t_sema);
@@ -8950,13 +9121,12 @@ main(int argc, char **argv)
 
     /*
      * Test [3]: positive device_open_cap, then explicit device_close
-     * (Issue #182).  BDS must print "blk: handle ... closed" while the
-     * test is still running — i.e. before [4] runs — proving the
-     * release path is synchronous, not deferred to the no-senders
-     * notification.  Test [4] re-issues device_close on the same name
-     * and expects a graceful failure (the receive right is gone, so
-     * MIG returns a send error rather than a second server invocation):
-     * the protocol-level "second close is harmless" guarantee.
+     * (Issue #182).  The release is to be done as the close is answered,
+     * and not left to the no-senders notification: this arm judges the
+     * close's answer, and [4] the release (#1123).  It re-issues
+     * device_close on the same name, whose receive right must have gone,
+     * so that the second is a send error and not a second release: the
+     * protocol-level "second close is harmless" guarantee.
      */
     if (found_name != NULL) {
         struct uros_cap tok;
@@ -8993,8 +9163,8 @@ main(int argc, char **argv)
 
                 kern_return_t ckr2 = device_close(handle);
                 if (ckr2 == KERN_SUCCESS) {
-                    printf("cap_test: [3] device_close ok — "
-                           "BDS should have logged 'handle ... closed' above\n");
+                    printf("cap_test: [3] device_close ok — [4] asks whether "
+                           "the handle's port went with it\n");
                 } else {
                     printf("cap_test: [3] device_close FAIL — kr=%d\n",
                            (int)ckr2);

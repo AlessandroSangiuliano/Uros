@@ -1,0 +1,22 @@
+Kind: ablation
+Issue: #1123
+Over: 1123-widen-server-takes-the-first.patch
+Takes out: that a round of act_test [45] whose call is answered with the second message is made again -- the sender went on because the server ran, as it should, and the arm says that the kernel answered wrong, as it did in a boot of 31/12
+Run: --entry 14 600 -smp 4
+Expect: act_test: \[45\] a kernel RPC with this reply port answered 0x0, id 4502 .* WRONG
+
+diff --git a/uros/src/tests/act_test/act_test.c b/uros/src/tests/act_test/act_test.c
+index efc002e3e..aedd74a83 100644
+--- a/uros/src/tests/act_test/act_test.c
++++ b/uros/src/tests/act_test/act_test.c
+@@ -11105,9 +11105,7 @@ a45_round(int with_rpc, int nth)
+ 			mr = a45_rpc(task, a45_port, A45_NO_SUCH_ID, &id);
+ 			if (mr == MACH_MSG_SUCCESS && id == A45_ONE)
+ 				unasked = A45_QUEUED;
+-			else if (mr == MACH_MSG_SUCCESS &&
+-				 (id == A45_TWO || id == A45_FIN))
+-				unasked = A45_LET_GO;
++			/* 1123-a45-let-go-is-wrong */
+ 			else if (mr != MACH_MSG_SUCCESS ||
+ 				 id != A45_NO_SUCH_ID + 100) {
+ 				printf("act_test: [45] a kernel RPC with this "
