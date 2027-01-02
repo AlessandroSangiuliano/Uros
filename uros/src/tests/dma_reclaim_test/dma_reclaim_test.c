@@ -1378,106 +1378,154 @@ its_own_slots_are_its_own(void)
  * whatever had become of the task: one that came after the end had looked kept
  * the task, and its pages were mapped for nobody.
  *
- * So buffers of this program's are mapped into a task one after the other, and
- * a second thread ends the task meanwhile.  Of the buffer whose turn it was,
- * one of two things is true: it was mapped, and is gone with the task; or it
- * was refused to the task, and is this program's to free.  One that was mapped
- * and can still be freed was recorded after the end had looked.  And of one
- * that is gone the address is nobody's, or another program's buffer has it by
- * now: a driver that starts beside this one is given the next.
+ * So ENDING_BUFFERS of this program's are mapped into a task one after the
+ * other, and a second thread ends the task meanwhile: at the first of them in
+ * one round, once it is mapped in the next, and so on.  Of each one of two
+ * things is true: it was mapped, and is gone with the task; or it was refused
+ * to the task, or never offered to it, and is this program's to free.  One that
+ * was mapped and can still be freed was recorded after the end had looked.  And
+ * of one that is gone the address is nobody's, or another program's buffer has
+ * it by now: a driver that starts beside this one is given the next.
  *
  * 🔴 AND TWO WAYS TO FREE PAGES THAT WERE MAPPED STILL, both of which stopped a
  * development kernel here.  The first address that an empty map gives is 0, and
  * a mapping at 0 was read as one that was not made.  And an end that came as a
  * buffer was being mapped took it back in the middle of that.
  *
- * ⚠️ The end says that it begins before it does, and is joined before the
- * question: then it is over.  See claim_as_it_dies() for the name.
+ * ⚠️ The buffers are there before the thread that ends the task is.  Each was
+ * asked for in its turn, and given back for the next: a request takes the
+ * kernel half a millisecond and more, hundreds of times what a mapping does,
+ * and the end came in one, some milliseconds after the task was made.  In four
+ * boots of five no buffer was mapped, nor being mapped, as any of 32 tasks
+ * ended, and the arm passed.
+ *
+ * The end is joined before the question: then it is over.  See
+ * claim_as_it_dies() for the name.
  */
 #define ENDING_ROUNDS	8
 #define ENDING_MOST	32	/* until one has ended inside the call */
+#define ENDING_BUFFERS	8	/* half of this program's share */
+#define ENDING_MS	500	/* the end waits no longer for the mappings */
 
 struct ending {
-	mach_port_t	task;		/* it has no thread */
-	int		ms;		/* until it is ended */
-	volatile int	begins;
+	mach_port_t		task;		/* it has no thread */
+	unsigned		after;		/* so many mappings it ends */
+	volatile unsigned	mapped;
 };
 
 static void *
 ending_thread(void *arg)
 {
-	struct ending	*e = arg;
+	struct ending		*e = arg;
+	struct reclaim_wait	w;
 
-	(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, e->ms);
-	e->begins = 1;
+	/* Over a widen the first mapping is held until the task has ended; at
+	 * one processor the others run first, a slice each. */
+	reclaim_wait_start(&w);
+	while (e->mapped < e->after && !reclaim_wait_over(&w) &&
+	       reclaim_wait_ms(&w) < ENDING_MS) {
+		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
+		if (!w.clocked)
+			w.waits++;
+	}
 	(void) task_terminate(e->task);
 	return NULL;
 }
 
-/* One task and the buffers mapped into it until it ends.  Zero when the last
- * of them was judged wrong, which is said here. */
+/* The buffers of a round, as many as there are: the table can be full of the
+ * others' (#535), and then the first is asked for again, for one patience. */
+static unsigned
+ending_buffers(vm_address_t *kva)
+{
+	struct reclaim_wait	w;
+	vm_address_t		dma = 0;
+	uint64_t		id = 0;
+	unsigned		n = 0;
+
+	reclaim_wait_start(&w);
+	while (n < ENDING_BUFFERS && !reclaim_wait_over(&w)) {
+		if (device_dma_alloc(device_port, DEVICE_DMA_NO_BDF,
+				     REGION_BYTES, &kva[n], &dma, &id)
+		    == KERN_SUCCESS)
+			n++;
+		else if (n != 0)
+			break;
+		else
+			reclaim_wait_pause(&w);
+	}
+	return n;
+}
+
+/* One task and the buffers mapped into it until it ends.  Zero when one of them
+ * was judged wrong, which is said here, and -1 when there was none to map. */
 static int
 mapped_into_one_that_ends(int round, unsigned *went, unsigned *refused,
 			  unsigned *inside)
 {
-	struct ending	e = { MACH_PORT_NULL, 1 + round % 4, 0 };
-	vm_address_t	kva = 0, dma = 0, uva = 0;
-	uint64_t	id = 0;
-	kern_return_t	kr, kr_map = KERN_FAILURE, kr_free = KERN_FAILURE;
+	struct ending	e = { MACH_PORT_NULL, 0, 0 };
+	vm_address_t	kva[ENDING_BUFFERS], uva = 0;
+	kern_return_t	kr, kr_map = KERN_SUCCESS, kr_free;
+	unsigned	n, i, mapped;
 	pthread_t	th;
-	int		ok;
+	int		ok = 1;
 
+	n = ending_buffers(kva);
+	if (n == 0)
+		return -1;
+	e.after = round % n;
 	kr = task_create(mach_task_self(), NULL, 0, FALSE, &e.task);
 	if (kr == KERN_SUCCESS)
 		kr = urmach_task_set_name(e.task, (char *)ENDING_NAME,
 					  sizeof(ENDING_NAME));
-	if (kr != KERN_SUCCESS
-	    || pthread_create(&th, NULL, ending_thread, &e) != 0) {
+	if (kr == KERN_SUCCESS
+	    && pthread_create(&th, NULL, ending_thread, &e) != 0)
+		kr = KERN_RESOURCE_SHORTAGE;
+	if (kr != KERN_SUCCESS) {
 		printf("dma_reclaim: [20] no task to end, or no thread to end "
 		       "it with (kr=%d) — WRONG\n", (int)kr);
+		while (n-- != 0)
+			(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF,
+					       kva[n], REGION_BYTES);
+		if (e.task != MACH_PORT_NULL) {
+			(void) task_terminate(e.task);
+			(void) mach_port_deallocate(mach_task_self(), e.task);
+		}
 		return 0;
 	}
-	for (;;) {
-		kr = device_dma_alloc(device_port, DEVICE_DMA_NO_BDF,
-				      REGION_BYTES, &kva, &dma, &id);
-		if (kr == KERN_SUCCESS) {
-			kr_map = device_dma_map_user(device_port, kva,
-						     REGION_BYTES, e.task,
-						     &uva);
-			if (kr_map != KERN_SUCCESS || e.begins)
-				break;
-			(void) device_dma_free(device_port, DEVICE_DMA_NO_BDF,
-					       kva, REGION_BYTES);
-			continue;
-		}
-		/* The table is full of the others' (#535): asked again. */
-		if (e.begins)
+	for (mapped = 0; mapped < n; e.mapped = ++mapped) {
+		kr_map = device_dma_map_user(device_port, kva[mapped],
+					     REGION_BYTES, e.task, &uva);
+		if (kr_map != KERN_SUCCESS)
 			break;
-		(void) thread_switch(MACH_PORT_NULL, SWITCH_OPTION_WAIT, 1);
 	}
 	(void) pthread_join(th, NULL);
 	(void) mach_port_deallocate(mach_task_self(), e.task);
-	if (kr != KERN_SUCCESS)
-		return 1;			/* no buffer: nothing asked */
-	kr_free = device_dma_free(device_port, DEVICE_DMA_NO_BDF, kva,
-				  REGION_BYTES);
 
-	if (kr_map == KERN_SUCCESS) {
-		ok = kr_free == KERN_INVALID_ADDRESS ||
-		     kr_free == KERN_NO_ACCESS;
-		(*went)++;
-	} else {
-		/* It had ended, or its port was a dead name by then. */
-		ok = (kr_map == KERN_TERMINATED
-		      || kr_map == KERN_INVALID_ARGUMENT)
-		     && kr_free == KERN_SUCCESS;
-		(*refused)++;
-		*inside += kr_map == KERN_TERMINATED;
+	*went += mapped;
+	*refused += mapped < n;
+	*inside += kr_map == KERN_TERMINATED;
+	/* It had ended, or its port was a dead name by then. */
+	if (kr_map != KERN_SUCCESS && kr_map != KERN_TERMINATED &&
+	    kr_map != KERN_INVALID_ARGUMENT) {
+		printf("dma_reclaim: [20] a buffer was refused to a task as it "
+		       "ended (kr=%d) — WRONG (#1210)\n", (int)kr_map);
+		ok = 0;
 	}
-	if (!ok)
-		printf("dma_reclaim: [20] a buffer mapped into a task as it "
-		       "ended (kr=%d) was freed once the task was gone (kr=%d) "
-		       "— WRONG (#1210)\n", (int)kr_map, (int)kr_free);
+	for (i = 0; i < n; i++) {
+		kr = i < mapped ? KERN_SUCCESS : kr_map;
+		kr_free = device_dma_free(device_port, DEVICE_DMA_NO_BDF,
+					  kva[i], REGION_BYTES);
+		if (i < mapped ? kr_free == KERN_INVALID_ADDRESS ||
+				 kr_free == KERN_NO_ACCESS
+			       : kr_free == KERN_SUCCESS)
+			continue;
+		if (ok)
+			printf("dma_reclaim: [20] a buffer mapped into a task "
+			       "as it ended (kr=%d) was freed once the task "
+			       "was gone (kr=%d) — WRONG (#1210)\n", (int)kr,
+			       (int)kr_free);
+		ok = 0;
+	}
 	return ok;
 }
 
@@ -1485,16 +1533,24 @@ static void
 mapped_into_tasks_that_end(void)
 {
 	unsigned	went = 0, refused = 0, inside = 0;
-	int		round, ok = 1;
+	int		tasks = 0, ok = 1;
 
-	for (round = 0; ok && (round < ENDING_ROUNDS ||
-			       (inside == 0 && round < ENDING_MOST)); round++)
-		ok = mapped_into_one_that_ends(round, &went, &refused, &inside);
+	while (ok > 0 && (tasks < ENDING_ROUNDS ||
+			  (inside == 0 && tasks < ENDING_MOST))) {
+		ok = mapped_into_one_that_ends(tasks, &went, &refused, &inside);
+		tasks += ok >= 0;
+	}
 	printf("dma_reclaim:     %d tasks ended as buffers were mapped into "
 	       "them: %u buffers went with their task and %u were refused to "
-	       "it, %u of these inside the call (#1210)\n", round, went,
+	       "it, %u of these inside the call (#1210)\n", tasks, went,
 	       refused, inside);
-	arm(20, "nothing is mapped into a task that has ended", ok);
+	if (ok != 0 && went + inside == 0)
+		printf("dma_reclaim: [20] nothing is mapped into a task that "
+		       "has ended — NOT ASKED, no buffer was mapped into any "
+		       "before its end (#1210)\n");
+	else
+		arm(20, "nothing is mapped into a task that has ended",
+		    ok != 0);
 }
 
 /*
