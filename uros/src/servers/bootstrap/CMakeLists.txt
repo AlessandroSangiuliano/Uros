@@ -925,7 +925,7 @@ if(NOT UROS_TARGET_ARCH STREQUAL "i386")
   endif()
   set(_BLKFS_CONF ${CMAKE_CURRENT_BINARY_DIR}/blkfs.conf)
   file(GENERATE OUTPUT ${_BLKFS_CONF}
-       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:disk2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3 -P part:fourth:/mnt/disk1\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
+       CONTENT "name_server name_server\ncap_server cap_server\nexec_server exec_server\n-D hal_server hal_server --leave 0x020000 --leave 0x00ff --leave 0x03\n-D ext_server ext_server -P serial:UROS-ROOT:/ -P part:queue2:/mnt/disk2 -P serial:UROS-DISK3:/mnt/disk3 -P part:fourth:/mnt/disk1\n-H proc_server proc_server\npipe_server pipe_server\n-H xfile_test xfile_test write /mnt/disk2/from_x86_64.dat\n${_BLKFS_MUSL_LINE}xfile_test xfile_test unkept /mnt/disk3/unkept.dat\n")
   # #725: and one of 5 GiB whose first four have no room, which GRUB entry 90 reads, with the
   # disks of --queue-root large: xfile_test writes in it, past them, and then up to the
   # largest size that a file may have, and beyond.

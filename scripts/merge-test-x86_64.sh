@@ -1449,7 +1449,7 @@ judge() {	# entry verdict log-of-the-harness full-log accelerator -smp
 		grep -aq '^volume-disks: what volume_test wrote, .*: there' "$f" &&
 		NOTE="volume_test: 11 of 11 arms passed; other systems' partitions as they were" ;;
 	blkfs)	harness_ended "$h" &&
-		[ "$(grep -acE "^blk: '(serial:UROS-(ROOT|DISK3)|part:disk2)' is open .* by its queue" "$f")" = 3 ] &&
+		[ "$(grep -acE "^blk: '(serial:UROS-(ROOT|DISK3)|part:queue2)' is open .* by its queue" "$f")" = 3 ] &&
 		grep -aqE "^ext2: (part:fourth is another system's, and is not mounted|the file system has [0-9]+ blocks of its device's, and there are [0-9]+ )" "$f" &&
 		! grep -aq 'ext2: mount registered at "/mnt/disk1"' "$f" &&
 		grep -aq 'ext2: mount registered at "/"' "$f" &&

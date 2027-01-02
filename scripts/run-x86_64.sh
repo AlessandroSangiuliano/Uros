@@ -3003,7 +3003,7 @@ if [ -n "${QUEUE_ROOT:-}" ]; then
 	python3 "$REPO/scripts/disk_image.py" first-partition \
 		"$AHCI_DISK2" "$DISKDIR/queue-disk3.img" &&
 	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
-		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros disk2 &&
+		"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-disk2.img" uros queue2 &&
 	case $QUEUE_ROOT in
 	ahci)	python3 "$REPO/scripts/disk_image.py" in-a-gpt \
 			"$DISKDIR/queue-disk3.img" "$DISKDIR/queue-fourth.img" uros fourth 20480 ;;
@@ -3058,6 +3058,21 @@ DISKS_ON_BOARD=$(uros_board_disks $DISK_ARGS $PROBE_ARGS "$@")
 # the boot, which writes on some.
 # shellcheck disable=SC2086
 EXT2_ON_BOARD=$(uros_board_ext2 "$REPO/scripts" $DISK_ARGS $PROBE_ARGS "$@")
+
+# A name that two partitions have is the first's whose driver starts, and where they
+# are two drivers' the one that is mounted changes from a boot to the next: entry 88's
+# second disk was called disk2, as the AHCI controller's, and lost to it in two boots
+# of two on victus.  The disks of volume_test have two such on purpose (#967, #968).
+if [ -z "${VOLUME_DISKS:-}" ]; then
+	# shellcheck disable=SC2046,SC2086
+	TWICE=$(python3 "$REPO/scripts/disk_image.py" names-twice \
+		$(uros_board_images $DISK_ARGS $PROBE_ARGS "$@")) || exit 2
+	[ -z "$TWICE" ] || {
+		echo "run-x86_64.sh: two partitions of the board's disks have one name," \
+		     "and whose it is would change from boot to boot: $TWICE" >&2
+		exit 2
+	}
+fi
 
 # The tree again, the image made (#587).
 TREE_AT_IMAGE=$(uros_tree_look)
