@@ -823,19 +823,20 @@ exec_map(vm_offset_t start, vm_size_t size)
 	 */
 	object = vm_object_allocate(size);
 	for (off = 0; off < size; off += PAGE_SIZE) {
-		while ((page = vm_page_grab_fictitious()) == VM_PAGE_NULL)
-			vm_page_more_fictitious();
-		vm_object_lock(object);
 		addr = pmap_extract(pmap_kernel(), start + off);
 
-		if (!addr) {
-			printf("Warning: bootstrap task has bogus page mapping\n");
-			vm_object_unlock(object);
-			vm_page_free(page);
-			continue;
-		}
+		/*
+		 *	#821: the page's own structure, which pmap_startup()
+		 *	made with the others.
+		 */
+		page = vm_page_at(addr);
+		if (page == VM_PAGE_NULL || page->tabled || page->free)
+			panic("exec_map: the boot image's page at 0x%lx, "
+			      "address 0x%lx, is not kept for it (#821)",
+			      (unsigned long) (start + off),
+			      (unsigned long) addr);
 
-		vm_page_init(page, addr);
+		vm_object_lock(object);
 		page->dirty = TRUE;
 		page->wire_count = 1;
 		vm_page_insert(page, object, off);

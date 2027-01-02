@@ -1,0 +1,18 @@
+Kind: ablation
+Issue: #821
+Takes out: that the pages taken for a request count as wired: they come gobbled, and who wires or frees a gobbled page takes it that they do.  Each request that is given back leaves the count of the wired pages, which HOST_VM_INFO tells, too low by its own.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[ask\] [0-9]+ of [0-9]+ requests, of 1 to [0-9]+ pages, answered as they should be, and the count of the wired pages [1-9][0-9]* off at most -- WRONG \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..884b25b60 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -2567,7 +2567,6 @@ vm_page_find_contiguous(
+ 	 *	were not counted, and each request that was given back
+ 	 *	left the count of the wired pages too low by its own.
+ 	 */
+-	vm_page_wire_count += npages;
+ 	vm_page_gobble_count += npages;
+ 	cpm_counter(++vpfc_satisfied);
+ 	assert(vm_page_verify_contiguous(list, npages));

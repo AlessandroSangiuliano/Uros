@@ -1,0 +1,24 @@
+Kind: ablation
+Issue: #821
+Takes out: that a request for pages side by side looks at the map and not at each free page: cpm_allocate_below() walks the free list first and counts it, as the sort that was there did before it began, with the locks of the free list and of the page queues held.  Nothing is wrong in what it answers, and every fault in the system waits for it.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[quick\] a request for a page takes [0-9]+ cycles, the quickest of [0-9]+, and a walk of the [0-9]+ free ones [0-9]+ -- WRONG: it looks at all of them \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..b33b7ebcf 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -2681,6 +2681,13 @@ cpm_allocate_below(
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+ 
++	npages = 0;
++	queue_iterate(&vm_page_queue_free, m, vm_page_t, pageq)
++		++npages;
++	if (npages != vm_page_free_count_lowmem)
++		panic("cpm_allocate_below: npages %d free_count %d",
++		      npages, vm_page_free_count_lowmem);
++
+ 	npages = size / page_size;
+ 
+ 	/*

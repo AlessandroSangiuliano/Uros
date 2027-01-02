@@ -33,8 +33,12 @@
  *	Contiguous physical memory allocator.
  */
 
+#include <stdint.h>
+
 #include <mach_kdb.h>
 #include <mach_counters.h>
+#include <uros_development.h>
+#include <vm/vm_page.h>
 
 /*
  *	Return a linked list of physically contiguous
@@ -53,6 +57,41 @@ extern kern_return_t
 extern kern_return_t
 	cpm_allocate_below(vm_size_t size, vm_page_t *list, boolean_t wire,
 			   vm_offset_t max_pa);
+
+/*
+ *	The lowest run of npages pages that are all free, lie side by side and
+ *	end at or below max_pa: the place in `pages' of its first, or `count'
+ *	when there is none (#821).  `pages' are `count' of them in the order of
+ *	their addresses, and `map' has a bit for each, set while it is free.
+ */
+extern unsigned int
+	vm_page_free_run(const unsigned long *map, vm_page_t pages,
+			 unsigned int count, unsigned int npages,
+			 vm_offset_t max_pa);
+
+#if	UROS_DEVELOPMENT
+/*
+ *	The memory's pages, their map and the list of the free ones against each
+ *	other, in one look under the free list's lock; and the test at boot that
+ *	asks for it (vm/cpm_test.c).
+ */
+struct vm_page_census {
+	vm_page_t	array;		/* their structures, in order */
+	unsigned int	pages;		/* of them, the boot image's too */
+	unsigned int	astray;		/* not above the one before, or not
+					   found by its address */
+	unsigned int	differ;		/* free and no bit, or the reverse */
+	vm_offset_t	where;		/* the first of these */
+	unsigned int	bits;		/* that are set */
+	unsigned int	longest;	/* run of free ones, side by side */
+	unsigned int	listed;		/* on the free list */
+	unsigned int	counted;	/* vm_page_free_count_lowmem */
+	uint64_t	walk;		/* cycles that the list took */
+};
+
+extern void	vm_page_census(struct vm_page_census *c);
+extern void	cpm_test(void);
+#endif	/* UROS_DEVELOPMENT */
 
 /*
  *	CPM-specific event counters.

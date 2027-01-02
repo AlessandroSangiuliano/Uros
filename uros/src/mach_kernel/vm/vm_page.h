@@ -209,7 +209,6 @@ struct vm_page {
 			laundry:1,	/* page is being cleaned now (P)*/
 			free:1,		/* page is on free list (P) */
 			reference:1,	/* page has been used (P) */
-			limbo:1,	/* page prepped then stolen (P) */
 			pageout:1,	/* page wired & busy for pageout (P) */
 			gobbled:1,      /* page used internally (P) */
 			highmem:1,	/* page is above LOWMEM_LIMIT (P) */
@@ -320,7 +319,7 @@ typedef struct vm_page	*vm_page_t;
  */
 
 extern
-vm_page_t	vm_page_queue_free;	/* memory free queue */
+queue_head_t	vm_page_queue_free;	/* memory free queue */
 extern
 vm_page_t	vm_page_queue_fictitious;	/* fictitious free queue */
 extern
@@ -377,20 +376,19 @@ extern void		vm_page_bootstrap(
 
 extern void		vm_page_module_init(void);
 
-extern void		vm_page_create(
-					vm_offset_t	start,
-					vm_offset_t	end);
-
 extern vm_page_t	vm_page_lookup(
 					vm_object_t	object,
 					vm_offset_t	offset);
+
+extern vm_page_t	vm_page_at(
+					vm_offset_t	phys_addr);
 
 extern vm_page_t	vm_page_grab_fictitious(void);
 
 extern void		vm_page_release_fictitious(
 					vm_page_t page);
 
-extern boolean_t	vm_page_convert(
+extern vm_page_t	vm_page_make_real(
 					vm_page_t	page);
 
 extern void		vm_page_more_fictitious(void);
@@ -402,13 +400,6 @@ extern vm_page_t	vm_page_grab_any(void);
 
 extern void		vm_page_release(
 					vm_page_t	page);
-
-extern void		vm_page_release_limbo(
-					vm_page_t	page);
-
-extern void		vm_page_limbo_exchange(
-					vm_page_t	limbo_m,
-					vm_page_t	new_m);
 
 extern void		vm_page_wait( void );
 
@@ -488,8 +479,6 @@ extern kern_return_t	vm_page_unprep(
 
 extern kern_return_t	vm_page_unpin(
 					vm_page_t	m);
-
-extern void		cleanup_limbo_queue(void);
 
 /*
  *	Functions implemented as macros. m->wanted and m->busy are

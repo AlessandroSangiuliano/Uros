@@ -75,17 +75,9 @@ decl_simple_lock_data(extern, kernel_test_lock)
 /* for vmt_intr_control and vmt_thr_control: */
 #define TEST_THR_WAKEUP		1
 #define BASIC_INTR		3
-#define UNPREP			4
 #define PRINT			5
-#define LIMBO_TEST		6
-#define DELAY_PIN		7
 #define PIN_TEST		8
 #define DELAY_UNPIN		9
-
-int vmt_unprep_count = 0;
-int vmt_limbo_count = 0;
-
-extern int	vm_page_limbo_count;
 
 void vm_test_basic_preppin(void);
 void vm_test_prep_region(void);
@@ -185,43 +177,12 @@ vm_test_intr(void)
 		if (vmt_thr_control)
 			thread_wakeup((event_t)&vmt_thr_control);
 		break;
-	case DELAY_PIN:
-		if (--vmt_delay_ticks == 0) {
-			vmt_intr_control = 0;
-			vmt_limbo_count = 0;
-			simple_unlock(&vmt_lock);
-			for (i = 0; i < VMT_PAGES_DEFAULT; i++) {
-				assert(vmt_pages[i] != VM_PAGE_NULL);
-				kr = vm_page_pin(vmt_pages[i]);
-				if (kr == KERN_SUCCESS) {
-					assert(vmt_pages[i]->prep_count == 1);
-					assert(vmt_pages[i]->pin_count == 1);
-					assert(!vmt_pages[i]->limbo);
-					assert(!vmt_pages[i]->fictitious);
-					kr = vm_page_unpin(vmt_pages[i]);
-					assert(kr == KERN_SUCCESS);
-					assert(vmt_pages[i]->prep_pin_count == 0);
-					vmt_pages[i] = VM_PAGE_NULL;
-				} else {
-					assert(vmt_pages[i]->prep_count == 1);
-					assert(vmt_pages[i]->pin_count == 0);
-					assert(vmt_pages[i]->limbo);
-					vmt_limbo_count++;
-				}
-			}
-			assert(vm_page_limbo_count >= vmt_limbo_count);
-			simple_lock(&vmt_lock);
-			vmt_thr_control = UNPREP;
-			thread_wakeup((event_t)&vmt_thr_control);
-		}
-		break;
 	case DELAY_UNPIN:
 		if (--vmt_delay_ticks == 0) {
 			vmt_intr_control = 0;
 			simple_unlock(&vmt_lock);
 			for (i = 0; i < VMT_PAGES_DEFAULT; i++) {
 				assert(vmt_pages[i] != VM_PAGE_NULL);
-				assert(!vmt_pages[i]->limbo);
 				assert(!vmt_pages[i]->fictitious);
 				kr = vm_page_unpin(vmt_pages[i]);
 				assert(kr == KERN_SUCCESS);
@@ -278,17 +239,6 @@ vm_test_continue(void)
 			vmt_intr_control = BASIC_INTR;
 			vmt_thr_control = 0;
 			break;
-		case LIMBO_TEST:
-			simple_unlock(&vmt_lock);
-			splx(s);
-			vm_test_prep_region();
-			s = splclock();
-			simple_lock(&vmt_lock);
-			vmt_delay_ticks = 10000;
-			vmt_intr_control = DELAY_PIN;
-			vmt_thr_control = 0;
-			kern_test_start_paging();
-			break;
 		case PIN_TEST:
 			simple_unlock(&vmt_lock);
 			splx(s);
@@ -309,28 +259,6 @@ vm_test_continue(void)
 			vmt_thr_control = 0;
 			kern_test_start_paging();
 			break;
-		case UNPREP:
-			simple_unlock(&vmt_lock);
-			splx(s);
-			vmt_unprep_count = 0;
-			for (i = 0; i < VMT_PAGES_DEFAULT; i++) {
-				if (vmt_pages[i] != VM_PAGE_NULL) {
-					kr = vm_page_unprep(vmt_pages[i]);
-					assert(kr == KERN_SUCCESS);
-					assert(vmt_pages[i]->prep_pin_count == 0);
-					vmt_pages[i] = VM_PAGE_NULL;
-					vmt_unprep_count++;
-				}
-			}
-			s = splclock();
-			simple_lock(&vmt_lock);
-			if (vmt_limbo_count)
-				assert(vmt_unprep_count == vmt_limbo_count);
-			printf("vm_test_thread: unprep %d, limbo %d\n",
-					vmt_unprep_count, vmt_limbo_count);
-			vmt_unprep_count = vmt_limbo_count = 0;
-			kern_test_stop_paging();
-			/* fall through */
 		case PRINT:
 			printf("vm_test_thread: test done\n");
 			vmt_thr_control = 0;
@@ -445,7 +373,6 @@ vm_test_init(boolean_t startup)
 	splx(s);
 }
 
-#define	RUN_LIMBO_TEST	1
 #define RUN_PIN_TEST	2
 
 /* debugger (user) interface */
@@ -453,17 +380,12 @@ void
 vm_test_run(int testnum)
 {
 	switch (testnum) {
-	  case RUN_LIMBO_TEST:
-		vmt_thr_control = LIMBO_TEST;
-		vmt_intr_control = TEST_THR_WAKEUP;
-		break;
 	  case RUN_PIN_TEST:
 		vmt_thr_control = PIN_TEST;
 		vmt_intr_control = TEST_THR_WAKEUP;
 		break;
 	  default:
 		printf("vm_test_run: invalid test.  Try:\n");
-		printf("        LIMBO_TEST\t%d\n", RUN_LIMBO_TEST);
 		printf("        PIN_TEST\t%d\n", RUN_PIN_TEST);
 		break;
 	}

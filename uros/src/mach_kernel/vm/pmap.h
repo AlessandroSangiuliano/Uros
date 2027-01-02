@@ -181,6 +181,11 @@ extern void		pmap_init(void);	/* Initialization,
  *	of unused physical pages, and pmap_next_page may return FALSE
  *	to indicate that there are no more unused pages to return.
  *	However, for best performance pmap_free_pages should be accurate.
+ *
+ *	pmap_next_page gives the pages in the order of their addresses, from
+ *	the lowest up or from the highest down, but for a few: pmap_startup
+ *	keeps their structures in that order, and one that is not in its place
+ *	has all of those between moved (#821).
  */
 
 extern boolean_t	pmap_next_page(vm_offset_t *paddr);

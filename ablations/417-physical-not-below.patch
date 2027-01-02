@@ -1,21 +1,21 @@
 Kind: ablation
 Issue: #417
-Takes out: the physical limit of a contiguous allocation: vm_page_find_contiguous() takes the lowest run wherever it lies.  On entry 68 without an engine, where nothing translates, edu's buffer within its declared 20 bits is given memory above them, and libdriver must say the kernel placed it past the reach it was told.
+Takes out: the physical limit of a contiguous allocation: vm_page_free_run() takes the lowest run wherever it lies.  On entry 68 without an engine, where nothing translates, edu's buffer within its declared 20 bits is given memory above them, and libdriver must say the kernel placed it past the reach it was told.
 Run: --q35 --edu --entry 68 600 -smp 4
 Expect: edu_probe@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]: the kernel placed a DMA buffer at device address 0x[0-9a-f]+, past the 0xfffff it was told the device reaches
+Note: cpm_test's [run], which every boot asks, says WRONG for it as well (#821).
 
 diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
-index faed9004..1c602ddc 100644
+index 6b5f1b39d..51cce2ac4 100644
 --- a/uros/src/mach_kernel/vm/vm_resident.c
 +++ b/uros/src/mach_kernel/vm/vm_resident.c
-@@ -2649,10 +2649,6 @@ vm_page_find_contiguous(
- 	prev_ptr = &vm_page_queue_free;
- 	for (m = vm_page_queue_free; m != VM_PAGE_NULL; m = NEXT_PAGE(m)) {
+@@ -2450,8 +2450,7 @@ vm_page_free_run(
+ 	if (max_pa < PAGE_SIZE - 1)
+ 		return count;
+ 	max_pa -= PAGE_SIZE - 1;
+-	if (pages[count - 1].phys_addr > max_pa)
+-		below = vm_page_count_below(pages, count, max_pa + 1);
++	(void) max_pa;
  
--		/* #417: this page's last byte past max_pa, and every later one */
--		if (m->phys_addr > max_pa || max_pa - m->phys_addr < page_size - 1)
--			break;
--
- 		if (m->phys_addr != prev_addr + page_size) {
- 			/*
- 			 *	Whoops!  Pages aren't contiguous.  Start over.
+ 	for (first = 0;;) {
+ 		first = free_map_run(map, first, below, npages);

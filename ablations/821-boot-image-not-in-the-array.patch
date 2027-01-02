@@ -1,0 +1,21 @@
+Kind: ablation
+Issue: #821
+Takes out: the boot image's pages from the array of the memory's: they have no structure of their own, and exec_map(), which gives them to the first task, finds none.
+Run: --entry 14 900 -smp 4
+Expect: cpm_test: \[map\] and [0-9]+ of the boot image, [1-9][0-9]* with no structure of their own -- WRONG \(#821\)
+Expect: exec_map: the boot image's page at 0x[0-9a-f]+, address 0x[0-9a-f]+, is not kept for it \(#821\)
+
+diff --git a/uros/src/mach_kernel/vm/vm_resident.c b/uros/src/mach_kernel/vm/vm_resident.c
+index 6b5f1b39d..69a80eddd 100644
+--- a/uros/src/mach_kernel/vm/vm_resident.c
++++ b/uros/src/mach_kernel/vm/vm_resident.c
+@@ -808,8 +808,7 @@ pmap_startup(
+ 	 *	does not count them as free: exec_map() gives them to the first
+ 	 *	task, and from then on they come and go as the others do (#821).
+ 	 */
+-	if (!machine_boot_module(0, &image, &image_size))
+-		image = image_size = 0;
++	image = image_size = 0;
+ 	image_end = round_page(image + image_size);
+ 	image = trunc_page(image);
+ 	image_pages = atop(image_end - image);
