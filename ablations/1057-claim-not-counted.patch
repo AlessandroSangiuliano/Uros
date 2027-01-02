@@ -8,6 +8,8 @@ Script: scripts/ps2-input-x86_64.py
 Script: --apart
 Script: --rounds
 Script: 10
+Script: --without
+Script: kbd
 Expect: ps2-input-x86_64: WRONG -- the mouse moved \(0, 0\)
 
 diff --git a/uros/src/servers/char_server/core.c b/uros/src/servers/char_server/core.c

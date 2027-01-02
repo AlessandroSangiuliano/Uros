@@ -35,8 +35,13 @@
 # The build is UROS_BUILD_DIR when set, else uros/build-x86_64.
 #
 # Exit status: 0 passed · 1 a WRONG, a disk written that must not be, or no
-# verdict · 2 the run could not be made: the command line, a tool or a file
-# (ablate.sh reads 2 so).
+# verdict · 2 the run could not be made: the command line, a tool, a file, a
+# qemu that did not start, or another run on this machine (ablate.sh reads 2
+# so).
+#
+# It takes the lock that every x86-64 run shares before it makes anything, and
+# gives it back once its qemu has gone, however it ends (#1120): it took none,
+# and its boot and a run-x86_64.sh beside it measured each other.
 
 set -u
 
@@ -74,6 +79,18 @@ done
 for cmd in qemu-system-x86_64 sfdisk mke2fs e2fsck debugfs truncate dd md5sum xorriso; do
 	command -v "$cmd" >/dev/null || { echo "boot-log-disk: $cmd is missing" >&2; exit 2; }
 done
+. "$REPO/scripts/run-lock.sh"
+QPID=""
+finish() {
+	if [ -n "$QPID" ]; then
+		kill "$QPID" 2>/dev/null
+		wait "$QPID" 2>/dev/null
+	fi
+	run_lock_give_back
+}
+run_lock_ends_with finish
+run_lock_take boot-log-disk || exit 2
+
 [ -n "$OUT" ] || OUT=$BUILD/log-disk/$(date +%Y%m%d-%H%M%S)
 [ ! -e "$OUT" ] || { echo "boot-log-disk: $OUT already exists: give a new directory" >&2; exit 2; }
 mkdir -p "$OUT" || exit 2
@@ -153,15 +170,25 @@ while [ $b -le "$BOOTS" ]; do
 	# -b restarts the machine after the census, or at BUDGET; a minute more for
 	# the restart, and then qemu is stopped as a run that did not end.
 	t0=$(date +%s)
+	stopped=""
 	while kill -0 "$QPID" 2>/dev/null; do
 		if [ $(( $(date +%s) - t0 )) -gt $(( BUDGET + 60 )) ]; then
 			kill "$QPID" 2>/dev/null
+			stopped=1
 			say "boot $b: qemu still running after $(( BUDGET + 60 )) s: stopped"
 			break
 		fi
 		sleep 1
 	done
 	wait "$QPID" 2>/dev/null
+	qrc=$?
+	QPID=""
+	# The guest's restart makes qemu exit 0.  Any other status is qemu's own,
+	# and nothing was booted to be judged (#1120).
+	if [ -z "$stopped" ] && [ "$qrc" != 0 ]; then
+		say "boot $b: qemu ended by itself, exit $qrc, and nothing was asked: $(head -n 1 "$OUT/qemu-$b.out")"
+		exit 2
+	fi
 	say "boot $b took $(( $(date +%s) - t0 )) s ($([ "$KVM" = 1 ] && echo KVM || echo TCG), -smp $SMP, disks on AHCI ports $PORTS)"
 
 	grep -a -E '^blk: (-W|  [a-z_0-9]+ \()|^blk_write_label_test: ' "$LOG" | tee -a "$OUT/verdict.txt"

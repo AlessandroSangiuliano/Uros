@@ -1,8 +1,10 @@
 Kind: ablation
 Issue: #661
 Takes out: the decoding -- every byte the console is handed is drawn as the glyph of its own number again, as before #661, so the em dash's e2 80 94 is three glyphs, "ÔÇö", where the wire says "—"; the serial log has no way to show it, the screen read back does
-Screen: --entry=6
+Screen: --entry=0
+Screen: --budget=300
 Expect: rows are NOT in the serial log
+Note: entry 6, which it asked until 30/12, halts once its test has ended, at one processor too since #779, and never says the default --wait-for: neither arm could be judged, and the sweep of 22/11 and the giro of 30/12 read it as a boot not made (#975, #1120).
 
 diff --git a/uros/src/mach_kernel/x86_64/ddb/fbcons.c b/uros/src/mach_kernel/x86_64/ddb/fbcons.c
 index 1366f5ef..7bf263f7 100644

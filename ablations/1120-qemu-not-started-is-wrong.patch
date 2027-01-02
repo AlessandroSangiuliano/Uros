@@ -1,0 +1,39 @@
+Kind: ablation
+Issue: #1120
+Takes out: the shell tools' word on a qemu that ended with a status of its own -- one that did not start is a boot to be judged again: boot-log-disk-x86_64.sh says WRONG of the lines that nobody printed, and the debugger's tools that the kernel had not stayed up, or that the prompt had not opened.
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: noqemu
+Expect: lifecycle: noqemu [a-z0-9_-]+\.sh: .* -- WRONG
+Note: nothing is booted: the qemu is a stand-in that does not start, so either accelerator reads the same.
+
+diff --git a/scripts/boot-log-disk-x86_64.sh b/scripts/boot-log-disk-x86_64.sh
+index 0d3e07125..947edcdd2 100755
+--- a/scripts/boot-log-disk-x86_64.sh
++++ b/scripts/boot-log-disk-x86_64.sh
+@@ -185,10 +185,6 @@ while [ $b -le "$BOOTS" ]; do
+ 	QPID=""
+ 	# The guest's restart makes qemu exit 0.  Any other status is qemu's own,
+ 	# and nothing was booted to be judged (#1120).
+-	if [ -z "$stopped" ] && [ "$qrc" != 0 ]; then
+-		say "boot $b: qemu ended by itself, exit $qrc, and nothing was asked: $(head -n 1 "$OUT/qemu-$b.out")"
+-		exit 2
+-	fi
+ 	say "boot $b took $(( $(date +%s) - t0 )) s ($([ "$KVM" = 1 ] && echo KVM || echo TCG), -smp $SMP, disks on AHCI ports $PORTS)"
+ 
+ 	grep -a -E '^blk: (-W|  [a-z_0-9]+ \()|^blk_write_label_test: ' "$LOG" | tee -a "$OUT/verdict.txt"
+diff --git a/scripts/ddb-common.sh b/scripts/ddb-common.sh
+index 117f7fffb..b14dfe59e 100644
+--- a/scripts/ddb-common.sh
++++ b/scripts/ddb-common.sh
+@@ -62,9 +62,7 @@ gone() {
+ 	_g_rc=0
+ 	wait "$Q" 2>/dev/null || _g_rc=$?
+ 	Q=
+-	[ $_g_rc = 0 ] && return 0
+-	echo "$(basename "$0" .sh): qemu ended by itself, exit $_g_rc, and nothing was asked: $(tr -d '\r' < "$LOG" | head -n 1)"
+-	exit 2
++	return 0
+ }
+ 
+ # ── Why count() exists ────────────────────────────────────────────────────

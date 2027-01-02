@@ -16,25 +16,23 @@
 # never ran, and what it is to begin in, and walk nothing.
 #
 # Usage:  ddb-sleeper.sh [LOG]
-# Exit:   0 it said all of it · 1 it did not, or the prompt never opened
+# Exit:   0 it said all of it · 1 it did not, or the prompt never opened · 2 the
+#         machine is another run's, or the image could not be made (#1120)
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-. "$(dirname "$0")/ddb-common.sh"	# count, wait_for, ask (#428)
+. "$(dirname "$0")/ddb-common.sh"	# boot_iso, end_boot, count, wait_for, ask (#428, #1120)
 LOG=${1:-$HOME/uros-tests/ddb-sleeper.log}
-iso_for_entry "a thread asleep, for the debugger" || exit 1
-IN=$(mktemp -u /tmp/ddb-sleeper.XXXXXX); mkfifo "$IN"; : > "$LOG"
-qemu-system-x86_64 -cpu max -smp 4 -cdrom "$REPO/uros/build-x86_64/uros-x86_64.iso" \
-	-nographic -serial mon:stdio -no-reboot < "$IN" > "$LOG" 2>&1 &
-Q=$!; exec 3>"$IN"
+iso_for_entry "a thread asleep, for the debugger" || exit 2
+boot_iso
 
-wait_for 'ddb> ' || { echo "FAILED: the prompt never opened"; kill $Q 2>/dev/null; rm -f "$IN"; exit 1; }
+wait_for 'ddb> ' || { echo "FAILED: the prompt never opened"; exit 1; }
 TH=$(grep -aoE 'sleeper: thread 0x[0-9a-f]+ sleeps' "$LOG" | head -n 1 | grep -oE '0x[0-9a-f]+' || true)
 NEW=$(grep -aoE 'sleeper: thread 0x[0-9a-f]+ was made' "$LOG" | head -n 1 | grep -oE '0x[0-9a-f]+' || true)
 [ -z "$TH" ] || ask "T $TH" || true
 [ -z "$NEW" ] || ask "T $NEW" || true
 ask "l" || true
 printf 'c\n' >&3; sleep 1
-kill $Q 2>/dev/null || true; wait $Q 2>/dev/null || true; exec 3>&-; rm -f "$IN"
+end_boot
 
 [ -n "$TH" ] && [ -n "$NEW" ] || { echo "FAILED: the kernel did not make both threads: $(grep -a 'sleeper:' "$LOG" | head -n 1)"; exit 1; }
 # What the prompt answered to command $1, up to the next prompt.
