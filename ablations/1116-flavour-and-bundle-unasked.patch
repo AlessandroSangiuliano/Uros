@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1116
+Takes out: ablate.sh's question of the kernel's flavour and of the bundle with ipc_bench alone, as when the preset named neither -- a reference build left with both by a measure of ipc_bench was taken, and both arms of act_test's ablations booted a release kernel with ipc_bench alone
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: refstale
+Expect: lifecycle: refstale (flavour|bench): .* -- WRONG
+Note: the question is dropped where ablate.sh reads the preset and not in the preset: ablate.sh reads the preset of the commit it is asked of, which a patch laid over the tree does not change.  Nothing is built and nothing booted, as 1116-reference-cache-taken-as-it-is says.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index ed4ec0e70..ced233a3f 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -720,7 +720,8 @@ ref_disagrees() {	# the preset's values the reference cache disagrees with, one
+ 		[ "$(cmake_bool "$c")" = "$(cmake_bool "$v")" ] ||
+ 			echo "$n is ${c:-unset} in the cache, where the preset says $v"
+ 	done < <(git -C "$REPO" show "$REV:uros/cmake/presets/x86_64.cmake" 2>/dev/null |
+-		sed -n 's/^set(\([A-Za-z0-9_]*\) \([^ )]*\) CACHE .*/\1 \2/p')
++		sed -n 's/^set(\([A-Za-z0-9_]*\) \([^ )]*\) CACHE .*/\1 \2/p' |
++		grep -v -e '^UROS_KERNEL_FLAVOR ' -e '^UROS_BUNDLE_BENCH_ONLY ')
+ }
+ STALE=$(ref_disagrees)
+ if [ -n "$STALE" ]; then
