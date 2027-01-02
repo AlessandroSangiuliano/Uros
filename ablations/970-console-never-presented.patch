@@ -6,7 +6,7 @@ Screen: --wait-for=gpu_test: 12 of 12 arms passed
 Screen: --expect=gpu_test: this line is on VT 1, which the screen shows (#970)
 Screen: --absent=gpu_test: this line is on the log's surface, which the screen does not show once VT 1 is on it (#970)
 Screen: --budget=300
-Premise: gpu_test: this line is on VT 1, which the screen shows
+Premise: ^gpu_test: this line is on VT 1, which the screen shows
 Expect: fbcons-readback: 1 of 1 expected texts are NOT ON THE SCREEN:
 
 diff --git a/uros/src/servers/gpu_server/modules/display.c b/uros/src/servers/gpu_server/modules/display.c

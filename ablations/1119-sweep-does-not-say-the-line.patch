@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: the line of a catch from what a sweep says of it -- a sweep boots the ablated tree alone, so that an Expect: which a good boot matches reads CAUGHT there and no fixed arm is beside it to tell
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: sweepsays
+Accel: tcg
+Expect: lifecycle: sweepsays caught: .*"0 CAUGHT, caught 1 of 1" .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ci/sweep-verdict.sh b/scripts/ci/sweep-verdict.sh
+index 2c2fc9fc7..1123fe643 100755
+--- a/scripts/ci/sweep-verdict.sh
++++ b/scripts/ci/sweep-verdict.sh
+@@ -44,7 +44,7 @@ last=$(sed -n 's/^ablate: //p' "$out" | tail -n 1)
+ by=$(sed -n 's/^ablate:   \(by[ :].*\)$/\1/p' "$out" | head -n 1 | cut -c1-200)
+ 
+ case $status in
+-0)	say="CAUGHT${got:+, $got}${by:+, $by}" ;;
++0)	say="CAUGHT${got:+, $got}" ;;
+ 1)	if [ "$failed" = 0 ]; then
+ 		say="NOT CAUGHT${got:+, $got}"
+ 	elif [ $missed = 0 ]; then

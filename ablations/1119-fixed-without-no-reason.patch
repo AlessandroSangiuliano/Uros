@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: the check of a Fixed without: line -- one that gives no reason is taken, and one that names a patch it does not go over, a misspelt base, leaves the base in the fixed arm with nothing said
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm nowhy: .* -- WRONG
+Expect: lifecycle: fixedarm nobase: .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..b5487058a 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -362,6 +362,7 @@ one_command() {
+ # #1119: a Fixed without: line names an ablation that its patch goes over, and
+ # says why the fixed arm is not to have it.
+ without_said() {
++	return 0
+ 	local q p v b
+ 
+ 	for q in "${EXPANDED[@]}"; do

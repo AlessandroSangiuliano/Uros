@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: the look at the harness's status before the premise -- a fixed boot that failed before the line that its widen says its window by is NO PREMISE, not FAILED, and the run ends with 4: a tree that falls inside the window reads as one that could not be asked
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm fails: fixed=NO PREMISE;ablated=CAUGHT, exit 4, .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..6cbfc68f3 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1333,7 +1333,7 @@ for i in $(seq 1 "$BOOTS"); do
+ 							its_base=$(line_of "$RUNDIR/base-expect" "$arm-$acc-$b") || true
+ 						broke=""
+ 						[ $rc = 0 ] || [ $rc = 4 ] || [ -n "$its_base" ] || broke=1
+-						if [ -n "$lacks" ] && [ -z "$broke" ]; then
++						if [ -n "$lacks" ]; then
+ 							verdict="NO PREMISE"
+ 							unpremised=$((unpremised + 1))
+ 						# #1010: a check of its script's NOT ASKED, and no

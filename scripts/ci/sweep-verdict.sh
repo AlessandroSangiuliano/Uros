@@ -16,7 +16,9 @@
 # Usage:  sweep-verdict.sh STATUS OUT
 #         STATUS is ablate.sh's exit status, OUT what it printed, errors too
 # Prints: one line, the status that the job counts for the patch, 0 to 3, and
-#         what is said of it: "1 NOT CAUGHT, caught 0 of 1"
+#         what is said of it: "1 NOT CAUGHT, caught 0 of 1"; of a catch, the
+#         line that made it too, since a sweep boots the ablated tree alone and
+#         an Expect that a good boot matches reads CAUGHT there (#1119)
 # Exit:   0 the line is printed · 2 OUT cannot be read
 set -u
 
@@ -39,9 +41,10 @@ missed=1
 failed=$(grep -c '^ablate: fixed, .*: FAILED (' "$out")
 judged=$(grep -cE '^ablate: (fixed|ablated), [^:]*: [A-Z][A-Z ]+ \(' "$out")
 last=$(sed -n 's/^ablate: //p' "$out" | tail -n 1)
+by=$(sed -n 's/^ablate:   \(by[ :].*\)$/\1/p' "$out" | head -n 1 | cut -c1-200)
 
 case $status in
-0)	say="CAUGHT${got:+, $got}" ;;
+0)	say="CAUGHT${got:+, $got}${by:+, $by}" ;;
 1)	if [ "$failed" = 0 ]; then
 		say="NOT CAUGHT${got:+, $got}"
 	elif [ $missed = 0 ]; then

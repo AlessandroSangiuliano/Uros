@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: the word on a catch in a boot that the harness passed -- such an Expect: matches a line of a good boot and reads CAUGHT over any tree, and nothing marks it: 31 of the 906 rows of the sweep of 06/12
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm stale: ablated=CAUGHT, exit 0, .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..4fbf2bc9e 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1386,7 +1386,7 @@ for i in $(seq 1 "$BOOTS"); do
+ 				# alone, and one that has gone stale reads so.
+ 				if [ -n "$by" ] && [ "$arm" = fixed ]; then
+ 					echo "ablate:   the Expect matches the fixed tree: ${by:0:300}"
+-				elif [ -n "$by" ] && [ $rc = 0 ]; then
++				elif false; then
+ 					echo "ablate:   by a line of a boot that the harness passed: ${by:0:300}"
+ 				elif [ -n "$by" ]; then
+ 					echo "ablate:   by: ${by:0:300}"

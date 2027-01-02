@@ -18,6 +18,7 @@
 # The lines are rejoined in the C locale, byte for byte: the marks are ASCII,
 # and a log is not always valid UTF-8.  They are matched in UTF-8, where a
 # pattern's em dash is one character and not three bytes (ablate.sh says why).
+# A NUL ends a line, as it does where grep reads a file that it calls binary.
 #
 # A function that GCC splits or clones is in a backtrace under a name of the
 # compiler's, <thread_doassign.part.0+0x8b>, in one build and not in the next,
@@ -26,13 +27,19 @@
 # its panic in the log.  A line with such a name is read twice, as it came and
 # with the name alone (#975).
 #
-# Usage:  ablate-match.sh LOG ERE-FILE
+# Usage:  ablate-match.sh [--line] LOG ERE-FILE
+#         --line prints the first line that matches, as it was read (#1119)
 # Exit:   0 a line of LOG, its cut lines rejoined, matches one of the EREs of
 #         ERE-FILE · 1 none does · 2 LOG or ERE-FILE cannot be read
 set -u
 
+ask=-q
+if [ "${1:-}" = --line ]; then
+	ask=-m1
+	shift
+fi
 if [ $# -ne 2 ]; then
-	echo "usage: ablate-match.sh LOG ERE-FILE" >&2
+	echo "usage: ablate-match.sh [--line] LOG ERE-FILE" >&2
 	exit 2
 fi
 if [ ! -r "$1" ] || [ ! -r "$2" ]; then
@@ -43,4 +50,5 @@ fi
 SPLIT='(\.(part|isra|constprop|cold|lto_priv)(\.[0-9]+)?)+'
 LC_ALL=C awk -f "$(dirname "$0")/rejoin-lines.awk" "$1" |
 	LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" |
-	LC_ALL=C.UTF-8 grep -Eqf "$2"
+	LC_ALL=C tr '\000' '\n' |
+	LC_ALL=C.UTF-8 grep -aE "$ask" -f "$2"

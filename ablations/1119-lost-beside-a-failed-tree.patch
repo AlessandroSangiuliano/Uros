@@ -1,0 +1,23 @@
+Kind: ablation
+Issue: #1119
+Takes out: the older tree's fixed arm from what --before says -- where that arm failed, a catch there can be of a line that the older tree has by itself, and it is said LOST by the tree under test
+Script: scripts/harness-lifecycle-check.sh
+Script: --only
+Script: fixedarm
+Accel: tcg
+Expect: lifecycle: fixedarm before: .* -- WRONG
+Note: nothing is booted: the arms are files of a scratch repository, so one accelerator asks it whole.
+
+diff --git a/scripts/ablate.sh b/scripts/ablate.sh
+index 3b1959f04..47a469a90 100755
+--- a/scripts/ablate.sh
++++ b/scripts/ablate.sh
+@@ -1514,7 +1514,7 @@ elif [ -n "$BEFORE" ] && [ $missed -gt 0 ] && [ -z "$STOP" ]; then
+ 		echo "ablate: over $BSHORT ${why4:-the run answered 4}: not askable there in full${basked:+, the ablated tree caught $bcaught of $basked} (--before)"
+ 	elif [ -z "${basked:-}" ] || [ "$basked" = 0 ] || { [ $brc != 0 ] && [ $brc != 1 ]; }; then
+ 		echo "ablate: over $BSHORT the run was not made (status $brc), so whether $SHORT lost the catch is not asked (--before)"
+-	elif [ "$bfailed" != 0 ] && [ "$bcaught" != 0 ]; then
++	elif false; then
+ 		# #1119: that catch may be of a line that the fixed tree there has too.
+ 		echo "ablate: over $BSHORT the ablated tree caught $bcaught of $basked beside a fixed tree that FAILED: whether $SHORT lost the catch is not told (--before)"
+ 	elif [ "$bcaught" = "$basked" ]; then

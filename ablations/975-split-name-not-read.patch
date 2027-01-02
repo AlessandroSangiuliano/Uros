@@ -11,9 +11,10 @@ Note: nothing is booted: splitname writes a backtrace and asks ablate-match.sh o
 diff --git a/scripts/ablate-match.sh b/scripts/ablate-match.sh
 --- a/scripts/ablate-match.sh
 +++ b/scripts/ablate-match.sh
-@@ -42,5 +42,4 @@
+@@ -49,6 +49,5 @@ fi
  # What GCC adds to a function's name, any number of times over.
  SPLIT='(\.(part|isra|constprop|cold|lto_priv)(\.[0-9]+)?)+'
  LC_ALL=C awk -f "$(dirname "$0")/rejoin-lines.awk" "$1" |
 -	LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" |
- 	LC_ALL=C.UTF-8 grep -Eqf "$2"
+ 	LC_ALL=C tr '\000' '\n' |
+ 	LC_ALL=C.UTF-8 grep -aE "$ask" -f "$2"

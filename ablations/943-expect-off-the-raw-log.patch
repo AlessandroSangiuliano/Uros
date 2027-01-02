@@ -10,7 +10,7 @@ Note: nothing is booted: expectcut writes a log with a cut line and asks ablate-
 diff --git a/scripts/ablate-match.sh b/scripts/ablate-match.sh
 --- a/scripts/ablate-match.sh
 +++ b/scripts/ablate-match.sh
-@@ -41,6 +41,6 @@ if [ ! -r "$1" ] || [ ! -r "$2" ]; then
+@@ -48,7 +48,7 @@ if [ ! -r "$1" ] || [ ! -r "$2" ]; then
  fi
  # What GCC adds to a function's name, any number of times over.
  SPLIT='(\.(part|isra|constprop|cold|lto_priv)(\.[0-9]+)?)+'
@@ -18,4 +18,5 @@ diff --git a/scripts/ablate-match.sh b/scripts/ablate-match.sh
 -	LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" |
 +# 943-expect-off-the-raw-log: the log as it came, its cut lines left cut
 +LC_ALL=C sed -nE "p; s/<([A-Za-z_][A-Za-z0-9_]*)$SPLIT\+0x/<\1+0x/gp" "$1" |
- 	LC_ALL=C.UTF-8 grep -Eqf "$2"
+ 	LC_ALL=C tr '\000' '\n' |
+ 	LC_ALL=C.UTF-8 grep -aE "$ask" -f "$2"
